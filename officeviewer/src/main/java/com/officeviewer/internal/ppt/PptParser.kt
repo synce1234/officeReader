@@ -1,0 +1,886 @@
+package com.officeviewer.internal.ppt
+
+import com.officeviewer.OfficeReadException
+import com.officeviewer.internal.Colors
+import com.officeviewer.internal.doc.Blip
+import com.officeviewer.internal.docx.DocxParser
+import com.officeviewer.internal.ole.CompoundFile
+import com.officeviewer.internal.ole.LE
+import com.officeviewer.model.Bullet
+import com.officeviewer.model.Fill
+import com.officeviewer.model.Geometry
+import com.officeviewer.model.HAlign
+import com.officeviewer.model.ImageData
+import com.officeviewer.model.LineStyle
+import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.PictureElement
+import com.officeviewer.model.Presentation
+import com.officeviewer.model.ShapeElement
+import com.officeviewer.model.Slide
+import com.officeviewer.model.SlideElement
+import com.officeviewer.model.Spacing
+import com.officeviewer.model.TextBody
+import com.officeviewer.model.TextParagraph
+import com.officeviewer.model.TextRun
+import com.officeviewer.model.Transform
+import com.officeviewer.model.VAlign
+
+/** Parses PowerPoint 97-2003 (MS-PPT) presentations. Charts, OLE objects and animations are not read. */
+internal class PptParser(private val cf: CompoundFile) {
+    private val doc: ByteArray = cf.stream("PowerPoint Document")
+        ?: throw OfficeReadException("Missing PowerPoint Document stream")
+    private val pictures: ByteArray? = cf.stream("Pictures")
+
+    /** A record header; [body] is the offset of its data in [doc]. */
+    private class R(val type: Int, val inst: Int, val ver: Int, val body: Int, val len: Int) {
+        val end: Int get() = body + len
+    }
+
+    private fun rec(p: Int): R? {
+        if (p < 0 || p + 8 > doc.size) return null
+        val vi = LE.u16(doc, p)
+        val len = LE.i32(doc, p + 4)
+        if (len < 0) return null
+        return R(LE.u16(doc, p + 2), vi ushr 4, vi and 0xF, p + 8, len.coerceAtMost(doc.size - p - 8))
+    }
+
+    private fun children(r: R): List<R> {
+        val out = ArrayList<R>()
+        var p = r.body
+        while (p + 8 <= r.end) {
+            val c = rec(p) ?: break
+            out.add(c)
+            p = c.end
+        }
+        return out
+    }
+
+    private fun child(r: R?, type: Int): R? = r?.let { children(it).firstOrNull { c -> c.type == type } }
+
+    // ---------------------------------------------------------------- text style exceptions
+
+    private data class Pf(
+        val bullet: Boolean? = null,
+        val bulletChar: Int? = null,
+        val bulletFont: Int? = null,
+        val bulletSize: Int? = null,
+        val bulletColor: Int? = null,
+        val align: Int? = null,
+        val lineSpacing: Int? = null,
+        val spaceBefore: Int? = null,
+        val spaceAfter: Int? = null,
+        val leftMargin: Int? = null,
+        val indent: Int? = null,
+    ) {
+        fun over(o: Pf) = Pf(
+            o.bullet ?: bullet, o.bulletChar ?: bulletChar, o.bulletFont ?: bulletFont,
+            o.bulletSize ?: bulletSize, o.bulletColor ?: bulletColor, o.align ?: align,
+            o.lineSpacing ?: lineSpacing, o.spaceBefore ?: spaceBefore, o.spaceAfter ?: spaceAfter,
+            o.leftMargin ?: leftMargin, o.indent ?: indent,
+        )
+    }
+
+    private data class Cf(
+        val bold: Boolean? = null,
+        val italic: Boolean? = null,
+        val underline: Boolean? = null,
+        val font: Int? = null,
+        val size: Int? = null,
+        val color: Int? = null,
+        val position: Int? = null,
+    ) {
+        fun over(o: Cf) = Cf(
+            o.bold ?: bold, o.italic ?: italic, o.underline ?: underline, o.font ?: font,
+            o.size ?: size, o.color ?: color, o.position ?: position,
+        )
+    }
+
+    private fun parsePf(p0: Int): Pair<Pf, Int> {
+        var p = p0
+        val m = LE.i32(doc, p)
+        p += 4
+        fun has(bit: Int) = m and bit != 0
+        fun u16(): Int = LE.u16(doc, p).also { p += 2 }
+        fun i16(): Int = LE.i16(doc, p).also { p += 2 }
+        var bullet: Boolean? = null
+        if (m and 0xF != 0) {
+            val f = u16()
+            if (has(0x1)) bullet = f and 1 != 0
+        }
+        val bulletChar = if (has(0x80)) u16() else null
+        val bulletFont = if (has(0x10)) u16() else null
+        val bulletSize = if (has(0x40)) i16() else null
+        val bulletColor = if (has(0x20)) LE.i32(doc, p).also { p += 4 } else null
+        val align = if (has(0x800)) u16() else null
+        val lineSpacing = if (has(0x1000)) i16() else null
+        val spaceBefore = if (has(0x2000)) i16() else null
+        val spaceAfter = if (has(0x4000)) i16() else null
+        val leftMargin = if (has(0x100)) u16() else null
+        val indent = if (has(0x400)) u16() else null
+        if (has(0x8000)) p += 2
+        if (has(0x100000)) {
+            val n = LE.u16(doc, p)
+            p += 2 + n * 4
+        }
+        if (has(0x10000)) p += 2
+        if (m and 0xE0000 != 0) p += 2
+        if (has(0x200000)) p += 2
+        return Pf(bullet, bulletChar, bulletFont, bulletSize, bulletColor, align, lineSpacing, spaceBefore, spaceAfter, leftMargin, indent) to p
+    }
+
+    private fun parseCf(p0: Int): Pair<Cf, Int> {
+        var p = p0
+        val m = LE.i32(doc, p)
+        p += 4
+        fun has(bit: Int) = m and bit != 0
+        var bold: Boolean? = null
+        var italic: Boolean? = null
+        var underline: Boolean? = null
+        if (m and 0xFFFF != 0) {
+            val s = LE.u16(doc, p)
+            p += 2
+            if (has(0x1)) bold = s and 0x1 != 0
+            if (has(0x2)) italic = s and 0x2 != 0
+            if (has(0x4)) underline = s and 0x4 != 0
+        }
+        val font = if (has(0x10000)) LE.u16(doc, p).also { p += 2 } else null
+        if (has(0x200000)) p += 2
+        if (has(0x400000)) p += 2
+        if (has(0x800000)) p += 2
+        val size = if (has(0x20000)) LE.u16(doc, p).also { p += 2 } else null
+        val color = if (has(0x40000)) LE.i32(doc, p).also { p += 4 } else null
+        val position = if (has(0x80000)) LE.i16(doc, p).also { p += 2 } else null
+        if (has(0x100000)) p += 4
+        if (has(0x1000000)) p += 2
+        if (has(0x2000000)) p += 2
+        if (has(0x4000000)) p += 4
+        return Cf(bold, italic, underline, font, size, color, position) to p
+    }
+
+    // ---------------------------------------------------------------- document state
+
+    private val persist = HashMap<Int, Int>()
+    private val fonts = ArrayList<String>()
+    private val blipRecords = ArrayList<Int>()
+    private val blipCache = HashMap<Int, ImageData?>()
+    private var defaults: Map<Int, Int> = emptyMap()
+    private val masterRecBySlideId = HashMap<Int, Int>()
+    private val masters = HashMap<Int, Master>()
+
+    private class TextGroup(val type: Int, val text: String, val style: R?, val slideNumbers: Set<Int>)
+
+    private class SlideRef(val offset: Int, val texts: List<TextGroup>)
+
+    private inner class Master(val r: R, val parent: Master?) {
+        val atom: R? = child(r, 0x03EF)
+        val flags: Int = atom?.let { LE.u16(doc, it.body + 20) } ?: 0
+        val scheme: IntArray = schemeOf(r) ?: parent?.scheme ?: DEFAULT_SCHEME
+        val styles: Map<Int, List<Pair<Pf, Cf>>> = readMasterStyles(r)
+
+        fun style(textType: Int, level: Int): Pair<Pf, Cf> {
+            if (styles.isEmpty()) return parent?.style(textType, level) ?: (Pf() to Cf())
+            val base = when (textType) {
+                0, 6 -> 0
+                1, 5, 7, 8 -> 1
+                2 -> 2
+                else -> 4
+            }
+            var pf = Pf()
+            var cf = Cf()
+            fun apply(type: Int) {
+                val levels = styles[type] ?: return
+                levels.firstOrNull()?.let {
+                    pf = pf.over(it.first)
+                    cf = cf.over(it.second)
+                }
+                if (level > 0) levels.getOrNull(level.coerceAtMost(levels.size - 1))?.let {
+                    pf = pf.over(it.first)
+                    cf = cf.over(it.second)
+                }
+            }
+            apply(base)
+            if (textType != base) apply(textType)
+            return pf to cf
+        }
+    }
+
+    private fun readMasterStyles(r: R): Map<Int, List<Pair<Pf, Cf>>> {
+        val out = HashMap<Int, List<Pair<Pf, Cf>>>()
+        for (c in children(r)) {
+            if (c.type != 0x0FA3) continue
+            try {
+                val n = LE.u16(doc, c.body).coerceAtMost(5)
+                var p = c.body + 2
+                val levels = ArrayList<Pair<Pf, Cf>>()
+                repeat(n) {
+                    if (c.inst >= 5) p += 2
+                    val (pf, p1) = parsePf(p)
+                    val (cf, p2) = parseCf(p1)
+                    p = p2
+                    if (p <= c.end) levels.add(pf to cf)
+                }
+                out[c.inst] = levels
+            } catch (_: Exception) {
+                // Malformed style atom: fall back to defaults for this text type.
+            }
+        }
+        return out
+    }
+
+    private fun schemeOf(r: R): IntArray? {
+        val kids = children(r)
+        val atom = kids.firstOrNull { it.type == 0x07F0 && it.inst == 1 }
+            ?: kids.firstOrNull { it.type == 0x07F0 } ?: return null
+        return IntArray(8) { i ->
+            val o = atom.body + i * 4
+            Colors.rgb(LE.u8(doc, o), LE.u8(doc, o + 1), LE.u8(doc, o + 2))
+        }
+    }
+
+    fun parse(): Presentation {
+        val cu = cf.stream("Current User")
+        if (cu != null && cu.size >= 20 && LE.i32(cu, 12) == 0xF3D1C4DF.toInt()) {
+            throw OfficeReadException("The file is password protected")
+        }
+        if (cf.has("EncryptedSummary")) throw OfficeReadException("The file is password protected")
+
+        val docRec = try {
+            readPersist(cu)
+        } catch (e: Exception) {
+            null
+        }
+        return if (docRec != null) buildFromDocument(docRec) else buildFromScan()
+    }
+
+    /** Follows the user-edit chain to build the persist-object directory; returns the Document record. */
+    private fun readPersist(cu: ByteArray?): R? {
+        if (cu == null || cu.size < 20) return null
+        var off = LE.i32(cu, 16)
+        var docRef = -1
+        val seen = HashSet<Int>()
+        while (off > 0 && seen.add(off)) {
+            val ue = rec(off) ?: break
+            if (ue.type != 0x0FF5) break
+            if (docRef < 0) docRef = LE.i32(doc, ue.body + 16)
+            val dir = rec(LE.i32(doc, ue.body + 12))
+            if (dir != null && dir.type == 0x1772) {
+                var p = dir.body
+                while (p + 4 <= dir.end) {
+                    val h = LE.i32(doc, p)
+                    val start = h and 0xFFFFF
+                    val count = h ushr 20
+                    p += 4
+                    for (i in 0 until count) {
+                        if (p + 4 > dir.end) break
+                        persist.putIfAbsent(start + i, LE.i32(doc, p))
+                        p += 4
+                    }
+                }
+            }
+            off = LE.i32(doc, ue.body + 8)
+        }
+        val d = persist[docRef]?.let { rec(it) } ?: return null
+        return if (d.type == 0x03E8) d else null
+    }
+
+    private fun readDocumentInfo(d: R): Pair<Float, Float> {
+        val atom = child(d, 0x03E9)
+        val w = atom?.let { LE.i32(doc, it.body) } ?: 5760
+        val h = atom?.let { LE.i32(doc, it.body + 4) } ?: 4320
+        child(child(d, 0x03F2), 0x07D5)?.let { fc ->
+            for (c in children(fc)) if (c.type == 0x0FB7) fonts.add(LE.utf16z(doc, c.body, 32))
+        }
+        child(d, 0x040B)?.let { dg ->
+            val dgg = child(dg, 0xF000)
+            child(dgg, 0xF00B)?.let { defaults = props(it) }
+            child(dgg, 0xF001)?.let { bs -> children(bs).forEach { blipRecords.add(it.body - 8) } }
+        }
+        return w * EMU_PER_MASTER to h * EMU_PER_MASTER
+    }
+
+    /** Entries of a SlideListWithText: (persistIdRef, slideId, text groups). */
+    private fun slideList(d: R, inst: Int): List<Triple<Int, Int, List<TextGroup>>> {
+        val slwt = children(d).firstOrNull { it.type == 0x0FF0 && it.inst == inst } ?: return emptyList()
+        val out = ArrayList<Triple<Int, Int, List<TextGroup>>>()
+        var persistId = -1
+        var slideId = 0
+        var groupRecs = ArrayList<R>()
+        var texts = ArrayList<TextGroup>()
+        fun endGroup() {
+            if (groupRecs.isNotEmpty()) textGroup(groupRecs)?.let { texts.add(it) }
+            groupRecs = ArrayList()
+        }
+        fun endSlide() {
+            endGroup()
+            if (persistId >= 0) out.add(Triple(persistId, slideId, texts))
+            texts = ArrayList()
+        }
+        for (c in children(slwt)) {
+            when (c.type) {
+                0x03F3 -> {
+                    endSlide()
+                    persistId = LE.i32(doc, c.body)
+                    slideId = LE.i32(doc, c.body + 12)
+                }
+                0x0F9F -> {
+                    endGroup()
+                    groupRecs.add(c)
+                }
+                else -> if (groupRecs.isNotEmpty()) groupRecs.add(c)
+            }
+        }
+        endSlide()
+        return out
+    }
+
+    private fun textGroup(recs: List<R>): TextGroup? {
+        var type = 4
+        var text: String? = null
+        var style: R? = null
+        val nums = HashSet<Int>()
+        for (c in recs) when (c.type) {
+            0x0F9F -> type = LE.i32(doc, c.body)
+            0x0FA0 -> text = LE.utf16(doc, c.body, c.len / 2)
+            0x0FA8 -> text = String(CharArray(c.len) { (doc[c.body + it].toInt() and 0xFF).toChar() })
+            0x0FA1 -> style = c
+            0x0FD8 -> nums.add(LE.i32(doc, c.body))
+        }
+        return TextGroup(type, text ?: return null, style, nums)
+    }
+
+    private fun master(offset: Int, depth: Int = 0): Master? {
+        masters[offset]?.let { return it }
+        val r = rec(offset) ?: return null
+        // A title master is a slide container whose own master is the main master.
+        val parent = if (r.type == 0x03EE && depth < 2) {
+            child(r, 0x03EF)?.let { a -> masterRecBySlideId[LE.i32(doc, a.body + 12)]?.let { master(it, depth + 1) } }
+        } else {
+            null
+        }
+        val m = Master(r, parent)
+        masters[offset] = m
+        return m
+    }
+
+    private fun buildFromDocument(d: R): Presentation {
+        val (w, h) = readDocumentInfo(d)
+        for ((pid, slideId, _) in slideList(d, 1)) persist[pid]?.let { masterRecBySlideId[slideId] = it }
+        val refs = slideList(d, 0).mapNotNull { (pid, _, texts) -> persist[pid]?.let { SlideRef(it, texts) } }
+        val slides = ArrayList<Slide>()
+        for (ref in refs) {
+            val r = rec(ref.offset) ?: continue
+            if (r.type != 0x03EE) continue
+            slides.add(buildSlide(r, ref.texts, slides.size + 1))
+        }
+        return Presentation(OfficeFormat.PPT, w, h, slides)
+    }
+
+    /** Used when the edit chain is damaged: walks the top-level records in stream order. */
+    private fun buildFromScan(): Presentation {
+        var p = 0
+        var d: R? = null
+        val slideRecs = ArrayList<R>()
+        var firstMaster: Int? = null
+        while (p + 8 <= doc.size) {
+            val r = rec(p) ?: break
+            when (r.type) {
+                0x03E8 -> d = r
+                0x03EE -> slideRecs.add(r)
+                0x03F8 -> if (firstMaster == null) firstMaster = p
+            }
+            p = r.end
+        }
+        val size = d?.let { readDocumentInfo(it) } ?: (5760 * EMU_PER_MASTER to 4320 * EMU_PER_MASTER)
+        val texts = d?.let { slideList(it, 0).map { e -> e.third } } ?: emptyList()
+        val slides = slideRecs.mapIndexed { i, r -> buildSlide(r, texts.getOrElse(i) { emptyList() }, i + 1, firstMaster) }
+        if (slides.isEmpty()) throw OfficeReadException("No slides found")
+        return Presentation(OfficeFormat.PPT, size.first, size.second, slides)
+    }
+
+    private class Ctx(val scheme: IntArray, val master: Any?, val texts: List<TextGroup>, val slideNumber: Int)
+
+    private fun Ctx.masterStyle(type: Int, level: Int): Pair<Pf, Cf> =
+        (master as? Master)?.style(type, level) ?: (Pf() to Cf())
+
+    private fun buildSlide(r: R, texts: List<TextGroup>, number: Int, fallbackMaster: Int? = null): Slide {
+        val atom = child(r, 0x03EF)
+        val flags = atom?.let { LE.u16(doc, it.body + 20) } ?: 0x7
+        val master = atom?.let { masterRecBySlideId[LE.i32(doc, it.body + 12)] }?.let { master(it) }
+            ?: fallbackMaster?.let { master(it) }
+        val scheme = (if (flags and 0x2 != 0) null else schemeOf(r)) ?: master?.scheme ?: DEFAULT_SCHEME
+        val ctx = Ctx(scheme, master, texts, number)
+
+        val bg = if (flags and 0x4 != 0 && master != null) {
+            var m: Master? = master
+            var found: Fill? = null
+            while (m != null && found == null) {
+                found = background(m.r, scheme)
+                m = if (m.flags and 0x4 != 0) m.parent else null
+            }
+            found
+        } else {
+            background(r, scheme)
+        }
+
+        val elements = ArrayList<SlideElement>()
+        if (flags and 0x1 != 0 && master != null) {
+            val chain = ArrayList<Master>()
+            var m: Master? = master
+            while (m != null) {
+                chain.add(0, m)
+                m = if (m.flags and 0x1 != 0) m.parent else null
+            }
+            for (mm in chain) drawing(mm.r, Ctx(scheme, mm, emptyList(), number), elements, skipPlaceholders = true)
+        }
+        drawing(r, ctx, elements, skipPlaceholders = false)
+        return Slide(bg ?: Fill.Solid(scheme[0]), elements)
+    }
+
+    // ---------------------------------------------------------------- drawing
+
+    private fun props(fopt: R): Map<Int, Int> {
+        val out = HashMap<Int, Int>()
+        for (i in 0 until fopt.inst) {
+            val o = fopt.body + i * 6
+            if (o + 6 > fopt.end) break
+            out[LE.u16(doc, o) and 0x3FFF] = LE.i32(doc, o + 2)
+        }
+        return out
+    }
+
+    private fun dgContainer(r: R): R? = child(child(r, 0x040C), 0xF002)
+
+    private fun background(r: R, scheme: IntArray): Fill? {
+        val dg = dgContainer(r) ?: return null
+        val sp = children(dg).firstOrNull { it.type == 0xF004 } ?: return null
+        val own = child(sp, 0xF00B)?.let { props(it) } ?: return null
+        return fill(own, defaults + own, scheme, true)
+    }
+
+    private fun drawing(r: R, ctx: Ctx, out: MutableList<SlideElement>, skipPlaceholders: Boolean) {
+        val dg = dgContainer(r) ?: return
+        val spgr = child(dg, 0xF003) ?: return
+        group(spgr, { rc -> FloatArray(4) { rc[it] * EMU_PER_MASTER } }, ctx, out, skipPlaceholders, 0)
+    }
+
+    private fun group(
+        spgr: R,
+        map: (FloatArray) -> FloatArray,
+        ctx: Ctx,
+        out: MutableList<SlideElement>,
+        skip: Boolean,
+        depth: Int,
+    ) {
+        if (depth > 16) return
+        children(spgr).forEachIndexed { i, c ->
+            if (i == 0) return@forEachIndexed // the group's own shape
+            when (c.type) {
+                0xF004 -> shape(c, map, ctx, out, skip)
+                0xF003 -> {
+                    val head = children(c).firstOrNull { it.type == 0xF004 } ?: return@forEachIndexed
+                    val own = child(head, 0xF00B)?.let { props(it) } ?: emptyMap()
+                    if (isHidden(own)) return@forEachIndexed
+                    val anchor = anchor(head) ?: return@forEachIndexed
+                    val target = map(anchor)
+                    val fspgr = child(head, 0xF009)
+                    val space = if (fspgr != null) {
+                        floatArrayOf(
+                            LE.i32(doc, fspgr.body).toFloat(), LE.i32(doc, fspgr.body + 4).toFloat(),
+                            LE.i32(doc, fspgr.body + 8).toFloat(), LE.i32(doc, fspgr.body + 12).toFloat(),
+                        )
+                    } else {
+                        anchor
+                    }
+                    val sw = (space[2] - space[0]).takeIf { it != 0f } ?: 1f
+                    val sh = (space[3] - space[1]).takeIf { it != 0f } ?: 1f
+                    val kx = (target[2] - target[0]) / sw
+                    val ky = (target[3] - target[1]) / sh
+                    val childMap = { rc: FloatArray ->
+                        floatArrayOf(
+                            target[0] + (rc[0] - space[0]) * kx, target[1] + (rc[1] - space[1]) * ky,
+                            target[0] + (rc[2] - space[0]) * kx, target[1] + (rc[3] - space[1]) * ky,
+                        )
+                    }
+                    group(c, childMap, ctx, out, skip, depth + 1)
+                }
+            }
+        }
+    }
+
+    /** Anchor as (left, top, right, bottom) in the parent's coordinate space. */
+    private fun anchor(sp: R): FloatArray? {
+        child(sp, 0xF00F)?.let { a ->
+            return floatArrayOf(
+                LE.i32(doc, a.body).toFloat(), LE.i32(doc, a.body + 4).toFloat(),
+                LE.i32(doc, a.body + 8).toFloat(), LE.i32(doc, a.body + 12).toFloat(),
+            )
+        }
+        val a = child(sp, 0xF010) ?: return null
+        // ClientAnchor stores top, left, right, bottom.
+        return if (a.len >= 16) {
+            floatArrayOf(
+                LE.i32(doc, a.body + 4).toFloat(), LE.i32(doc, a.body).toFloat(),
+                LE.i32(doc, a.body + 8).toFloat(), LE.i32(doc, a.body + 12).toFloat(),
+            )
+        } else {
+            floatArrayOf(
+                LE.i16(doc, a.body + 2).toFloat(), LE.i16(doc, a.body).toFloat(),
+                LE.i16(doc, a.body + 4).toFloat(), LE.i16(doc, a.body + 6).toFloat(),
+            )
+        }
+    }
+
+    private fun isHidden(p: Map<Int, Int>): Boolean {
+        val g = p[0x03BF] ?: return false
+        return g and 0x20000 != 0 && g and 0x2 != 0
+    }
+
+    private fun shape(
+        sp: R,
+        map: (FloatArray) -> FloatArray,
+        ctx: Ctx,
+        out: MutableList<SlideElement>,
+        skipPlaceholders: Boolean,
+    ) {
+        val fsp = child(sp, 0xF00A) ?: return
+        val spt = fsp.inst
+        val flags = LE.i32(doc, fsp.body + 4)
+        if (flags and (0x8 or 0x4 or 0x400) != 0) return
+        val own = child(sp, 0xF00B)?.let { props(it) } ?: emptyMap()
+        if (isHidden(own)) return
+        val all = defaults + own
+        val placeholder = child(child(sp, 0xF011), 0x0BC3)
+        if (placeholder != null && skipPlaceholders) return
+        val a = map(anchor(sp) ?: return)
+
+        var rot = ((own[0x0004] ?: 0) / 65536f) % 360f
+        if (rot < 0) rot += 360f
+        var x = minOf(a[0], a[2])
+        var y = minOf(a[1], a[3])
+        var w = kotlin.math.abs(a[2] - a[0])
+        var h = kotlin.math.abs(a[3] - a[1])
+        if (rot in 45f..135f || rot in 225f..315f) {
+            // The stored rectangle is the unrotated box turned by 90 degrees.
+            val cx = x + w / 2
+            val cy = y + h / 2
+            val t = w
+            w = h
+            h = t
+            x = cx - w / 2
+            y = cy - h / 2
+        }
+        val xf = Transform(x, y, w, h, rot, flags and 0x40 != 0, flags and 0x80 != 0)
+        val plain = placeholder != null || spt == 202 || spt == 75
+
+        val pib = own[0x0104]
+        if (pib != null && pib > 0) {
+            val img = blip(pib)
+            if (img != null) {
+                fun crop(id: Int) = ((own[id] ?: 0) / 65536f).coerceIn(0f, 0.99f)
+                out.add(
+                    PictureElement(
+                        xf, img,
+                        cropLeft = crop(0x0102), cropTop = crop(0x0100),
+                        cropRight = crop(0x0103), cropBottom = crop(0x0101),
+                        line = line(own, all, ctx.scheme, false),
+                    ),
+                )
+                return
+            }
+        }
+
+        val text = textBody(sp, all, ctx)
+        val preset = preset(spt)
+        val isLine = preset == "line" || preset.startsWith("bentConnector") || preset.startsWith("curvedConnector")
+        val fill = if (isLine) null else fill(own, all, ctx.scheme, !plain)
+        val line = line(own, all, ctx.scheme, !plain)
+        val blank = text == null || text.paragraphs.all { p -> p.runs.all { it.text.isBlank() } }
+        if (fill == null && line == null && blank) return
+        val adjust = own[0x0147]?.let { v ->
+            if (preset == "roundRect") mapOf("adj" to (v / 21600f * 100000f).coerceIn(0f, 50000f)) else null
+        } ?: emptyMap()
+        out.add(ShapeElement(xf, Geometry(preset, adjust), fill, line, text))
+    }
+
+    private fun color(v: Int?, scheme: IntArray): Int? {
+        if (v == null) return null
+        val f = v ushr 24
+        val r = v and 0xFF
+        return when {
+            f and 0x08 != 0 -> scheme.getOrNull(r)
+            f and 0x10 != 0 -> null
+            else -> Colors.rgb(r, (v ushr 8) and 0xFF, (v ushr 16) and 0xFF)
+        }
+    }
+
+    private fun fill(own: Map<Int, Int>, all: Map<Int, Int>, scheme: IntArray, defaultOn: Boolean): Fill? {
+        val bools = own[0x01BF] ?: if (defaultOn) defaults[0x01BF] else null
+        val on = if (bools != null && bools and 0x100000 != 0) bools and 0x10 != 0 else defaultOn
+        if (!on) return null
+        val c0 = color(all[0x0181], scheme) ?: scheme[4]
+        val opacity = all[0x0182]?.let { it / 65536f } ?: 1f
+        val c = if (opacity < 1f) Colors.withAlpha(c0, opacity) else c0
+        return when (all[0x0180] ?: 0) {
+            2, 3 -> all[0x0186]?.let { blip(it) }?.let { Fill.Picture(it) } ?: Fill.Solid(c)
+            4, 5, 6, 7, 8 -> {
+                val back = color(all[0x0183], scheme) ?: Colors.WHITE
+                val angle = (all[0x018B] ?: 0) / 65536f
+                val focus = all[0x018C] ?: 0
+                val stops = when (focus) {
+                    50, -50 -> listOf(0f to back, 0.5f to c, 1f to back)
+                    100, -100 -> listOf(0f to back, 1f to c)
+                    else -> listOf(0f to c, 1f to back)
+                }
+                Fill.Gradient(stops, 90f - angle, radial = (all[0x0180] ?: 0) in 5..6)
+            }
+            9 -> Fill.Solid(scheme[0])
+            else -> Fill.Solid(c)
+        }
+    }
+
+    private fun line(own: Map<Int, Int>, all: Map<Int, Int>, scheme: IntArray, defaultOn: Boolean): LineStyle? {
+        val bools = own[0x01FF] ?: if (defaultOn) defaults[0x01FF] else null
+        val on = if (bools != null && bools and 0x80000 != 0) bools and 0x8 != 0 else defaultOn
+        if (!on) return null
+        return LineStyle(
+            widthEmu = (all[0x01CB] ?: 9525).toFloat(),
+            color = color(all[0x01C0], scheme) ?: scheme[1],
+            dashed = (all[0x01CE] ?: 0) != 0,
+            headArrow = (all[0x01D0] ?: 0) != 0,
+            tailArrow = (all[0x01D1] ?: 0) != 0,
+        )
+    }
+
+    private fun blip(index: Int): ImageData? = blipCache.getOrPut(index) {
+        val at = blipRecords.getOrNull(index - 1) ?: return@getOrPut null
+        val r = rec(at) ?: return@getOrPut null
+        if (r.type != 0xF007) return@getOrPut Blip.decode(doc, at)
+        val cbName = LE.u8(doc, r.body + 33)
+        val embedded = r.body + 36 + cbName
+        if (embedded + 8 <= r.end) return@getOrPut Blip.decode(doc, embedded)
+        val pics = pictures ?: return@getOrPut null
+        Blip.decode(pics, LE.i32(doc, r.body + 28))
+    }
+
+    // ---------------------------------------------------------------- text
+
+    private fun textBody(sp: R, all: Map<Int, Int>, ctx: Ctx): TextBody? {
+        val tb = child(sp, 0xF00D) ?: return null
+        val recs = children(tb)
+        val ref = recs.firstOrNull { it.type == 0x0F9E }
+        val group = (if (ref != null) ctx.texts.getOrNull(LE.i32(doc, ref.body)) else textGroup(recs)) ?: return null
+        return TextBody(
+            paragraphs = paragraphs(group, ctx),
+            insetLeft = (all[0x0081] ?: 91440).toFloat(),
+            insetTop = (all[0x0082] ?: 45720).toFloat(),
+            insetRight = (all[0x0083] ?: 91440).toFloat(),
+            insetBottom = (all[0x0084] ?: 45720).toFloat(),
+            anchor = when (all[0x0087] ?: 0) {
+                1, 4, 7 -> VAlign.CENTER
+                2, 5, 8 -> VAlign.BOTTOM
+                else -> VAlign.TOP
+            },
+            wrap = (all[0x0085] ?: 0) != 2,
+        )
+    }
+
+    private class StyleRuns(val pf: List<Triple<Int, Int, Pf>>, val cf: List<Pair<Int, Cf>>)
+
+    private fun styleRuns(style: R?, length: Int): StyleRuns {
+        if (style == null) return StyleRuns(emptyList(), emptyList())
+        val pfs = ArrayList<Triple<Int, Int, Pf>>()
+        val cfs = ArrayList<Pair<Int, Cf>>()
+        try {
+            var p = style.body
+            var total = 0
+            while (total < length + 1 && p + 6 <= style.end) {
+                val count = LE.i32(doc, p)
+                val level = LE.u16(doc, p + 4)
+                val (pf, np) = parsePf(p + 6)
+                pfs.add(Triple(count, level, pf))
+                total += count.coerceAtLeast(1)
+                p = np
+            }
+            total = 0
+            while (total < length + 1 && p + 4 <= style.end) {
+                val count = LE.i32(doc, p)
+                val (c, np) = parseCf(p + 4)
+                cfs.add(count to c)
+                total += count.coerceAtLeast(1)
+                p = np
+            }
+        } catch (_: Exception) {
+            // Truncated style runs: keep what was read.
+        }
+        return StyleRuns(pfs, cfs)
+    }
+
+    private fun textColor(raw: Int?, scheme: IntArray): Int? {
+        if (raw == null) return null
+        val index = raw ushr 24
+        return when {
+            index == 0xFE -> Colors.rgb(raw and 0xFF, (raw ushr 8) and 0xFF, (raw ushr 16) and 0xFF)
+            index < 8 -> scheme[index]
+            else -> null
+        }
+    }
+
+    private fun runIndex(counts: List<Int>, i: Int): Int {
+        var acc = 0
+        counts.forEachIndexed { k, c ->
+            acc += c
+            if (i < acc) return k
+        }
+        return counts.size - 1
+    }
+
+    private fun paragraphs(g: TextGroup, ctx: Ctx): List<TextParagraph> {
+        val text = g.text
+        val runs = styleRuns(g.style, text.length)
+        val pfCounts = runs.pf.map { it.first }
+        val cfCounts = runs.cf.map { it.first }
+        val isTitle = g.type == 0 || g.type == 6
+        val defaultColor = if (isTitle) ctx.scheme[3] else ctx.scheme[1]
+        val out = ArrayList<TextParagraph>()
+        var start = 0
+        while (start <= text.length) {
+            var end = text.indexOf('\r', start)
+            if (end < 0) end = text.length
+            val pfRun = runs.pf.getOrNull(runIndex(pfCounts, start))
+            val level = (pfRun?.second ?: 0).coerceIn(0, 4)
+            val (mpf, mcf) = ctx.masterStyle(g.type, level)
+            val pf = mpf.over(pfRun?.third ?: Pf())
+
+            fun runProps(i: Int): Cf = mcf.over(runs.cf.getOrNull(runIndex(cfCounts, i))?.second ?: Cf())
+
+            val textRuns = ArrayList<TextRun>()
+            val sb = StringBuilder()
+            var curIndex = -2
+            var cur: Cf? = null
+            fun flush() {
+                val c = cur ?: return
+                if (sb.isEmpty()) return
+                textRuns.add(makeRun(sb.toString(), c, ctx, defaultColor))
+                sb.setLength(0)
+            }
+            for (i in start until end) {
+                val k = runIndex(cfCounts, i)
+                if (k != curIndex) {
+                    flush()
+                    curIndex = k
+                    cur = runProps(i)
+                }
+                val ch = text[i]
+                when {
+                    i in g.slideNumbers -> sb.append(ctx.slideNumber)
+                    ch == '\u000B' -> sb.append('\n')
+                    else -> sb.append(ch)
+                }
+            }
+            flush()
+            val endCf = runProps(end.coerceAtMost((text.length - 1).coerceAtLeast(0)))
+
+            val bullet = if (pf.bullet == true && end > start) {
+                var ch = pf.bulletChar ?: 0x2022
+                val fontName = pf.bulletFont?.let { fonts.getOrNull(it) }
+                if (fontName != null && (fontName.contains("Wingdings", true) || fontName.contains("Symbol", true))) {
+                    if (ch < 0x100) ch += 0xF000
+                    ch = DocxParser.symbolChar(ch).code
+                } else if (ch in 0xF000..0xF0FF) {
+                    ch = DocxParser.symbolChar(ch).code
+                }
+                Bullet(
+                    text = ch.toChar().toString(),
+                    color = textColor(pf.bulletColor, ctx.scheme),
+                    sizePct = pf.bulletSize?.takeIf { it > 0 }?.let { it / 100f } ?: 1f,
+                )
+            } else {
+                null
+            }
+            val left = (pf.leftMargin ?: 0) * EMU_PER_MASTER
+            val first = (pf.indent ?: 0) * EMU_PER_MASTER
+            out.add(
+                TextParagraph(
+                    runs = textRuns,
+                    align = when (pf.align) {
+                        1 -> HAlign.CENTER
+                        2 -> HAlign.RIGHT
+                        3 -> HAlign.JUSTIFY
+                        else -> HAlign.LEFT
+                    },
+                    // PPT stores the text start (leftMargin) and the bullet position (indent).
+                    marginLeftEmu = left,
+                    indentEmu = first - left,
+                    spaceBefore = spacing(pf.spaceBefore),
+                    spaceAfter = spacing(pf.spaceAfter),
+                    lineSpacing = spacing(pf.lineSpacing),
+                    bullet = bullet,
+                    endSizePt = (endCf.size ?: 18).toFloat(),
+                ),
+            )
+            if (end >= text.length) break
+            start = end + 1
+        }
+        return out
+    }
+
+    private fun spacing(v: Int?): Spacing? = when {
+        v == null -> null
+        v >= 0 -> Spacing(percent = v / 100f)
+        else -> Spacing(points = -v / 8f)
+    }
+
+    private fun makeRun(s: String, c: Cf, ctx: Ctx, defaultColor: Int): TextRun = TextRun(
+        text = s,
+        sizePt = (c.size ?: 18).toFloat(),
+        bold = c.bold ?: false,
+        italic = c.italic ?: false,
+        underline = c.underline ?: false,
+        color = textColor(c.color, ctx.scheme) ?: defaultColor,
+        font = fonts.getOrNull(c.font ?: 0),
+        baseline = (c.position ?: 0) / 100f,
+    )
+
+    private fun preset(spt: Int): String = when (spt) {
+        2 -> "roundRect"
+        3 -> "ellipse"
+        4 -> "diamond"
+        5 -> "triangle"
+        6 -> "rtTriangle"
+        7 -> "parallelogram"
+        8 -> "trapezoid"
+        9 -> "hexagon"
+        10 -> "octagon"
+        11 -> "plus"
+        12 -> "star5"
+        13 -> "rightArrow"
+        15 -> "homePlate"
+        16 -> "cube"
+        20, 32 -> "line"
+        21 -> "plaque"
+        22 -> "can"
+        23 -> "donut"
+        33 -> "bentConnector2"
+        34 -> "bentConnector3"
+        37, 38 -> "curvedConnector3"
+        55 -> "chevron"
+        56 -> "pentagon"
+        66 -> "leftArrow"
+        67 -> "downArrow"
+        68 -> "upArrow"
+        69 -> "leftRightArrow"
+        70 -> "upDownArrow"
+        else -> "rect"
+    }
+
+    companion object {
+        /** Master units are 576 per inch. */
+        const val EMU_PER_MASTER = 1587.5f
+
+        val DEFAULT_SCHEME = intArrayOf(
+            Colors.WHITE, Colors.BLACK, Colors.rgb(0x80, 0x80, 0x80), Colors.BLACK,
+            Colors.rgb(0xBB, 0xE0, 0xE3), Colors.rgb(0x33, 0x33, 0x99),
+            Colors.rgb(0x00, 0x99, 0x99), Colors.rgb(0x99, 0xCC, 0x00),
+        )
+    }
+}

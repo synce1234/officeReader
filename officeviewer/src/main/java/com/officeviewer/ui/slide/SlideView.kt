@@ -1,0 +1,509 @@
+package com.officeviewer.ui.slide
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextGeometricTransform
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.officeviewer.OfficeFonts
+import com.officeviewer.model.BorderLine
+import com.officeviewer.model.Fill
+import com.officeviewer.model.HAlign
+import com.officeviewer.model.ImageData
+import com.officeviewer.model.PictureElement
+import com.officeviewer.model.Presentation
+import com.officeviewer.model.ShapeElement
+import com.officeviewer.model.Slide
+import com.officeviewer.model.Spacing
+import com.officeviewer.model.TableElement
+import com.officeviewer.model.TextBody
+import com.officeviewer.model.TextRun
+import com.officeviewer.model.Transform
+import com.officeviewer.model.VAlign
+import com.officeviewer.ui.ZoomableLazyColumn
+import com.officeviewer.ui.drawImageRect
+import com.officeviewer.ui.drawMissingImage
+import com.officeviewer.ui.rememberImages
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/** Text is measured with 1pt = [U] pixels, then drawn scaled. */
+private const val U = 4f
+private const val EMU_PT = 12700f
+private const val BLACK = 0xFF000000.toInt()
+
+/** Shows the slides of a presentation one under another. */
+@Composable
+internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier) {
+    Box(modifier.background(Color(0xFFE3E3E3))) {
+        val state = rememberLazyListState()
+        ZoomableLazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = state,
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(p.slides.size) { i -> SlideCard(p, p.slides[i]) }
+        }
+        val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
+        if (p.slides.isNotEmpty()) {
+            Text(
+                text = "$current / ${p.slides.size}",
+                color = Color.White,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(12.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SlideCard(p: Presentation, slide: Slide) {
+    val resolver = LocalFontFamilyResolver.current
+    val scene by produceState<SlideScene?>(null, slide, resolver) {
+        value = withContext(Dispatchers.Default) {
+            SlideSceneBuilder(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).build(slide)
+        }
+    }
+    val images = rememberImages(scene?.images ?: emptyList())
+    val wPt = p.widthEmu / EMU_PT
+    val hPt = p.heightEmu / EMU_PT
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(wPt / hPt)
+            .shadow(3.dp)
+            .background(Color.White)
+            .clipToBounds(),
+    ) {
+        val s = size.width / wPt
+        val sc = scene ?: return@Canvas
+        scale(s, s, Offset.Zero) { SlidePainter(sc, images, 1f / s).draw(this, slide, wPt, hPt) }
+    }
+}
+
+// ---------------------------------------------------------------------- text layout
+
+internal class LaidPara(
+    val layout: TextLayoutResult,
+    val x: Float,
+    val y: Float,
+    val visible: Boolean,
+    val bullet: TextLayoutResult?,
+    val bx: Float,
+    val by: Float,
+)
+
+internal class LaidText(val paras: List<LaidPara>, val height: Float)
+
+internal class SlideScene(
+    val texts: Map<TextBody, LaidText>,
+    val rowHeights: Map<TableElement, FloatArray>,
+    val images: List<ImageData>,
+)
+
+internal class SlideSceneBuilder(private val measurer: TextMeasurer) {
+    fun build(slide: Slide): SlideScene {
+        val texts = HashMap<TextBody, LaidText>()
+        val rows = HashMap<TableElement, FloatArray>()
+        val images = ArrayList<ImageData>()
+        (slide.background as? Fill.Picture)?.let { images.add(it.image) }
+        for (el in slide.elements) {
+            when (el) {
+                is ShapeElement -> {
+                    (el.fill as? Fill.Picture)?.let { images.add(it.image) }
+                    el.text?.let { texts[it] = layoutText(it, el.xf.w / EMU_PT) }
+                }
+                is PictureElement -> images.add(el.image)
+                is TableElement -> rows[el] = layoutTable(el, texts)
+            }
+        }
+        return SlideScene(texts, rows, images.distinct())
+    }
+
+    private fun layoutTable(t: TableElement, texts: MutableMap<TextBody, LaidText>): FloatArray {
+        val colW = t.columnWidthsEmu.map { it / EMU_PT }
+        val heights = FloatArray(t.rows.size) { t.rows[it].heightEmu / EMU_PT }
+        t.rows.forEachIndexed { r, row ->
+            row.cells.forEachIndexed { c, cell ->
+                if (cell.merged) return@forEachIndexed
+                val w = (c until min(c + cell.gridSpan, colW.size)).sumOf { colW[it].toDouble() }.toFloat()
+                val lt = layoutText(cell.text, w)
+                texts[cell.text] = lt
+                if (cell.rowSpan <= 1) {
+                    heights[r] = max(heights[r], lt.height + (cell.text.insetTop + cell.text.insetBottom) / EMU_PT)
+                }
+            }
+        }
+        return heights
+    }
+
+    private fun runStyle(r: TextRun, scale: Float): SpanStyle {
+        val font = OfficeFonts.resolve(r.font)
+        val decorations = listOfNotNull(
+            if (r.underline) TextDecoration.Underline else null,
+            if (r.strike) TextDecoration.LineThrough else null,
+        )
+        val scripted = r.baseline != 0f
+        return SpanStyle(
+            color = Color(r.color),
+            fontSize = (r.sizePt * scale * if (scripted) 0.67f else 1f).sp,
+            fontWeight = if (r.bold) FontWeight.Bold else FontWeight.Normal,
+            fontStyle = if (r.italic) FontStyle.Italic else FontStyle.Normal,
+            fontFamily = font.family,
+            textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
+            background = r.highlight?.let { Color(it) } ?: Color.Unspecified,
+            baselineShift = if (scripted) BaselineShift(r.baseline) else null,
+            textGeometricTransform = if (font.scaleX != 1f) TextGeometricTransform(scaleX = font.scaleX) else null,
+        )
+    }
+
+    fun layoutText(body: TextBody, boxW: Float): LaidText {
+        val innerW = (boxW - (body.insetLeft + body.insetRight) / EMU_PT).coerceAtLeast(1f)
+        val scale = body.fontScale.takeIf { it > 0f } ?: 1f
+        val out = ArrayList<LaidPara>()
+        var y = 0f
+        body.paragraphs.forEachIndexed { i, p ->
+            val runs = p.runs.filter { it.text.isNotEmpty() }
+            val maxSize = runs.maxOfOrNull { it.sizePt * scale } ?: (p.endSizePt * scale)
+            val lineH = p.lineSpacing?.points
+                ?: (maxSize * 1.2f * ((p.lineSpacing?.percent ?: 1f) - body.lineSpaceReduction).coerceAtLeast(0.3f))
+            fun spacing(sp: Spacing?): Float = sp?.points ?: sp?.percent?.let { it * maxSize * 1.2f } ?: 0f
+            // PowerPoint ignores the space before the first paragraph of a text box.
+            if (i > 0) y += spacing(p.spaceBefore)
+
+            val text: AnnotatedString = if (runs.isEmpty()) {
+                AnnotatedString(" ")
+            } else {
+                buildAnnotatedString { runs.forEach { r -> withStyle(runStyle(r, scale)) { append(r.text.replace('\t', ' ')) } } }
+            }
+            val marginLeft = p.marginLeftEmu / EMU_PT
+            val indent = p.indentEmu / EMU_PT
+            val first = runs.firstOrNull()
+            val bullet = p.bullet?.takeIf { runs.isNotEmpty() }?.let { b ->
+                measurer.measure(
+                    b.text,
+                    TextStyle(
+                        color = Color(b.color ?: first?.color ?: BLACK),
+                        fontSize = ((first?.sizePt ?: p.endSizePt) * scale * b.sizePct).sp,
+                        fontFamily = OfficeFonts.resolve(b.font ?: first?.font).family,
+                    ),
+                )
+            }
+            val bulletX = marginLeft + indent
+            val textLeft: Float
+            val textIndent: TextIndent
+            if (bullet != null) {
+                textLeft = marginLeft
+                textIndent = TextIndent(max(0f, bulletX + bullet.size.width / U - marginLeft).sp, 0.sp)
+            } else {
+                textLeft = marginLeft + min(indent, 0f)
+                textIndent = TextIndent(max(indent, 0f).sp, max(-indent, 0f).sp)
+            }
+            val avail = (innerW - textLeft).coerceAtLeast(1f)
+            val style = TextStyle(
+                color = Color(first?.color ?: BLACK),
+                fontSize = maxSize.sp,
+                textAlign = when (p.align) {
+                    HAlign.CENTER -> TextAlign.Center
+                    HAlign.RIGHT -> TextAlign.Right
+                    HAlign.JUSTIFY -> TextAlign.Justify
+                    HAlign.LEFT -> TextAlign.Left
+                },
+                textIndent = textIndent,
+                lineHeight = lineH.sp,
+                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Bottom, LineHeightStyle.Trim.None),
+            )
+            val layout = if (body.wrap) {
+                measurer.measure(text, style, constraints = Constraints.fixedWidth((avail * U).roundToInt().coerceAtLeast(1)))
+            } else {
+                measurer.measure(text, style, softWrap = false)
+            }
+            val lw = layout.size.width / U
+            val x = if (body.wrap) {
+                textLeft
+            } else {
+                textLeft + when (p.align) {
+                    HAlign.CENTER -> (avail - lw) / 2
+                    HAlign.RIGHT -> avail - lw
+                    else -> 0f
+                }
+            }
+            val by = if (bullet != null) y + layout.firstBaseline / U - bullet.firstBaseline / U else 0f
+            out.add(LaidPara(layout, x, y, runs.isNotEmpty(), bullet, bulletX, by))
+            y += layout.size.height / U + spacing(p.spaceAfter)
+        }
+        return LaidText(out, y)
+    }
+}
+
+// ---------------------------------------------------------------------- drawing
+
+private class SlidePainter(
+    val scene: SlideScene,
+    val images: Map<ImageData, ImageBitmap>,
+    /** One device pixel, in points. */
+    val px: Float,
+) {
+    fun draw(scope: DrawScope, slide: Slide, wPt: Float, hPt: Float) {
+        slide.background?.let { bg -> scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt) }
+        for (el in slide.elements) {
+            when (el) {
+                is ShapeElement -> drawShape(scope, el)
+                is PictureElement -> drawPicture(scope, el)
+                is TableElement -> drawTable(scope, el)
+            }
+        }
+    }
+
+    private fun rectPath(w: Float, h: Float) = Path().apply {
+        moveTo(0f, 0f)
+        lineTo(w, 0f)
+        lineTo(w, h)
+        lineTo(0f, h)
+        close()
+    }
+
+    private fun DrawScope.drawFill(fill: Fill, path: Path, w: Float, h: Float) {
+        when (fill) {
+            is Fill.Solid -> drawPath(path, Color(fill.color))
+            is Fill.Gradient -> {
+                val stops = fill.stops.sortedBy { it.first }.map { it.first.coerceIn(0f, 1f) to Color(it.second) }.toTypedArray()
+                when {
+                    stops.isEmpty() -> return
+                    stops.size == 1 -> drawPath(path, stops[0].second)
+                    fill.radial -> drawPath(
+                        path,
+                        Brush.radialGradient(*stops, center = Offset(w / 2, h / 2), radius = max(hypot(w, h) / 2, 1f)),
+                    )
+                    else -> {
+                        val a = Math.toRadians(fill.angle.toDouble())
+                        val dx = cos(a).toFloat()
+                        val dy = sin(a).toFloat()
+                        val half = (abs(w * dx) + abs(h * dy)) / 2
+                        val c = Offset(w / 2, h / 2)
+                        val d = Offset(dx * half, dy * half)
+                        drawPath(path, Brush.linearGradient(*stops, start = c - d, end = c + d))
+                    }
+                }
+            }
+            is Fill.Picture -> {
+                val bmp = images[fill.image] ?: return
+                clipPath(path) { drawImageRect(bmp, 0f, 0f, w, h) }
+            }
+        }
+    }
+
+    /** Runs [block] in the element's box (points), rotated; [mirror] also applies the flips. */
+    private inline fun DrawScope.inBox(xf: Transform, mirror: Boolean, block: DrawScope.(Float, Float) -> Unit) {
+        val w = xf.w / EMU_PT
+        val h = xf.h / EMU_PT
+        val c = Offset(w / 2, h / 2)
+        withTransform({
+            translate(xf.x / EMU_PT, xf.y / EMU_PT)
+            if (xf.rotation != 0f) rotate(xf.rotation, c)
+            if (mirror && (xf.flipH || xf.flipV)) scale(if (xf.flipH) -1f else 1f, if (xf.flipV) -1f else 1f, c)
+            // Text is never mirrored; a vertical flip turns it upside down.
+            if (!mirror && xf.flipV) rotate(180f, c)
+        }) { block(w, h) }
+    }
+
+    private fun drawShape(scope: DrawScope, el: ShapeElement) = with(scope) {
+        inBox(el.xf, mirror = true) { w, h ->
+            val sp = SlideGeometry.build(el.geometry, w, h)
+            val fill = el.fill
+            val fillPath = sp.fill
+            if (fill != null && fillPath != null) drawFill(fill, fillPath, w, h)
+            el.line?.let { ln ->
+                val lw = max(ln.widthEmu / EMU_PT, px)
+                val color = Color(ln.color)
+                drawPath(
+                    sp.stroke, color,
+                    style = Stroke(
+                        width = lw,
+                        cap = StrokeCap.Butt,
+                        join = StrokeJoin.Miter,
+                        pathEffect = if (ln.dashed) PathEffect.dashPathEffect(floatArrayOf(lw * 4, lw * 3)) else null,
+                    ),
+                )
+                if (ln.headArrow) sp.start?.let { arrow(it.first, it.second, lw, color) }
+                if (ln.tailArrow) sp.end?.let { arrow(it.first, it.second, lw, color) }
+            }
+        }
+        val body = el.text ?: return@with
+        val laid = scene.texts[body] ?: return@with
+        inBox(el.xf, mirror = false) { w, h -> drawTextBody(body, laid, w, h) }
+    }
+
+    /** An arrowhead with its tip at [tip], pointing away from [from]. */
+    private fun DrawScope.arrow(tip: Offset, from: Offset, lw: Float, color: Color) {
+        val d = tip - from
+        val len = d.getDistance()
+        if (len < 0.001f) return
+        val u = Offset(d.x / len, d.y / len)
+        val n = Offset(-u.y, u.x)
+        val l = max(lw * 3f, 4f)
+        val hw = max(lw * 1.75f, 2.5f)
+        val base = tip - u * l
+        val p = Path().apply {
+            moveTo(tip.x, tip.y)
+            lineTo(base.x + n.x * hw, base.y + n.y * hw)
+            lineTo(base.x - n.x * hw, base.y - n.y * hw)
+            close()
+        }
+        drawPath(p, color)
+    }
+
+    private fun DrawScope.drawTextBody(body: TextBody, laid: LaidText, w: Float, h: Float) {
+        val top = body.insetTop / EMU_PT
+        val bottom = body.insetBottom / EMU_PT
+        val dy = when (body.anchor) {
+            VAlign.TOP -> top
+            VAlign.CENTER -> top + (h - top - bottom - laid.height) / 2
+            VAlign.BOTTOM -> h - bottom - laid.height
+        }
+        translate(body.insetLeft / EMU_PT, dy) {
+            for (p in laid.paras) {
+                if (!p.visible) continue
+                translate(p.x, p.y) { scale(1f / U, 1f / U, Offset.Zero) { drawText(p.layout) } }
+                p.bullet?.let { b -> translate(p.bx, p.by) { scale(1f / U, 1f / U, Offset.Zero) { drawText(b) } } }
+            }
+        }
+    }
+
+    private fun drawPicture(scope: DrawScope, el: PictureElement) = with(scope) {
+        inBox(el.xf, mirror = true) { w, h ->
+            val bmp = images[el.image]
+            val shaped = el.geometry.preset != "rect" || el.geometry.paths.isNotEmpty()
+            val clip = if (shaped) SlideGeometry.build(el.geometry, w, h).fill else null
+            if (bmp != null) {
+                val l = el.cropLeft.coerceIn(0f, 0.99f)
+                val t = el.cropTop.coerceIn(0f, 0.99f)
+                val r = el.cropRight.coerceIn(0f, 0.99f - l)
+                val b = el.cropBottom.coerceIn(0f, 0.99f - t)
+                val src = IntOffset((bmp.width * l).toInt(), (bmp.height * t).toInt())
+                val srcSize = IntSize(
+                    (bmp.width * (1 - l - r)).toInt().coerceIn(1, max(1, bmp.width - src.x)),
+                    (bmp.height * (1 - t - b)).toInt().coerceIn(1, max(1, bmp.height - src.y)),
+                )
+                if (clip != null) {
+                    clipPath(clip) { drawImageRect(bmp, 0f, 0f, w, h, src, srcSize) }
+                } else {
+                    drawImageRect(bmp, 0f, 0f, w, h, src, srcSize)
+                }
+            } else {
+                drawMissingImage(0f, 0f, w, h, px)
+            }
+            el.line?.let { ln -> drawPath(clip ?: rectPath(w, h), Color(ln.color), style = Stroke(max(ln.widthEmu / EMU_PT, px))) }
+        }
+    }
+
+    private fun drawTable(scope: DrawScope, t: TableElement) = with(scope) {
+        val colX = FloatArray(t.columnWidthsEmu.size + 1)
+        t.columnWidthsEmu.forEachIndexed { i, wEmu -> colX[i + 1] = colX[i] + wEmu / EMU_PT }
+        val heights = scene.rowHeights[t] ?: FloatArray(t.rows.size) { t.rows[it].heightEmu / EMU_PT }
+        val rowY = FloatArray(heights.size + 1)
+        heights.forEachIndexed { i, hh -> rowY[i + 1] = rowY[i] + hh }
+        translate(t.xf.x / EMU_PT, t.xf.y / EMU_PT) {
+            val edges = ArrayList<FloatArray>()
+            val lines = ArrayList<BorderLine>()
+            t.rows.forEachIndexed { r, row ->
+                row.cells.forEachIndexed { c, cell ->
+                    if (cell.merged || c >= colX.size - 1) return@forEachIndexed
+                    val x = colX[c]
+                    val y = rowY[r]
+                    val w = colX[min(c + cell.gridSpan, colX.size - 1)] - x
+                    val h = rowY[min(r + cell.rowSpan, rowY.size - 1)] - y
+                    translate(x, y) {
+                        cell.fill?.let { drawFill(it, rectPath(w, h), w, h) }
+                        scene.texts[cell.text]?.let { drawTextBody(cell.text, it, w, h) }
+                    }
+                    val bd = cell.borders
+                    fun add(b: BorderLine?, x1: Float, y1: Float, x2: Float, y2: Float) {
+                        if (b == null) return
+                        lines.add(b)
+                        edges.add(floatArrayOf(x1, y1, x2, y2))
+                    }
+                    add(bd.top, x, y, x + w, y)
+                    add(bd.bottom, x, y + h, x + w, y + h)
+                    add(bd.left, x, y, x, y + h)
+                    add(bd.right, x + w, y, x + w, y + h)
+                }
+            }
+            // Borders go on top of every cell's fill.
+            lines.forEachIndexed { i, b ->
+                val e = edges[i]
+                val lw = max(b.widthPt, px)
+                drawLine(
+                    Color(b.color), Offset(e[0], e[1]), Offset(e[2], e[3]), lw,
+                    pathEffect = if (b.dashed) PathEffect.dashPathEffect(floatArrayOf(lw * 3, lw * 2)) else null,
+                )
+            }
+        }
+    }
+}

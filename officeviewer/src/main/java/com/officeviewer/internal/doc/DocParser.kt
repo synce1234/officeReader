@@ -1,0 +1,826 @@
+package com.officeviewer.internal.doc
+
+import com.officeviewer.OfficeReadException
+import com.officeviewer.internal.Colors
+import com.officeviewer.internal.docx.DocxParser
+import com.officeviewer.internal.docx.Numbering
+import com.officeviewer.internal.ole.CompoundFile
+import com.officeviewer.internal.ole.LE
+import com.officeviewer.model.BorderLine
+import com.officeviewer.model.Borders
+import com.officeviewer.model.HAlign
+import com.officeviewer.model.ImageData
+import com.officeviewer.model.LineRule
+import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.PageSetup
+import com.officeviewer.model.ParagraphProps
+import com.officeviewer.model.RunProps
+import com.officeviewer.model.VAlign
+import com.officeviewer.model.VMerge
+import com.officeviewer.model.VertAlign
+import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WordTable
+import com.officeviewer.model.WordTableCell
+import com.officeviewer.model.WordTableRow
+import java.nio.charset.Charset
+
+/** Parses the Word 97-2003 binary format (MS-DOC). Headers, footers and floating shapes are not read. */
+internal class DocParser(private val cf: CompoundFile) {
+    private val wd: ByteArray = cf.stream("WordDocument") ?: throw OfficeReadException("Missing WordDocument stream")
+    private var table: ByteArray = ByteArray(0)
+    private val dataStream: ByteArray? = cf.stream("Data")
+
+    private class Run(val fcStart: Int, val fcEnd: Int, val grpprl: ByteArray, val istd: Int = 0)
+
+    private var chpx: List<Run> = emptyList()
+    private var papx: List<Run> = emptyList()
+    private var fonts: List<String> = emptyList()
+    private lateinit var styles: StyleSheet
+    private lateinit var lists: ListTables
+
+    fun parse(): WordDocument {
+        if (LE.u16(wd, 0) != 0xA5EC) throw OfficeReadException("Not a Word document")
+        if (LE.u16(wd, 2) < 0xC0) throw OfficeReadException("Word 95 and older files are not supported")
+        val flags = LE.u16(wd, 0x0A)
+        if (flags and 0x0100 != 0) throw OfficeReadException("The file is password protected")
+        table = cf.stream(if (flags and 0x0200 != 0) "1Table" else "0Table")
+            ?: throw OfficeReadException("Missing table stream")
+
+        val ccpText = LE.i32(wd, 76).coerceAtLeast(0)
+        fonts = readFonts()
+        styles = StyleSheet(fcLcb(1))
+        chpx = readBte(fcLcb(12), paragraph = false)
+        papx = readBte(fcLcb(13), paragraph = true)
+        lists = ListTables()
+
+        val (text, fcs) = readText(ccpText)
+        val blocks = Builder(text, fcs).build()
+        return WordDocument(OfficeFormat.DOC, readPage(), blocks)
+    }
+
+    private fun fcLcb(i: Int): Pair<Int, Int> = LE.i32(wd, 154 + i * 8) to LE.i32(wd, 158 + i * 8)
+
+    // ---------------------------------------------------------------- text and piece table
+
+    private val cp1252: CharArray = run {
+        val cs = try {
+            Charset.forName("windows-1252")
+        } catch (e: Exception) {
+            Charsets.ISO_8859_1
+        }
+        String(ByteArray(256) { it.toByte() }, cs).toCharArray()
+    }
+
+    private fun readText(ccp: Int): Pair<CharArray, IntArray> {
+        val (fcClx, lcbClx) = fcLcb(33)
+        var pos = fcClx
+        val end = fcClx + lcbClx
+        while (pos < end && LE.u8(table, pos) == 1) pos += 3 + LE.i16(table, pos + 1)
+        if (pos >= end || LE.u8(table, pos) != 2) throw OfficeReadException("Missing piece table")
+        val lcb = LE.i32(table, pos + 1)
+        val plc = pos + 5
+        val n = (lcb - 4) / 12
+        val chars = CharArray(ccp)
+        val fcs = IntArray(ccp)
+        for (i in 0 until n) {
+            val cpStart = LE.i32(table, plc + i * 4)
+            val cpEnd = LE.i32(table, plc + (i + 1) * 4)
+            val pcd = plc + (n + 1) * 4 + i * 8
+            val fcRaw = LE.i32(table, pcd + 2)
+            val compressed = fcRaw and 0x40000000 != 0
+            val fc = if (compressed) (fcRaw and 0x3FFFFFFF) / 2 else fcRaw and 0x3FFFFFFF
+            for (cp in cpStart until cpEnd) {
+                if (cp !in 0 until ccp) continue
+                val k = cp - cpStart
+                if (compressed) {
+                    chars[cp] = cp1252[LE.u8(wd, fc + k)]
+                    fcs[cp] = fc + k
+                } else {
+                    chars[cp] = LE.u16(wd, fc + 2 * k).toChar()
+                    fcs[cp] = fc + 2 * k
+                }
+            }
+        }
+        return chars to fcs
+    }
+
+    /** Reads PlcBteChpx/PlcBtePapx and their FKP pages into runs sorted by file position. */
+    private fun readBte(fl: Pair<Int, Int>, paragraph: Boolean): List<Run> {
+        val (fc, lcb) = fl
+        if (lcb <= 4) return emptyList()
+        val n = (lcb - 4) / 8
+        val out = ArrayList<Run>()
+        for (i in 0 until n) {
+            val pn = LE.i32(table, fc + (n + 1) * 4 + i * 4) and 0x3FFFFF
+            val page = pn * 512
+            if (page + 512 > wd.size) continue
+            val crun = LE.u8(wd, page + 511)
+            for (r in 0 until crun) {
+                val start = LE.i32(wd, page + r * 4)
+                val stop = LE.i32(wd, page + (r + 1) * 4)
+                if (paragraph) {
+                    val bOff = LE.u8(wd, page + (crun + 1) * 4 + r * 13) * 2
+                    if (bOff == 0) {
+                        out.add(Run(start, stop, ByteArray(0)))
+                        continue
+                    }
+                    var p = page + bOff
+                    var cb = LE.u8(wd, p)
+                    val size: Int
+                    if (cb == 0) {
+                        cb = LE.u8(wd, p + 1)
+                        p += 2
+                        size = 2 * cb
+                    } else {
+                        p += 1
+                        size = 2 * cb - 1
+                    }
+                    val istd = LE.u16(wd, p)
+                    out.add(Run(start, stop, wd.copyOfRange(p + 2, (p + size).coerceIn(p + 2, wd.size)), istd))
+                } else {
+                    val off = LE.u8(wd, page + (crun + 1) * 4 + r) * 2
+                    if (off == 0) {
+                        out.add(Run(start, stop, ByteArray(0)))
+                        continue
+                    }
+                    val cb = LE.u8(wd, page + off)
+                    out.add(Run(start, stop, wd.copyOfRange(page + off + 1, (page + off + 1 + cb).coerceAtMost(wd.size))))
+                }
+            }
+        }
+        out.sortBy { it.fcStart }
+        return out
+    }
+
+    private fun find(runs: List<Run>, fc: Int): Run? {
+        var lo = 0
+        var hi = runs.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val r = runs[mid]
+            when {
+                fc < r.fcStart -> hi = mid - 1
+                fc >= r.fcEnd -> lo = mid + 1
+                else -> return r
+            }
+        }
+        return null
+    }
+
+    private fun readFonts(): List<String> {
+        val (fc, lcb) = fcLcb(15)
+        if (lcb <= 4) return emptyList()
+        val count = LE.u16(table, fc)
+        var p = fc + 4
+        val out = ArrayList<String>()
+        repeat(count) {
+            val size = LE.u8(table, p) + 1
+            out.add(LE.utf16z(table, p + 40, (size - 40) / 2))
+            p += size
+        }
+        return out
+    }
+
+    // ---------------------------------------------------------------- sprms
+
+    /** Calls [f] with (sprm, operand offset, operand length) for each sprm in [b]. */
+    private inline fun sprms(b: ByteArray, f: (Int, Int, Int) -> Unit) {
+        var p = 0
+        while (p + 2 <= b.size) {
+            val sprm = LE.u16(b, p)
+            p += 2
+            val len = when (sprm ushr 13) {
+                0, 1 -> 1
+                2, 4, 5 -> 2
+                3 -> 4
+                7 -> 3
+                else -> when (sprm) {
+                    0xD608, 0xD606 -> LE.u16(b, p) + 1
+                    else -> LE.u8(b, p) + 1
+                }
+            }
+            if (p + len > b.size) return
+            f(sprm, p, len)
+            p += len
+        }
+    }
+
+    private fun toggle(op: Int, styleValue: Boolean): Boolean = when (op) {
+        0 -> false
+        1 -> true
+        0x81 -> !styleValue
+        else -> styleValue
+    }
+
+    private fun applyChp(base: RunProps, style: RunProps, g: ByteArray): RunProps {
+        var r = base
+        sprms(g) { sprm, o, _ ->
+            val op = LE.u8(g, o)
+            r = when (sprm) {
+                0x0835 -> r.copy(bold = toggle(op, style.bold))
+                0x0836 -> r.copy(italic = toggle(op, style.italic))
+                0x0837, 0x2A53 -> r.copy(strike = toggle(op, style.strike))
+                0x083B -> r.copy(allCaps = toggle(op, style.allCaps))
+                0x083C -> r.copy(hidden = toggle(op, style.hidden))
+                0x2A3E -> r.copy(underline = op != 0)
+                0x4A43 -> r.copy(sizePt = LE.u16(g, o) / 2f)
+                0x2A42 -> r.copy(color = ICO.getOrNull(op))
+                0x6870 -> r.copy(
+                    color = if (LE.u8(g, o + 3) == 0xFF) null else Colors.rgb(LE.u8(g, o), LE.u8(g, o + 1), LE.u8(g, o + 2)),
+                )
+                0x2A0C -> r.copy(highlight = if (op == 0) null else ICO.getOrNull(op))
+                0x2A48 -> r.copy(
+                    vertAlign = when (op) {
+                        1 -> VertAlign.SUPERSCRIPT
+                        2 -> VertAlign.SUBSCRIPT
+                        else -> VertAlign.BASELINE
+                    },
+                )
+                0x4A4F -> fonts.getOrNull(LE.u16(g, o))?.let { r.copy(fontFamily = it) } ?: r
+                else -> r
+            }
+        }
+        return r
+    }
+
+    private class PapState(
+        val props: ParagraphProps = ParagraphProps(),
+        val inTable: Boolean = false,
+        val ttp: Boolean = false,
+        val depth: Int = 0,
+        val ilfo: Int = 0,
+        val ilvl: Int = 0,
+    )
+
+    private fun applyPap(s: PapState, g: ByteArray): PapState {
+        var p = s.props
+        var inTable = s.inTable
+        var ttp = s.ttp
+        var depth = s.depth
+        var ilfo = s.ilfo
+        var ilvl = s.ilvl
+        sprms(g) { sprm, o, _ ->
+            when (sprm) {
+                0x2403, 0x2461 -> p = p.copy(
+                    alignment = when (LE.u8(g, o)) {
+                        1 -> HAlign.CENTER
+                        2 -> HAlign.RIGHT
+                        3, 4 -> HAlign.JUSTIFY
+                        else -> HAlign.LEFT
+                    },
+                )
+                0x840F, 0x845E -> p = p.copy(indentLeftPt = LE.i16(g, o) / 20f)
+                0x840E, 0x845D -> p = p.copy(indentRightPt = LE.i16(g, o) / 20f)
+                0x8411, 0x8460 -> p = p.copy(firstLinePt = LE.i16(g, o) / 20f)
+                0xA413 -> p = p.copy(spaceBeforePt = LE.u16(g, o) / 20f)
+                0xA414 -> p = p.copy(spaceAfterPt = LE.u16(g, o) / 20f)
+                0x6412 -> {
+                    val dya = LE.i16(g, o)
+                    val mult = LE.i16(g, o + 2) != 0
+                    p = when {
+                        mult -> p.copy(lineRule = LineRule.AUTO, lineSpacing = dya / 240f)
+                        dya < 0 -> p.copy(lineRule = LineRule.EXACT, lineSpacing = -dya / 20f)
+                        else -> p.copy(lineRule = LineRule.AT_LEAST, lineSpacing = dya / 20f)
+                    }
+                }
+                0x2407 -> p = p.copy(pageBreakBefore = LE.u8(g, o) != 0)
+                0x2416 -> {
+                    inTable = LE.u8(g, o) != 0
+                    if (inTable && depth == 0) depth = 1
+                }
+                0x2417 -> ttp = LE.u8(g, o) != 0
+                0x6649 -> depth = LE.i32(g, o)
+                0x460B -> ilfo = LE.i16(g, o)
+                0x260A -> ilvl = LE.u8(g, o).coerceIn(0, 8)
+            }
+        }
+        return PapState(p, inTable, ttp, depth, ilfo, ilvl)
+    }
+
+    // ---------------------------------------------------------------- stylesheet
+
+    private inner class StyleSheet(fl: Pair<Int, Int>) {
+        private val base = HashMap<Int, Int>()
+        private val papGrp = HashMap<Int, ByteArray>()
+        private val chpGrp = HashMap<Int, ByteArray>()
+        private val chpCache = HashMap<Int, RunProps>()
+        private val papCache = HashMap<Int, PapState>()
+        val defaultRun: RunProps
+
+        init {
+            val (fc, lcb) = fl
+            var defFont = "Times New Roman"
+            if (lcb > 0) {
+                val cbStshi = LE.u16(table, fc)
+                val stshi = fc + 2
+                val cstd = LE.u16(table, stshi)
+                val cbBase = LE.u16(table, stshi + 2).takeIf { it > 0 } ?: 10
+                fonts.getOrNull(LE.u16(table, stshi + 12))?.let { defFont = it }
+                var p = stshi + cbStshi
+                for (istd in 0 until cstd) {
+                    if (p + 2 > table.size) break
+                    val cbStd = LE.u16(table, p)
+                    val std = p + 2
+                    if (cbStd > 0) parseStd(istd, std, cbStd, cbBase)
+                    p = std + cbStd
+                }
+            }
+            defaultRun = RunProps(fontFamily = defFont, sizePt = 10f)
+        }
+
+        private fun parseStd(istd: Int, std: Int, cb: Int, cbBase: Int) {
+            val stk = LE.u16(table, std + 2) and 0xF
+            val istdBase = LE.u16(table, std + 2) ushr 4
+            val cupx = LE.u16(table, std + 4) and 0xF
+            base[istd] = istdBase
+            val nameLen = LE.u16(table, std + cbBase)
+            var p = std + cbBase + 2 + nameLen * 2 + 2
+            val end = std + cb
+            if ((p - std) % 2 != 0) p++
+            for (u in 0 until cupx) {
+                if (p + 2 > end) break
+                val cbUpx = LE.u16(table, p)
+                val start = p + 2
+                val stop = (start + cbUpx).coerceAtMost(end)
+                when {
+                    stk == 1 && u == 0 -> if (cbUpx >= 2) papGrp[istd] = table.copyOfRange(start + 2, stop)
+                    (stk == 1 && u == 1) || (stk == 2 && u == 0) -> chpGrp[istd] = table.copyOfRange(start, stop)
+                }
+                p = start + cbUpx
+                if ((p - std) % 2 != 0) p++
+            }
+        }
+
+        fun chp(istd: Int, depth: Int = 0): RunProps = chpCache[istd] ?: run {
+            val parent = base[istd]?.takeIf { it != 0xFFF && it != istd && depth < 20 }
+            val b = if (parent != null) chp(parent, depth + 1) else defaultRun
+            val r = chpGrp[istd]?.let { applyChp(b, b, it) } ?: b
+            chpCache[istd] = r
+            r
+        }
+
+        fun pap(istd: Int, depth: Int = 0): PapState = papCache[istd] ?: run {
+            val parent = base[istd]?.takeIf { it != 0xFFF && it != istd && depth < 20 }
+            val b = if (parent != null) pap(parent, depth + 1) else PapState()
+            val r = papGrp[istd]?.let { applyPap(b, it) } ?: b
+            papCache[istd] = r
+            r
+        }
+    }
+
+    // ---------------------------------------------------------------- lists
+
+    private inner class ListTables {
+        inner class Lvl(val start: Int, val nfc: Int, val text: String, val follow: Int, val papx: ByteArray)
+
+        private val byLsid = HashMap<Int, List<Lvl>>()
+        private val lfoLsid = ArrayList<Int>()
+        private val counters = HashMap<Int, IntArray>()
+
+        init {
+            try {
+                readLst()
+                readLfo()
+            } catch (_: Exception) {
+                // Damaged list tables: paragraphs are shown without labels.
+            }
+        }
+
+        private fun readLst() {
+            val (fc, lcb) = fcLcb(73)
+            if (lcb <= 0) return
+            val count = LE.u16(table, fc)
+            var p = fc + 2
+            val ids = ArrayList<Pair<Int, Int>>()
+            repeat(count) {
+                val lsid = LE.i32(table, p)
+                val simple = LE.u8(table, p + 26) and 1 != 0
+                ids.add(lsid to if (simple) 1 else 9)
+                p += 28
+            }
+            for ((lsid, nLevels) in ids) {
+                val levels = ArrayList<Lvl>()
+                repeat(nLevels) {
+                    val start = LE.i32(table, p)
+                    val nfc = LE.u8(table, p + 4)
+                    val follow = LE.u8(table, p + 15)
+                    val cbChpx = LE.u8(table, p + 24)
+                    val cbPapx = LE.u8(table, p + 25)
+                    p += 28
+                    val pap = table.copyOfRange(p.coerceAtMost(table.size), (p + cbPapx).coerceAtMost(table.size))
+                    p += cbPapx + cbChpx
+                    val cch = LE.u16(table, p)
+                    val text = LE.utf16(table, p + 2, cch)
+                    p += 2 + cch * 2
+                    levels.add(Lvl(start, nfc, text, follow, pap))
+                }
+                byLsid[lsid] = levels
+            }
+        }
+
+        private fun readLfo() {
+            val (fc, lcb) = fcLcb(74)
+            if (lcb <= 0) return
+            val n = LE.i32(table, fc)
+            for (i in 0 until n.coerceAtMost(10000)) lfoLsid.add(LE.i32(table, fc + 4 + i * 16))
+        }
+
+        fun level(ilfo: Int, ilvl: Int): Lvl? {
+            val lsid = lfoLsid.getOrNull(ilfo - 1) ?: return null
+            return byLsid[lsid]?.getOrNull(ilvl)
+        }
+
+        fun label(ilfo: Int, ilvl: Int): String? {
+            val lsid = lfoLsid.getOrNull(ilfo - 1) ?: return null
+            val levels = byLsid[lsid] ?: return null
+            val lvl = levels.getOrNull(ilvl) ?: return null
+            val c = counters.getOrPut(lsid) { IntArray(9) { Int.MIN_VALUE } }
+            c[ilvl] = if (c[ilvl] == Int.MIN_VALUE) lvl.start else c[ilvl] + 1
+            for (k in ilvl + 1 until 9) c[k] = Int.MIN_VALUE
+            val follow = when (lvl.follow) {
+                1 -> " "
+                2 -> ""
+                else -> "\t"
+            }
+            if (lvl.nfc == 23) {
+                return lvl.text.map { if (it.code in 0xF000..0xF0FF) DocxParser.symbolChar(it.code) else it }
+                    .joinToString("") + follow
+            }
+            if (lvl.nfc == 255) return follow
+            val sb = StringBuilder()
+            for (ch in lvl.text) {
+                if (ch.code < 9) {
+                    val k = ch.code
+                    val l = levels.getOrNull(k)
+                    val v = if (c[k] == Int.MIN_VALUE) l?.start ?: 1 else c[k]
+                    sb.append(Numbering.format(v, NFC[l?.nfc ?: 0] ?: "decimal"))
+                } else {
+                    sb.append(ch)
+                }
+            }
+            return sb.toString() + follow
+        }
+    }
+
+    // ---------------------------------------------------------------- section / page
+
+    private fun readPage(): PageSetup {
+        val (fc, lcb) = fcLcb(6)
+        var page = PageSetup(612f, 792f, 72f, 72f, 90f, 90f)
+        if (lcb < 16) return page
+        val n = (lcb - 4) / 16
+        val sed = fc + (n + 1) * 4 + (n - 1) * 12
+        val fcSepx = LE.i32(table, sed + 2)
+        if (fcSepx <= 0 || fcSepx + 2 > wd.size) return page
+        val cb = LE.u16(wd, fcSepx)
+        val g = wd.copyOfRange(fcSepx + 2, (fcSepx + 2 + cb).coerceAtMost(wd.size))
+        sprms(g) { sprm, o, _ ->
+            val v = LE.u16(g, o) / 20f
+            page = when (sprm) {
+                0xB01F -> page.copy(widthPt = v)
+                0xB020 -> page.copy(heightPt = v)
+                0xB021 -> page.copy(marginLeftPt = v)
+                0xB022 -> page.copy(marginRightPt = v)
+                0x9023 -> page.copy(marginTopPt = kotlin.math.abs(LE.i16(g, o)) / 20f)
+                0x9024 -> page.copy(marginBottomPt = kotlin.math.abs(LE.i16(g, o)) / 20f)
+                else -> page
+            }
+        }
+        return page
+    }
+
+    // ---------------------------------------------------------------- pictures
+
+    private fun picture(fc: Int): WordInline.Image? {
+        val d = dataStream ?: return null
+        if (fc < 0 || fc + 0x44 > d.size) return null
+        val lcb = LE.i32(d, fc)
+        val cbHeader = LE.u16(d, fc + 4)
+        val mm = LE.i16(d, fc + 6)
+        val dxaGoal = LE.i16(d, fc + 28)
+        val dyaGoal = LE.i16(d, fc + 30)
+        val mx = LE.u16(d, fc + 32).takeIf { it > 0 } ?: 1000
+        val my = LE.u16(d, fc + 34).takeIf { it > 0 } ?: 1000
+        val w = dxaGoal * mx / 1000f / 20f
+        val h = dyaGoal * my / 1000f / 20f
+        var p = fc + cbHeader
+        if (mm == 0x66) p += 1 + LE.u8(d, p)
+        val end = (fc + lcb).coerceAtMost(d.size)
+        var guard = 0
+        while (p + 8 <= end && guard++ < 64) {
+            val type = LE.u16(d, p + 2)
+            val len = LE.i32(d, p + 4)
+            if (type == 0xF007) {
+                val cbName = LE.u8(d, p + 8 + 33)
+                val img = Blip.decode(d, p + 8 + 36 + cbName) ?: return null
+                return WordInline.Image(img, w, h)
+            }
+            if (type in 0xF018..0xF117) {
+                val img = Blip.decode(d, p) ?: return null
+                return WordInline.Image(img, w, h)
+            }
+            p += 8 + len.coerceAtLeast(0)
+        }
+        return null
+    }
+
+    // ---------------------------------------------------------------- blocks
+
+    private inner class Builder(private val text: CharArray, private val fcs: IntArray) {
+        private val out = ArrayList<WordBlock>()
+        private val fieldStack = ArrayList<Boolean>() // true once the field result starts
+        private val rows = ArrayList<PendingRow>()
+        private var cellBlocks = ArrayList<WordBlock>()
+        private val rowCells = ArrayList<List<WordBlock>>()
+
+        private inner class PendingRow(val cells: List<List<WordBlock>>, val ttp: ByteArray)
+
+        fun build(): List<WordBlock> {
+            var start = 0
+            for (i in text.indices) {
+                val c = text[i]
+                if (c == '\r' || c == '\u0007') {
+                    paragraph(start, i)
+                    start = i + 1
+                }
+            }
+            if (start < text.size) paragraph(start, text.size)
+            flushTable()
+            return out
+        }
+
+        private fun paragraph(start: Int, end: Int) {
+            val markFc = if (end < fcs.size) fcs[end] else fcs.lastOrNull() ?: 0
+            val run = find(papx, markFc)
+            val grpprl = run?.grpprl ?: ByteArray(0)
+            val state = applyPap(styles.pap(run?.istd ?: 0), grpprl)
+            val inTable = state.inTable
+            val outer = state.depth <= 1
+            val isCellEnd = end < text.size && text[end] == '\u0007' && outer
+
+            if (inTable && outer && state.ttp) {
+                rows.add(PendingRow(ArrayList(rowCells), grpprl))
+                rowCells.clear()
+                cellBlocks = ArrayList()
+                return
+            }
+            if (!inTable && rows.isNotEmpty()) flushTable()
+
+            var props = state.props
+            var label: String? = null
+            if (state.ilfo > 0) {
+                lists.level(state.ilfo, state.ilvl)?.let { lvl ->
+                    // List indents sit between the style and direct formatting.
+                    props = applyPap(PapState(styles.pap(run?.istd ?: 0).props), lvl.papx).props
+                    props = applyPap(PapState(props), grpprl).props
+                }
+                label = lists.label(state.ilfo, state.ilvl)
+            }
+            val paras = inlines(start, end, styles.chp(run?.istd ?: 0), props, label)
+            if (inTable) cellBlocks.addAll(paras) else out.addAll(paras)
+            if (inTable && isCellEnd) {
+                rowCells.add(cellBlocks)
+                cellBlocks = ArrayList()
+            }
+        }
+
+        private fun runProps(i: Int, styleRun: RunProps): RunProps {
+            val r = find(chpx, fcs[i]) ?: return styleRun
+            return applyChp(styleRun, styleRun, r.grpprl)
+        }
+
+        private fun inlines(start: Int, end: Int, styleRun: RunProps, props0: ParagraphProps, label: String?): List<WordParagraph> {
+            val parts = ArrayList<MutableList<WordInline>>()
+            parts.add(ArrayList())
+            val sb = StringBuilder()
+            var cur: RunProps? = null
+            fun flush() {
+                val c = cur
+                if (sb.isNotEmpty() && c != null) parts.last().add(WordInline.Text(sb.toString(), c))
+                sb.setLength(0)
+            }
+            for (i in start until end) {
+                val c = text[i]
+                when (c) {
+                    '\u0013' -> { flush(); fieldStack.add(false); continue }
+                    '\u0014' -> { flush(); if (fieldStack.isNotEmpty()) fieldStack[fieldStack.size - 1] = true; continue }
+                    '\u0015' -> { flush(); fieldStack.removeLastOrNull(); continue }
+                }
+                if (fieldStack.any { !it }) continue
+                val rp = runProps(i, styleRun)
+                if (rp.hidden) continue
+                when (c) {
+                    '\u000C' -> { flush(); parts.add(ArrayList()) }
+                    '\u0001' -> {
+                        flush()
+                        val r = find(chpx, fcs[i])
+                        var picFc = -1
+                        if (r != null) sprms(r.grpprl) { s, o, _ -> if (s == 0x6A03) picFc = LE.i32(r.grpprl, o) }
+                        if (picFc >= 0) picture(picFc)?.let { parts.last().add(it) }
+                    }
+                    '\u0008', '\u0002', '\u0005', '\u0003', '\u0004' -> {}
+                    else -> {
+                        if (rp != cur) { flush(); cur = rp }
+                        sb.append(
+                            when (c) {
+                                '\u000B' -> '\n'
+                                '\u001E' -> '‑'
+                                '\u001F' -> '­'
+                                else -> if (c.code in 0xF000..0xF0FF) DocxParser.symbolChar(c.code) else c
+                            },
+                        )
+                    }
+                }
+            }
+            flush()
+            val markRun = if (end < fcs.size) runProps(end, styleRun) else styleRun
+            return parts.mapIndexed { k, inl ->
+                var p = props0.copy(markRun = markRun)
+                if (k > 0) p = p.copy(pageBreakBefore = true, spaceBeforePt = 0f)
+                if (k < parts.size - 1) p = p.copy(spaceAfterPt = 0f)
+                val lbl = if (k == 0) label else null
+                WordParagraph(inl, p, lbl, if (lbl != null) markRun.copy(underline = false) else null)
+            }
+        }
+
+        private fun flushTable() {
+            if (rows.isEmpty()) return
+            // Grid: union of all cell boundaries.
+            val rowDefs = rows.map { tableDef(it.ttp) }
+            val positions = rowDefs.flatMap { it.centers }.sorted()
+            val grid = ArrayList<Int>()
+            for (p in positions) if (grid.isEmpty() || p - grid.last() > 3) grid.add(p)
+            if (grid.size < 2) {
+                grid.clear(); grid.add(0); grid.add(9000)
+            }
+            val gridWidths = (0 until grid.size - 1).map { (grid[it + 1] - grid[it]) / 20f }
+
+            val wordRows = rows.mapIndexed { ri, row ->
+                val def = rowDefs[ri]
+                val cells = ArrayList<WordTableCell>()
+                row.cells.forEachIndexed { ci, blocks ->
+                    val left = def.centers.getOrNull(ci) ?: grid.first()
+                    val right = def.centers.getOrNull(ci + 1) ?: grid.last()
+                    val span = grid.count { it > left + 3 && it <= right + 3 }.coerceAtLeast(1)
+                    val tc = def.cells.getOrNull(ci)
+                    if (tc?.merged == true && cells.isNotEmpty()) {
+                        val last = cells.removeAt(cells.size - 1)
+                        cells.add(WordTableCell(last.blocks + blocks, last.gridSpan + span, last.vMerge, last.shading, last.borders, last.vAlign))
+                        return@forEachIndexed
+                    }
+                    cells.add(
+                        WordTableCell(
+                            blocks = blocks,
+                            gridSpan = span,
+                            vMerge = when {
+                                tc?.vRestart == true -> VMerge.RESTART
+                                tc?.vMerge == true -> VMerge.CONTINUE
+                                else -> VMerge.NONE
+                            },
+                            shading = def.shading.getOrNull(ci),
+                            borders = tc?.borders ?: def.tableBorders,
+                            vAlign = tc?.vAlign ?: VAlign.TOP,
+                        ),
+                    )
+                }
+                WordTableRow(cells, def.height?.let { kotlin.math.abs(it) }, def.height?.let { it < 0 } ?: false)
+            }
+            out.add(WordTable(wordRows, gridWidths, HAlign.LEFT, grid.first() / 20f))
+            rows.clear()
+        }
+    }
+
+    private class CellDef(val merged: Boolean, val vMerge: Boolean, val vRestart: Boolean, val vAlign: VAlign, val borders: Borders)
+
+    private class TableDef(
+        val centers: List<Int>,
+        val cells: List<CellDef>,
+        val shading: List<Int?>,
+        val tableBorders: Borders,
+        val height: Float?,
+    )
+
+    private fun brc80(g: ByteArray, o: Int): BorderLine? {
+        val w = LE.u8(g, o)
+        val type = LE.u8(g, o + 1)
+        if (type == 0 || type == 0xFF) return null
+        return BorderLine((w / 8f).coerceAtLeast(0.5f), ICO.getOrNull(LE.u8(g, o + 2)) ?: Colors.BLACK)
+    }
+
+    private fun tableDef(g: ByteArray): TableDef {
+        var centers = emptyList<Int>()
+        var cells = emptyList<CellDef>()
+        val shading = ArrayList<Int?>()
+        var tb = Borders()
+        var insideH: BorderLine? = null
+        var insideV: BorderLine? = null
+        var height: Float? = null
+        sprms(g) { sprm, o, len ->
+            when (sprm) {
+                0xD608 -> {
+                    val itc = LE.u8(g, o + 2)
+                    centers = (0..itc).map { LE.i16(g, o + 3 + it * 2) }
+                    val tcStart = o + 3 + (itc + 1) * 2
+                    cells = (0 until itc).map { k ->
+                        val t = tcStart + k * 20
+                        if (t + 20 > o + len) return@map CellDef(false, false, false, VAlign.TOP, Borders())
+                        val grf = LE.u16(g, t)
+                        CellDef(
+                            merged = grf and 0x0002 != 0,
+                            vMerge = grf and 0x0020 != 0,
+                            vRestart = grf and 0x0040 != 0,
+                            vAlign = when ((grf ushr 7) and 3) {
+                                1 -> VAlign.CENTER
+                                2 -> VAlign.BOTTOM
+                                else -> VAlign.TOP
+                            },
+                            borders = Borders(brc80(g, t + 4), brc80(g, t + 8), brc80(g, t + 12), brc80(g, t + 16)),
+                        )
+                    }
+                }
+                0xD605 -> {
+                    tb = Borders(brc80(g, o + 1), brc80(g, o + 5), brc80(g, o + 9), brc80(g, o + 13))
+                    insideH = brc80(g, o + 17)
+                    insideV = brc80(g, o + 21)
+                }
+                0xD612 -> {
+                    shading.clear()
+                    for (k in 0 until (len - 1) / 10) {
+                        val s = o + 1 + k * 10
+                        val auto = LE.u8(g, s + 7) == 0xFF
+                        shading.add(if (auto) null else Colors.rgb(LE.u8(g, s + 4), LE.u8(g, s + 5), LE.u8(g, s + 6)))
+                    }
+                }
+                0xD609 -> if (shading.isEmpty()) {
+                    for (k in 0 until (len - 1) / 2) {
+                        val back = (LE.u16(g, o + 1 + k * 2) ushr 5) and 0x1F
+                        shading.add(if (back == 0) null else ICO.getOrNull(back))
+                    }
+                }
+                0x9407 -> height = LE.i16(g, o) / 20f
+            }
+        }
+        // Table borders fill in where a cell has none.
+        val resolved = cells.mapIndexed { i, c ->
+            CellDef(
+                c.merged, c.vMerge, c.vRestart, c.vAlign,
+                Borders(
+                    c.borders.top ?: tb.top ?: insideH,
+                    c.borders.left ?: if (i == 0) tb.left else insideV,
+                    c.borders.bottom ?: tb.bottom ?: insideH,
+                    c.borders.right ?: if (i == cells.size - 1) tb.right else insideV,
+                ),
+            )
+        }
+        return TableDef(centers, resolved, shading, tb, height)
+    }
+
+    companion object {
+        val ICO: List<Int?> = listOf(
+            null, 0x000000, 0x0000FF, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0xFFFF00, 0xFFFFFF,
+            0x000080, 0x008080, 0x008000, 0x800080, 0x800000, 0x808000, 0x808080, 0xC0C0C0,
+        ).map { it?.let { c -> c or 0xFF000000.toInt() } }
+
+        val NFC = mapOf(
+            0 to "decimal", 1 to "upperRoman", 2 to "lowerRoman", 3 to "upperLetter", 4 to "lowerLetter",
+            5 to "ordinal", 22 to "decimalZero",
+        )
+    }
+}
+
+/** Decodes OfficeArt BLIP records (PNG, JPEG, DIB). Metafiles are skipped. */
+internal object Blip {
+    fun decode(d: ByteArray, p: Int): ImageData? {
+        if (p + 8 > d.size) return null
+        val inst = LE.u16(d, p) ushr 4
+        val type = LE.u16(d, p + 2)
+        val len = LE.i32(d, p + 4)
+        val end = (p + 8 + len).coerceAtMost(d.size)
+        fun slice(skip: Int) = if (p + 8 + skip < end) d.copyOfRange(p + 8 + skip, end) else null
+        return when (type) {
+            0xF01D, 0xF02A -> slice(if (inst == 0x46B || inst == 0x6E3) 33 else 17)?.let { ImageData(it, "jpeg") }
+            0xF01E -> slice(if (inst == 0x6E1) 33 else 17)?.let { ImageData(it, "png") }
+            0xF01F -> slice(if (inst == 0x7A9) 33 else 17)?.let { ImageData(bmpFromDib(it), "bmp") }
+            else -> null
+        }
+    }
+
+    /** Prepends a BITMAPFILEHEADER so the DIB can be decoded as a BMP. */
+    private fun bmpFromDib(dib: ByteArray): ByteArray {
+        val headerSize = LE.i32(dib, 0)
+        val bitCount = LE.u16(dib, 14)
+        var colors = LE.i32(dib, 32)
+        if (colors == 0 && bitCount <= 8) colors = 1 shl bitCount
+        val offset = 14 + headerSize + colors * 4
+        val out = ByteArray(14 + dib.size)
+        out[0] = 'B'.code.toByte()
+        out[1] = 'M'.code.toByte()
+        for (i in 0 until 4) out[2 + i] = (out.size ushr (8 * i)).toByte()
+        for (i in 0 until 4) out[10 + i] = (offset ushr (8 * i)).toByte()
+        System.arraycopy(dib, 0, out, 14, dib.size)
+        return out
+    }
+}

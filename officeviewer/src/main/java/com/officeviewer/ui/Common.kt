@@ -1,0 +1,196 @@
+package com.officeviewer.ui
+
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import com.officeviewer.model.ImageData
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.WeakHashMap
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Decodes pictures once and keeps them in a memory-bounded cache. */
+internal object ImageCache {
+    private val cache = object : LruCache<ImageData, ImageBitmap>(64 * 1024 * 1024) {
+        override fun sizeOf(key: ImageData, value: ImageBitmap) = value.width * value.height * 4
+    }
+    private val failed: MutableSet<ImageData> = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
+    fun cached(img: ImageData): ImageBitmap? = synchronized(cache) { cache.get(img) }
+
+    fun decode(img: ImageData, maxDim: Int = 2048): ImageBitmap? {
+        cached(img)?.let { return it }
+        if (!img.isRenderable || img in failed) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, bounds)
+        val bmp = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            var sample = 1
+            while (max(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2
+            try {
+                BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+        } else {
+            null
+        }
+        if (bmp == null) {
+            failed.add(img)
+            return null
+        }
+        val ib = bmp.asImageBitmap()
+        synchronized(cache) { cache.put(img, ib) }
+        return ib
+    }
+}
+
+/** Decodes [images] off the main thread; the map fills in once they are ready. */
+@Composable
+internal fun rememberImages(images: List<ImageData>): Map<ImageData, ImageBitmap> {
+    val state = produceState(
+        initialValue = images.mapNotNull { i -> ImageCache.cached(i)?.let { i to it } }.toMap(),
+        images,
+    ) {
+        if (value.size < images.count { it.isRenderable }) {
+            value = withContext(Dispatchers.IO) { images.mapNotNull { i -> ImageCache.decode(i)?.let { i to it } }.toMap() }
+        }
+    }
+    return state.value
+}
+
+/** Draws [bmp] (or the part of it at [srcOffset], [srcSize]) stretched into x, y, w, h. */
+internal fun DrawScope.drawImageRect(
+    bmp: ImageBitmap,
+    x: Float,
+    y: Float,
+    w: Float,
+    h: Float,
+    srcOffset: IntOffset = IntOffset.Zero,
+    srcSize: IntSize = IntSize(bmp.width, bmp.height),
+) {
+    if (w <= 0f || h <= 0f || srcSize.width <= 0 || srcSize.height <= 0) return
+    withTransform({
+        translate(x, y)
+        scale(w / srcSize.width, h / srcSize.height, Offset.Zero)
+    }) {
+        drawImage(bmp, srcOffset, srcSize, IntOffset.Zero, srcSize, filterQuality = FilterQuality.Medium)
+    }
+}
+
+/** Placeholder for pictures Android cannot decode (EMF, WMF, TIFF). */
+internal fun DrawScope.drawMissingImage(x: Float, y: Float, w: Float, h: Float, strokeWidth: Float) {
+    drawRect(Color(0xFFF2F2F2), Offset(x, y), Size(w, h))
+    drawRect(Color(0xFFBDBDBD), Offset(x, y), Size(w, h), style = Stroke(strokeWidth))
+    drawLine(Color(0xFFD0D0D0), Offset(x, y), Offset(x + w, y + h), strokeWidth)
+    drawLine(Color(0xFFD0D0D0), Offset(x + w, y), Offset(x, y + h), strokeWidth)
+}
+
+/**
+ * A vertical list that can be pinch-zoomed (1x to 5x) and panned sideways when zoomed;
+ * double tap toggles zoom. Items are laid out at the unzoomed width, so zooming never
+ * re-flows the content.
+ */
+@Composable
+internal fun ZoomableLazyColumn(
+    modifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
+    contentPadding: PaddingValues = PaddingValues(),
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: LazyListScope.() -> Unit,
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    BoxWithConstraints(modifier.clipToBounds()) {
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        fun clampX(x: Float, s: Float) = x.coerceIn(w - w * s, 0f)
+
+        // Gesture positions below are in viewport (screen) pixels; the list itself is scaled.
+        fun zoomAround(c: Offset, new: Float, panX: Float = 0f, panY: Float = 0f) {
+            val old = scale
+            offsetX = clampX(c.x - (c.x - offsetX) * (new / old) + panX, new)
+            state.dispatchRawDelta(c.y / old - c.y / new - panY / new)
+            scale = new
+        }
+
+        LazyColumn(
+            state = state,
+            contentPadding = contentPadding,
+            verticalArrangement = verticalArrangement,
+            modifier = Modifier
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed = event.changes.count { it.pressed }
+                            if (pressed >= 2) {
+                                val pan = event.calculatePan()
+                                val new = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                                zoomAround(event.calculateCentroid(useCurrent = true), new, pan.x, pan.y)
+                                event.changes.forEach { it.consume() }
+                            } else if (pressed == 1 && scale > 1f) {
+                                // Vertical movement scrolls the list; horizontal pans the zoomed page.
+                                offsetX = clampX(offsetX + event.calculatePan().x, scale)
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { p -> zoomAround(p, if (scale > 1.01f) 1f else 2.5f) })
+                }
+                .layout { measurable, _ ->
+                    // Lay out at the viewport width and at a height that fills the viewport once scaled.
+                    val ch = (h / scale).roundToInt().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(w, ch))
+                    layout(w, h) {
+                        placeable.placeWithLayer(0, 0) {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offsetX
+                            transformOrigin = TransformOrigin(0f, 0f)
+                        }
+                    }
+                },
+            content = content,
+        )
+    }
+}

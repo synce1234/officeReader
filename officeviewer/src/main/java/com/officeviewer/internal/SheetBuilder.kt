@@ -1,0 +1,144 @@
+package com.officeviewer.internal
+
+import com.officeviewer.model.CellKind
+import com.officeviewer.model.CellRange
+import com.officeviewer.model.CellStyle
+import com.officeviewer.model.ImageData
+import com.officeviewer.model.Sheet
+import com.officeviewer.model.SheetCell
+import com.officeviewer.model.SheetImage
+import com.officeviewer.model.SheetRow
+import java.util.TreeMap
+
+/** Collects cells and sizes while a sheet is parsed, then builds an immutable [Sheet]. */
+internal class SheetBuilder(private val name: String) {
+    private val rows = TreeMap<Int, TreeMap<Int, SheetCell>>()
+    private val colWidths = HashMap<Int, Float>()
+    private val rowHeights = HashMap<Int, Float>()
+    private val rowFont = HashMap<Int, Float>()
+    private val hiddenCols = HashSet<Int>()
+    private val hiddenRows = HashSet<Int>()
+    private val merges = ArrayList<CellRange>()
+    var defaultColWidthPt = 48f
+    var defaultRowHeightPt = 15f
+    var showGridLines = true
+    private val anchors = ArrayList<Anchor>()
+    private var maxRow = -1
+    private var maxCol = -1
+
+    /** Picture anchored from (row, col)+offset to either another cell or a fixed size, all in points. */
+    class Anchor(
+        val image: ImageData,
+        val row: Int,
+        val col: Int,
+        val dx: Float,
+        val dy: Float,
+        val toRow: Int?,
+        val toCol: Int?,
+        val toDx: Float,
+        val toDy: Float,
+        val widthPt: Float?,
+        val heightPt: Float?,
+    )
+
+    fun addCell(row: Int, col: Int, cell: SheetCell) {
+        if (row < 0 || col < 0 || row >= MAX_ROWS || col >= MAX_COLS) return
+        val visible = cell.kind != CellKind.EMPTY || cell.style.fill != null || hasBorder(cell.style)
+        if (!visible) return
+        rows.getOrPut(row) { TreeMap() }[col] = cell
+        if (row > maxRow) maxRow = row
+        if (col > maxCol) maxCol = col
+        if (cell.kind != CellKind.EMPTY) {
+            val f = cell.style.fontSizePt
+            if (f > (rowFont[row] ?: 0f)) rowFont[row] = f
+        }
+    }
+
+    private fun hasBorder(s: CellStyle) =
+        s.borders.top != null || s.borders.bottom != null || s.borders.left != null || s.borders.right != null
+
+    fun setColumnWidth(col: Int, widthPt: Float, hidden: Boolean) {
+        if (col < 0 || col >= MAX_COLS) return
+        colWidths[col] = widthPt
+        if (hidden) hiddenCols.add(col) else hiddenCols.remove(col)
+    }
+
+    fun setRowHeight(row: Int, heightPt: Float?, hidden: Boolean) {
+        if (row < 0 || row >= MAX_ROWS) return
+        if (heightPt != null) rowHeights[row] = heightPt
+        if (hidden) hiddenRows.add(row)
+    }
+
+    fun addMerge(r: CellRange) {
+        merges.add(r)
+        if (r.lastRow > maxRow && r.lastRow < MAX_ROWS) maxRow = r.lastRow
+        if (r.lastCol > maxCol && r.lastCol < MAX_COLS) maxCol = r.lastCol
+    }
+
+    fun addImage(a: Anchor) {
+        anchors.add(a)
+        maxRow = maxOf(maxRow, a.toRow ?: a.row)
+        maxCol = maxOf(maxCol, a.toCol ?: a.col)
+    }
+
+    fun build(): Sheet {
+        val rowCount = (maxRow + 1).coerceAtLeast(1)
+        val colCount = (maxCol + 1).coerceAtLeast(1)
+        val widths = FloatArray(colCount) { c -> if (c in hiddenCols) 0f else colWidths[c] ?: defaultColWidthPt }
+        val heights = FloatArray(rowCount) { r ->
+            if (r in hiddenRows) 0f else rowHeights[r] ?: maxOf(defaultRowHeightPt, (rowFont[r] ?: 0f) * 1.32f)
+        }
+        val arr = arrayOfNulls<SheetRow>(rowCount)
+        for ((r, cells) in rows) {
+            if (r >= rowCount) continue
+            arr[r] = SheetRow(cells.keys.toIntArray(), cells.values.toTypedArray())
+        }
+        fun x(col: Int): Float {
+            var s = 0f
+            for (i in 0 until col.coerceAtMost(colCount)) s += widths[i]
+            return s
+        }
+        fun y(row: Int): Float {
+            var s = 0f
+            for (i in 0 until row.coerceAtMost(rowCount)) s += heights[i]
+            return s
+        }
+        val images = anchors.map { a ->
+            val w = a.widthPt ?: ((x(a.toCol ?: a.col) + a.toDx) - (x(a.col) + a.dx))
+            val h = a.heightPt ?: ((y(a.toRow ?: a.row) + a.toDy) - (y(a.row) + a.dy))
+            SheetImage(a.image, a.row, a.col, a.dx, a.dy, w.coerceAtLeast(1f), h.coerceAtLeast(1f))
+        }
+        return Sheet(name, arr, widths, heights, merges.toList(), showGridLines, images)
+    }
+
+    companion object {
+        const val MAX_ROWS = 1_048_576
+        const val MAX_COLS = 16_384
+
+        /** Column width in characters (as stored by Excel, padding included) to points. */
+        fun charsToPt(chars: Float): Float = (chars * 7f + 0.5f).toInt() * 0.75f
+
+        /** "AB12" -> (row 11, col 27). */
+        fun parseRef(ref: String): Pair<Int, Int>? {
+            var i = 0
+            var col = 0
+            while (i < ref.length && ref[i].isLetter()) {
+                col = col * 26 + (ref[i].uppercaseChar() - 'A' + 1)
+                i++
+            }
+            if (i == 0) return null
+            val row = ref.substring(i).toIntOrNull() ?: return null
+            return (row - 1) to (col - 1)
+        }
+
+        fun parseRange(ref: String): CellRange? {
+            val parts = ref.replace("$", "").split(':')
+            val a = parseRef(parts[0]) ?: return null
+            val b = if (parts.size > 1) parseRef(parts[1]) ?: return null else a
+            return CellRange(
+                minOf(a.first, b.first), minOf(a.second, b.second),
+                maxOf(a.first, b.first), maxOf(a.second, b.second),
+            )
+        }
+    }
+}

@@ -1,0 +1,752 @@
+package com.officeviewer.internal.docx
+
+import com.officeviewer.OfficeReadException
+import com.officeviewer.internal.Colors
+import com.officeviewer.internal.OpcPackage
+import com.officeviewer.internal.Theme
+import com.officeviewer.internal.xml.XElement
+import com.officeviewer.model.BorderLine
+import com.officeviewer.model.Borders
+import com.officeviewer.model.FieldType
+import com.officeviewer.model.HAlign
+import com.officeviewer.model.ImageData
+import com.officeviewer.model.LineRule
+import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.PageSetup
+import com.officeviewer.model.ParagraphProps
+import com.officeviewer.model.RunProps
+import com.officeviewer.model.TabAlign
+import com.officeviewer.model.TabStop
+import com.officeviewer.model.VAlign
+import com.officeviewer.model.VMerge
+import com.officeviewer.model.VertAlign
+import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WordTable
+import com.officeviewer.model.WordTableCell
+import com.officeviewer.model.WordTableRow
+
+/** Parses WordprocessingML (DOCX). */
+internal class DocxParser(private val pkg: OpcPackage, private val main: String) {
+    private val theme = Theme.parse(pkg.xml(pkg.relByType(main, "/theme")))
+    private val styles = Styles(pkg.xml(pkg.relByType(main, "/styles")))
+    private val numbering = Numbering(pkg.xml(pkg.relByType(main, "/numbering")))
+    private val imageCache = HashMap<String, ImageData?>()
+
+    fun parse(): WordDocument {
+        val doc = pkg.xml(main) ?: throw OfficeReadException("Missing $main")
+        val body = doc.child("body") ?: throw OfficeReadException("Document has no body")
+        val sectPr = body.child("sectPr") ?: body.descendants("sectPr").lastOrNull()
+        val page = parsePage(sectPr)
+        val defaultTab = pkg.xml(pkg.relByType(main, "/settings"))?.child("defaultTabStop")?.intAttr("val")
+            ?.let { it / 20f }?.takeIf { it > 0 } ?: 36f
+        val blocks = Reader(main).blocks(body.children, null)
+        return WordDocument(
+            format = OfficeFormat.DOCX,
+            page = page,
+            blocks = blocks,
+            header = headerFooter(sectPr, "headerReference"),
+            footer = headerFooter(sectPr, "footerReference"),
+            defaultTabPt = defaultTab,
+        )
+    }
+
+    private fun headerFooter(sectPr: XElement?, refName: String): List<WordBlock> {
+        val refs = sectPr?.children(refName) ?: return emptyList()
+        val ref = refs.firstOrNull { it.attr("type") == "default" } ?: refs.firstOrNull() ?: return emptyList()
+        val part = pkg.relTarget(main, ref.relAttr("id")) ?: return emptyList()
+        val root = pkg.xml(part) ?: return emptyList()
+        return Reader(part).blocks(root.children, null)
+    }
+
+    private fun parsePage(sectPr: XElement?): PageSetup {
+        val sz = sectPr?.child("pgSz")
+        val mar = sectPr?.child("pgMar")
+        fun tw(e: XElement?, a: String, def: Float) = e?.intAttr(a)?.let { it / 20f } ?: def
+        var w = tw(sz, "w", 612f)
+        var h = tw(sz, "h", 792f)
+        if (sz?.attr("orient") == "landscape" && w < h) { val t = w; w = h; h = t }
+        return PageSetup(
+            widthPt = w,
+            heightPt = h,
+            marginTopPt = kotlin.math.abs(tw(mar, "top", 72f)),
+            marginBottomPt = kotlin.math.abs(tw(mar, "bottom", 72f)),
+            marginLeftPt = tw(mar, "left", 72f),
+            marginRightPt = tw(mar, "right", 72f),
+            headerDistancePt = tw(mar, "header", 36f),
+            footerDistancePt = tw(mar, "footer", 36f),
+        )
+    }
+
+    // ---------------------------------------------------------------- properties
+
+    private class ParaState(
+        val props: ParagraphProps,
+        val numId: Int? = null,
+        val ilvl: Int? = null,
+        val contextual: Boolean = false,
+    )
+
+    /** Conditional table-style formatting that applies to one cell's content. */
+    private class TableCtx(val rPrs: List<XElement>, val pPrs: List<XElement>)
+
+    private fun applyRPr(base: RunProps, rPr: XElement?): RunProps {
+        rPr ?: return base
+        var r = base
+        for (e in rPr.children) {
+            r = when (e.name) {
+                "rFonts" -> {
+                    val f = e.attr("ascii") ?: e.attr("hAnsi")
+                        ?: themeFont(e.attr("asciiTheme") ?: e.attr("hAnsiTheme"))
+                    if (f != null) r.copy(fontFamily = f) else r
+                }
+                "b" -> r.copy(bold = e.boolVal())
+                "i" -> r.copy(italic = e.boolVal())
+                "u" -> r.copy(underline = e.attr("val").let { it != null && it != "none" })
+                "strike", "dstrike" -> r.copy(strike = e.boolVal())
+                "caps" -> r.copy(allCaps = e.boolVal())
+                "vanish" -> r.copy(hidden = e.boolVal())
+                "sz" -> e.intAttr("val")?.let { r.copy(sizePt = it / 2f) } ?: r
+                "color" -> r.copy(color = wordColor(e))
+                "highlight" -> r.copy(highlight = HIGHLIGHT[e.attr("val")])
+                "shd" -> shading(e)?.let { r.copy(highlight = it) } ?: r
+                "vertAlign" -> r.copy(
+                    vertAlign = when (e.attr("val")) {
+                        "superscript" -> VertAlign.SUPERSCRIPT
+                        "subscript" -> VertAlign.SUBSCRIPT
+                        else -> VertAlign.BASELINE
+                    },
+                )
+                else -> r
+            }
+        }
+        return r
+    }
+
+    private fun themeFont(name: String?): String? = when {
+        name == null -> null
+        name.startsWith("major") -> theme.majorFont
+        else -> theme.minorFont
+    }
+
+    private fun wordColor(e: XElement): Int? {
+        val themeName = e.attr("themeColor")
+        if (themeName != null) {
+            val key = when (themeName) {
+                "text1", "dark1" -> "dk1"
+                "background1", "light1" -> "lt1"
+                "text2", "dark2" -> "dk2"
+                "background2", "light2" -> "lt2"
+                "hyperlink" -> "hlink"
+                "followedHyperlink" -> "folHlink"
+                else -> themeName
+            }
+            var c = theme.colors[key]
+            if (c != null) {
+                e.attr("themeShade")?.toIntOrNull(16)?.let { c = Colors.mix(c!!, Colors.BLACK, it / 255f) }
+                e.attr("themeTint")?.toIntOrNull(16)?.let { c = Colors.mix(c!!, Colors.WHITE, it / 255f) }
+                return c
+            }
+        }
+        val v = e.attr("val")
+        return if (v == null || v == "auto") null else Colors.parseHex(v)
+    }
+
+    private fun shading(e: XElement?): Int? {
+        e ?: return null
+        val fill = e.attr("fill")
+        if (fill != null && fill != "auto") return Colors.parseHex(fill)
+        if (e.attr("val") == "solid") {
+            return e.attr("color")?.takeIf { it != "auto" }?.let { Colors.parseHex(it) } ?: Colors.BLACK
+        }
+        return null
+    }
+
+    private fun applyPPr(base: ParaState, pPr: XElement?): ParaState {
+        pPr ?: return base
+        var p = base.props
+        var numId = base.numId
+        var ilvl = base.ilvl
+        var contextual = base.contextual
+        for (e in pPr.children) {
+            when (e.name) {
+                "jc" -> p = p.copy(
+                    alignment = when (e.attr("val")) {
+                        "center" -> HAlign.CENTER
+                        "right", "end" -> HAlign.RIGHT
+                        "both", "distribute", "lowKashida", "mediumKashida", "highKashida" -> HAlign.JUSTIFY
+                        else -> HAlign.LEFT
+                    },
+                )
+                "ind" -> {
+                    (e.intAttr("left") ?: e.intAttr("start"))?.let { p = p.copy(indentLeftPt = it / 20f) }
+                    (e.intAttr("right") ?: e.intAttr("end"))?.let { p = p.copy(indentRightPt = it / 20f) }
+                    val hanging = e.intAttr("hanging")
+                    if (hanging != null) {
+                        p = p.copy(firstLinePt = -hanging / 20f)
+                    } else {
+                        e.intAttr("firstLine")?.let { p = p.copy(firstLinePt = it / 20f) }
+                    }
+                }
+                "spacing" -> {
+                    if (e.attr("beforeAutospacing").isTrue()) {
+                        p = p.copy(spaceBeforePt = 14f)
+                    } else {
+                        e.intAttr("before")?.let { p = p.copy(spaceBeforePt = it / 20f) }
+                    }
+                    if (e.attr("afterAutospacing").isTrue()) {
+                        p = p.copy(spaceAfterPt = 14f)
+                    } else {
+                        e.intAttr("after")?.let { p = p.copy(spaceAfterPt = it / 20f) }
+                    }
+                    e.intAttr("line")?.let { line ->
+                        p = when (e.attr("lineRule")) {
+                            "exact" -> p.copy(lineRule = LineRule.EXACT, lineSpacing = kotlin.math.abs(line) / 20f)
+                            "atLeast" -> p.copy(lineRule = LineRule.AT_LEAST, lineSpacing = line / 20f)
+                            else -> p.copy(lineRule = LineRule.AUTO, lineSpacing = line / 240f)
+                        }
+                    }
+                }
+                "shd" -> p = p.copy(shading = shading(e))
+                "pageBreakBefore" -> p = p.copy(pageBreakBefore = e.boolVal())
+                "contextualSpacing" -> contextual = e.boolVal()
+                "numPr" -> {
+                    e.child("numId")?.intAttr("val")?.let { numId = it }
+                    e.child("ilvl")?.intAttr("val")?.let { ilvl = it }
+                }
+                "tabs" -> {
+                    val tabs = p.tabs.toMutableList()
+                    for (t in e.children("tab")) {
+                        val pos = (t.intAttr("pos") ?: continue) / 20f
+                        tabs.removeAll { kotlin.math.abs(it.positionPt - pos) < 0.5f }
+                        val v = t.attr("val")
+                        if (v == "clear") continue
+                        val align = when (v) {
+                            "center" -> TabAlign.CENTER
+                            "right", "end" -> TabAlign.RIGHT
+                            "decimal" -> TabAlign.DECIMAL
+                            else -> TabAlign.LEFT
+                        }
+                        val leader = when (t.attr("leader")) {
+                            "dot" -> '.'
+                            "hyphen" -> '-'
+                            "underscore" -> '_'
+                            "middleDot" -> '·'
+                            else -> null
+                        }
+                        tabs.add(TabStop(pos, align, leader))
+                    }
+                    p = p.copy(tabs = tabs.sortedBy { it.positionPt })
+                }
+            }
+        }
+        return ParaState(p, numId, ilvl, contextual)
+    }
+
+    private fun String?.isTrue() = this == "1" || this == "true" || this == "on"
+
+    private fun baseRun(): RunProps = applyRPr(RunProps(fontFamily = "Times New Roman", sizePt = 10f), styles.docRPr)
+
+    // ---------------------------------------------------------------- reader
+
+    /** Reads block content of one part (body, header, footer); images resolve against [part]. */
+    private inner class Reader(private val part: String) {
+        private val fieldStack = ArrayList<FieldState>()
+        private var pendingBreak = false
+
+        private inner class FieldState {
+            val instr = StringBuilder()
+            var inResult = false
+            var emitted = false
+            val type: FieldType?
+                get() = when (instr.trim().split(' ').firstOrNull()?.uppercase()) {
+                    "PAGE" -> FieldType.PAGE
+                    "NUMPAGES", "SECTIONPAGES" -> FieldType.NUM_PAGES
+                    else -> null
+                }
+        }
+
+        /** True while inside a field's code, or inside the result of a field we emitted ourselves. */
+        private fun suppressed() = fieldStack.any { !it.inResult || it.emitted }
+
+        fun blocks(elements: List<XElement>, tbl: TableCtx?): List<WordBlock> {
+            val out = ArrayList<WordBlock>()
+            val info = ArrayList<Pair<String?, Boolean>>()
+            fun addAll(list: List<WordBlock>) {
+                out.addAll(list)
+                repeat(list.size) { info.add(null to false) }
+            }
+            for (e in elements) {
+                when (e.name) {
+                    "p" -> {
+                        val (blocks, styleInfo) = paragraph(e, tbl)
+                        for (b in blocks) {
+                            out.add(b)
+                            info.add(if (b is WordParagraph) styleInfo else (null to false))
+                        }
+                    }
+                    "tbl" -> addAll(listOf(table(e)))
+                    "sdt" -> e.child("sdtContent")?.let { addAll(blocks(it.children, tbl)) }
+                    "customXml", "ins", "moveTo" -> addAll(blocks(e.children, tbl))
+                }
+            }
+            // contextualSpacing: no space between paragraphs of the same style.
+            for (i in 0 until out.size - 1) {
+                val a = out[i] as? WordParagraph ?: continue
+                val b = out[i + 1] as? WordParagraph ?: continue
+                val (sa, ca) = info[i]
+                val (sb, cb) = info[i + 1]
+                if (sa == null || sa != sb) continue
+                if (ca) out[i] = WordParagraph(a.inlines, a.props.copy(spaceAfterPt = 0f), a.listLabel, a.listLabelRun)
+                if (cb) out[i + 1] = WordParagraph(b.inlines, b.props.copy(spaceBeforePt = 0f), b.listLabel, b.listLabelRun)
+            }
+            return out
+        }
+
+        /** Returns the paragraph (split at page breaks) plus any text-box content after it. */
+        private fun paragraph(p: XElement, tbl: TableCtx?): Pair<List<WordBlock>, Pair<String?, Boolean>> {
+            val breakBefore = pendingBreak
+            pendingBreak = false
+            val pPr = p.child("pPr")
+            val styleId = pPr?.child("pStyle")?.attr("val") ?: styles.defaultPara
+            val chain = styles.chain(styleId)
+
+            var run = baseRun()
+            var state = applyPPr(ParaState(ParagraphProps()), styles.docPPr)
+            for (s in chain) {
+                state = applyPPr(state, s.el.child("pPr"))
+                run = applyRPr(run, s.el.child("rPr"))
+            }
+            tbl?.pPrs?.forEach { state = applyPPr(state, it) }
+            tbl?.rPrs?.forEach { run = applyRPr(run, it) }
+
+            // Numbering: level indents sit between the style and direct formatting.
+            val directNum = pPr?.child("numPr")
+            val numId = directNum?.child("numId")?.intAttr("val") ?: state.numId
+            val ilvl = directNum?.child("ilvl")?.intAttr("val") ?: state.ilvl ?: 0
+            val level = if (numId != null && numId != 0) numbering.level(numId, ilvl) else null
+            if (level != null) state = applyPPr(state, level.pPr)
+            state = applyPPr(state, pPr)
+            val markRun = applyRPr(run, pPr?.child("rPr"))
+
+            var label: String? = null
+            var labelRun: RunProps? = null
+            if (level != null && numId != null) {
+                val text = numbering.nextLabel(numId, ilvl)
+                if (text != null) {
+                    label = text + when (level.suff) {
+                        "space" -> " "
+                        "nothing" -> ""
+                        else -> "\t"
+                    }
+                    labelRun = applyRPr(markRun.copy(underline = false), level.rPr)
+                }
+            }
+
+            val parts = ArrayList<MutableList<WordInline>>()
+            parts.add(ArrayList())
+            val extraBlocks = ArrayList<WordBlock>()
+            inlines(p.children, run, parts, extraBlocks)
+
+            val result = ArrayList<WordBlock>()
+            parts.forEachIndexed { i, inl ->
+                var props = state.props.copy(markRun = markRun)
+                if (i == 0 && breakBefore) props = props.copy(pageBreakBefore = true)
+                if (i > 0) props = props.copy(pageBreakBefore = true, spaceBeforePt = 0f)
+                if (i < parts.size - 1) props = props.copy(spaceAfterPt = 0f)
+                result.add(
+                    WordParagraph(mergeText(inl), props, if (i == 0) label else null, if (i == 0) labelRun else null),
+                )
+            }
+            result.addAll(extraBlocks)
+            // A section break that starts a new page acts like a page break after this paragraph.
+            if (pPr?.child("sectPr")?.let { it.child("type")?.attr("val") != "continuous" } == true) {
+                pendingBreak = true
+            }
+            return result to (styleId to state.contextual)
+        }
+
+        private fun inlines(
+            elements: List<XElement>,
+            paraRun: RunProps,
+            parts: MutableList<MutableList<WordInline>>,
+            extra: MutableList<WordBlock>,
+        ) {
+            for (e in elements) {
+                when (e.name) {
+                    "r" -> run(e, paraRun, parts, extra)
+                    "hyperlink", "smartTag", "customXml", "ins", "moveTo", "bdo", "dir" ->
+                        inlines(e.children, paraRun, parts, extra)
+                    "sdt" -> e.child("sdtContent")?.let { inlines(it.children, paraRun, parts, extra) }
+                    "fldSimple" -> {
+                        val type = when (e.attr("instr")?.trim()?.split(' ')?.firstOrNull()?.uppercase()) {
+                            "PAGE" -> FieldType.PAGE
+                            "NUMPAGES", "SECTIONPAGES" -> FieldType.NUM_PAGES
+                            else -> null
+                        }
+                        if (type != null) {
+                            val rPr = e.descendants("rPr").firstOrNull()
+                            parts.last().add(WordInline.Field(type, applyRPr(paraRun, rPr)))
+                        } else {
+                            inlines(e.children, paraRun, parts, extra)
+                        }
+                    }
+                    "oMathPara", "oMath" -> {
+                        val text = e.descendants("t").joinToString("") { it.text }
+                        if (text.isNotEmpty()) {
+                            parts.last().add(WordInline.Text(text, paraRun.copy(italic = true, fontFamily = "Cambria Math")))
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun run(
+            r: XElement,
+            paraRun: RunProps,
+            parts: MutableList<MutableList<WordInline>>,
+            extra: MutableList<WordBlock>,
+        ) {
+            val rPr = r.child("rPr")
+            var props = paraRun
+            rPr?.child("rStyle")?.attr("val")?.let { id ->
+                for (s in styles.chain(id)) props = applyRPr(props, s.el.child("rPr"))
+            }
+            props = applyRPr(props, rPr)
+
+            for (c in r.children) {
+                when (c.name) {
+                    "fldChar" -> {
+                        when (c.attr("fldCharType")) {
+                            "begin" -> fieldStack.add(FieldState())
+                            "separate" -> fieldStack.lastOrNull()?.let { f ->
+                                f.inResult = true
+                                val type = f.type
+                                if (type != null && fieldStack.dropLast(1).none { !it.inResult || it.emitted }) {
+                                    parts.last().add(WordInline.Field(type, props))
+                                    f.emitted = true
+                                }
+                            }
+                            "end" -> fieldStack.removeLastOrNull()?.let { f ->
+                                val type = f.type
+                                if (!f.inResult && type != null && !suppressed()) {
+                                    parts.last().add(WordInline.Field(type, props))
+                                }
+                            }
+                        }
+                        continue
+                    }
+                    "instrText" -> {
+                        fieldStack.lastOrNull()?.let { if (!it.inResult) it.instr.append(c.text) }
+                        continue
+                    }
+                }
+                if (suppressed() || props.hidden) continue
+                when (c.name) {
+                    "t" -> text(parts, c.text, props)
+                    "tab", "ptab" -> text(parts, "\t", props)
+                    "br" -> if (c.attr("type") == "page") parts.add(ArrayList()) else text(parts, "\n", props)
+                    "cr" -> text(parts, "\n", props)
+                    "noBreakHyphen" -> text(parts, "‑", props)
+                    "sym" -> c.attr("char")?.toIntOrNull(16)?.let { text(parts, symbolChar(it).toString(), props) }
+                    "drawing" -> drawing(c, parts.last(), extra)
+                    "pict", "object" -> vml(c, parts.last(), extra)
+                }
+            }
+        }
+
+        private fun text(parts: MutableList<MutableList<WordInline>>, s: String, props: RunProps) {
+            if (s.isNotEmpty()) parts.last().add(WordInline.Text(s, props))
+        }
+
+        private fun mergeText(list: List<WordInline>): List<WordInline> {
+            val out = ArrayList<WordInline>(list.size)
+            for (i in list) {
+                val last = out.lastOrNull()
+                if (i is WordInline.Text && last is WordInline.Text && last.props == i.props) {
+                    out[out.size - 1] = WordInline.Text(last.text + i.text, i.props)
+                } else {
+                    out.add(i)
+                }
+            }
+            return out
+        }
+
+        private fun image(id: String?): ImageData? {
+            val target = pkg.relTarget(part, id) ?: return null
+            return imageCache.getOrPut(target) {
+                pkg.bytes(target)?.let { ImageData(it, target.substringAfterLast('.', "").lowercase()) }
+            }
+        }
+
+        private fun drawing(d: XElement, out: MutableList<WordInline>, extra: MutableList<WordBlock>) {
+            val container = d.child("inline") ?: d.child("anchor") ?: return
+            val ext = container.child("extent")
+            val w = (ext?.floatAttr("cx") ?: 0f) / EMU_PER_PT
+            val h = (ext?.floatAttr("cy") ?: 0f) / EMU_PER_PT
+
+            container.descendants("txbxContent").forEach { tx ->
+                extra.addAll(Reader(part).blocks(tx.children, null))
+            }
+            val blip = container.descendants("blip").firstOrNull()
+            val img = blip?.let { image(it.relAttr("embed")) } ?: return
+            if (w <= 0f || h <= 0f) return
+
+            if (container.name == "anchor" && container.child("wrapNone") != null) {
+                val ph = container.child("positionH")
+                val pv = container.child("positionV")
+                out.add(
+                    WordInline.Floating(
+                        image = img,
+                        widthPt = w,
+                        heightPt = h,
+                        xPt = (ph?.child("posOffset")?.text?.trim()?.toFloatOrNull() ?: 0f) / EMU_PER_PT,
+                        yPt = (pv?.child("posOffset")?.text?.trim()?.toFloatOrNull() ?: 0f) / EMU_PER_PT,
+                        hRelative = ph?.attr("relativeFrom") ?: "column",
+                        vRelative = pv?.attr("relativeFrom") ?: "paragraph",
+                        hAlign = ph?.child("align")?.text?.trim(),
+                        vAlign = pv?.child("align")?.text?.trim(),
+                        behindText = container.attr("behindDoc") == "1",
+                    ),
+                )
+            } else {
+                out.add(WordInline.Image(img, w, h))
+            }
+        }
+
+        private fun vml(e: XElement, out: MutableList<WordInline>, extra: MutableList<WordBlock>) {
+            e.descendants("txbxContent").forEach { tx -> extra.addAll(Reader(part).blocks(tx.children, null)) }
+            val shape = e.descendants("shape").firstOrNull() ?: e.descendants("rect").firstOrNull() ?: return
+            val data = shape.child("imagedata") ?: return
+            val img = image(data.relAttr("id") ?: data.attr("id")) ?: return
+            val style = parseCssStyle(shape.attr("style"))
+            val w = style["width"]?.let { cssLength(it) } ?: return
+            val h = style["height"]?.let { cssLength(it) } ?: return
+            out.add(WordInline.Image(img, w, h))
+        }
+
+        // ------------------------------------------------------------ tables
+
+        private fun readBorders(el: XElement?, into: MutableMap<String, BorderLine?>) {
+            el ?: return
+            for (b in el.children) {
+                val key = when (b.name) {
+                    "start" -> "left"
+                    "end" -> "right"
+                    else -> b.name
+                }
+                into[key] = border(b)
+            }
+        }
+
+        private fun table(t: XElement): WordTable {
+            val tblPr = t.child("tblPr")
+            val styleId = tblPr?.child("tblStyle")?.attr("val") ?: styles.defaultTable
+            val chain = styles.chain(styleId)
+
+            val tb = HashMap<String, BorderLine?>()
+            var cellMarL = 5.4f
+            var cellMarR = 5.4f
+            fun margins(m: XElement?) {
+                m ?: return
+                (m.child("left") ?: m.child("start"))?.intAttr("w")?.let { cellMarL = it / 20f }
+                (m.child("right") ?: m.child("end"))?.intAttr("w")?.let { cellMarR = it / 20f }
+            }
+            for (s in chain) {
+                readBorders(s.el.path("tblPr", "tblBorders"), tb)
+                margins(s.el.path("tblPr", "tblCellMar"))
+            }
+            readBorders(tblPr?.child("tblBorders"), tb)
+            margins(tblPr?.child("tblCellMar"))
+
+            val look = tblPr?.child("tblLook")
+            fun lookFlag(name: String, bit: Int, default: Boolean): Boolean {
+                look ?: return default
+                look.attr(name)?.let { return it == "1" || it == "true" }
+                val v = look.attr("val")?.toIntOrNull(16) ?: return default
+                return v and bit != 0
+            }
+            val firstRow = lookFlag("firstRow", 0x20, true)
+            val lastRow = lookFlag("lastRow", 0x40, false)
+            val firstCol = lookFlag("firstColumn", 0x80, true)
+            val lastCol = lookFlag("lastColumn", 0x100, false)
+            val hBand = !lookFlag("noHBand", 0x200, false)
+            val vBand = !lookFlag("noVBand", 0x400, true)
+
+            val conditional = HashMap<String, XElement>()
+            for (s in chain) for (c in s.el.children("tblStylePr")) c.attr("type")?.let { conditional[it] = c }
+
+            val rowEls = t.children.flatMap { c ->
+                when (c.name) {
+                    "tr" -> listOf(c)
+                    "sdt" -> c.child("sdtContent")?.children("tr") ?: emptyList()
+                    else -> emptyList()
+                }
+            }
+            var grid = t.child("tblGrid")?.children("gridCol")?.map { (it.intAttr("w") ?: 0) / 20f } ?: emptyList()
+            if (grid.isEmpty() || grid.all { it == 0f }) {
+                grid = rowEls.firstOrNull()?.children("tc")
+                    ?.map { (it.path("tcPr", "tcW")?.intAttr("w") ?: 1440) / 20f }
+                    ?: listOf(100f)
+            }
+
+            val rows = ArrayList<WordTableRow>()
+            val nRows = rowEls.size
+            rowEls.forEachIndexed { ri, tr ->
+                val trPr = tr.child("trPr")
+                val isHeaderRow = ri == 0 && firstRow
+                val isLastRow = ri == nRows - 1 && lastRow && nRows > 1
+                val bandIndex = ri - (if (firstRow) 1 else 0)
+                val cells = ArrayList<WordTableCell>()
+                trPr?.child("gridBefore")?.intAttr("val")?.takeIf { it > 0 }?.let {
+                    cells.add(WordTableCell(emptyList(), gridSpan = it))
+                }
+                val tcs = tr.children.flatMap { c ->
+                    when (c.name) {
+                        "tc" -> listOf(c)
+                        "sdt" -> c.child("sdtContent")?.children("tc") ?: emptyList()
+                        else -> emptyList()
+                    }
+                }
+                var gridCol = cells.sumOf { it.gridSpan }
+                tcs.forEachIndexed { ci, tc ->
+                    val tcPr = tc.child("tcPr")
+                    val span = tcPr?.child("gridSpan")?.intAttr("val")?.coerceAtLeast(1) ?: 1
+                    val types = ArrayList<String>()
+                    types.add("wholeTable")
+                    if (vBand) types.add(if (ci % 2 == 0) "band1Vert" else "band2Vert")
+                    if (hBand && !isHeaderRow && !isLastRow && bandIndex >= 0) {
+                        types.add(if (bandIndex % 2 == 0) "band1Horz" else "band2Horz")
+                    }
+                    if (firstCol && ci == 0) types.add("firstCol")
+                    if (lastCol && ci == tcs.size - 1) types.add("lastCol")
+                    if (isHeaderRow) types.add("firstRow")
+                    if (isLastRow) types.add("lastRow")
+                    val conds = types.mapNotNull { conditional[it] }
+
+                    var shade: Int? = null
+                    val cb = HashMap<String, BorderLine?>()
+                    for (c in conds) {
+                        c.path("tcPr", "shd")?.let { shade = shading(it) }
+                        readBorders(c.path("tcPr", "tcBorders"), cb)
+                    }
+                    tcPr?.child("shd")?.let { shade = shading(it) }
+                    readBorders(tcPr?.child("tcBorders"), cb)
+
+                    val lastGrid = gridCol + span >= grid.size
+                    fun pick(side: String, outer: String, inner: String, isOuter: Boolean): BorderLine? =
+                        if (cb.containsKey(side)) cb[side] else tb[if (isOuter) outer else inner]
+                    val borders = Borders(
+                        top = pick("top", "top", "insideH", ri == 0),
+                        bottom = pick("bottom", "bottom", "insideH", ri == nRows - 1),
+                        left = pick("left", "left", "insideV", gridCol == 0),
+                        right = pick("right", "right", "insideV", lastGrid),
+                    )
+                    val vMerge = tcPr?.child("vMerge")?.let {
+                        if (it.attr("val") == "restart") VMerge.RESTART else VMerge.CONTINUE
+                    } ?: VMerge.NONE
+                    val vAlign = when (tcPr?.child("vAlign")?.attr("val")) {
+                        "center" -> VAlign.CENTER
+                        "bottom" -> VAlign.BOTTOM
+                        else -> VAlign.TOP
+                    }
+                    var ml = cellMarL
+                    var mr = cellMarR
+                    tcPr?.child("tcMar")?.let { m ->
+                        (m.child("left") ?: m.child("start"))?.intAttr("w")?.let { ml = it / 20f }
+                        (m.child("right") ?: m.child("end"))?.intAttr("w")?.let { mr = it / 20f }
+                    }
+                    val ctx = TableCtx(conds.mapNotNull { it.child("rPr") }, conds.mapNotNull { it.child("pPr") })
+                    cells.add(
+                        WordTableCell(
+                            blocks = blocks(tc.children, ctx),
+                            gridSpan = span,
+                            vMerge = vMerge,
+                            shading = shade,
+                            borders = borders,
+                            vAlign = vAlign,
+                            marginLeftPt = ml,
+                            marginRightPt = mr,
+                        ),
+                    )
+                    gridCol += span
+                }
+                val trH = trPr?.child("trHeight")
+                rows.add(
+                    WordTableRow(
+                        cells,
+                        heightPt = trH?.intAttr("val")?.let { it / 20f },
+                        exactHeight = trH?.attr("hRule") == "exact",
+                    ),
+                )
+            }
+            val jc = when (tblPr?.child("jc")?.attr("val")) {
+                "center" -> HAlign.CENTER
+                "right", "end" -> HAlign.RIGHT
+                else -> HAlign.LEFT
+            }
+            val indent = tblPr?.child("tblInd")?.intAttr("w")?.let { it / 20f } ?: 0f
+            return WordTable(rows, grid, jc, indent)
+        }
+    }
+
+    private fun border(b: XElement): BorderLine? {
+        val v = b.attr("val") ?: return null
+        if (v == "nil" || v == "none") return null
+        val w = (b.intAttr("sz") ?: 4) / 8f
+        val color = b.attr("color")?.takeIf { it != "auto" }?.let { Colors.parseHex(it) } ?: Colors.BLACK
+        val factor = if (v == "double") 3f else 1f
+        return BorderLine(w * factor, color, dashed = v.contains("dash") || v.contains("dot"))
+    }
+
+    companion object {
+        const val EMU_PER_PT = 12700f
+
+        val HIGHLIGHT: Map<String?, Int> = mapOf(
+            "yellow" to 0xFFFF00, "green" to 0x00FF00, "cyan" to 0x00FFFF, "magenta" to 0xFF00FF,
+            "blue" to 0x0000FF, "red" to 0xFF0000, "darkBlue" to 0x000080, "darkCyan" to 0x008080,
+            "darkGreen" to 0x008000, "darkMagenta" to 0x800080, "darkRed" to 0x800000,
+            "darkYellow" to 0x808000, "darkGray" to 0x808080, "lightGray" to 0xC0C0C0,
+            "black" to 0x000000, "white" to 0xFFFFFF,
+        ).mapValues { it.value or 0xFF000000.toInt() }
+
+        /** Maps Symbol/Wingdings private-use code points to visible Unicode. */
+        fun symbolChar(code: Int): Char {
+            if (code !in 0xF000..0xF0FF) return code.toChar()
+            return when (code - 0xF000) {
+                0xB7, 0x6C, 0x9F -> '•'
+                0xA7, 0x6E -> '▪'
+                0xD8 -> '➢'
+                0xFC -> '✓'
+                0xFB -> '✗'
+                0x76 -> '❖'
+                0x71 -> '❑'
+                0xA8 -> '◦'
+                0xE0 -> '→'
+                0x2D -> '−'
+                else -> '•'
+            }
+        }
+
+        fun parseCssStyle(s: String?): Map<String, String> =
+            s?.split(';')?.mapNotNull {
+                val i = it.indexOf(':')
+                if (i < 0) null else it.substring(0, i).trim().lowercase() to it.substring(i + 1).trim()
+            }?.toMap() ?: emptyMap()
+
+        /** CSS length to points. */
+        fun cssLength(v: String): Float? {
+            val numPart = v.takeWhile { it.isDigit() || it == '.' || it == '-' }
+            val num = numPart.toFloatOrNull() ?: return null
+            return when (v.drop(numPart.length).trim()) {
+                "in" -> num * 72f
+                "cm" -> num * 72f / 2.54f
+                "mm" -> num * 72f / 25.4f
+                "px" -> num * 0.75f
+                else -> num
+            }
+        }
+    }
+}

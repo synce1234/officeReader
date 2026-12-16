@@ -1,0 +1,131 @@
+package com.officeviewer.model
+
+/** A word-processing document (DOCX or DOC). */
+class WordDocument(
+    val format: OfficeFormat,
+    val page: PageSetup,
+    val blocks: List<WordBlock>,
+    val header: List<WordBlock> = emptyList(),
+    val footer: List<WordBlock> = emptyList(),
+    val defaultTabPt: Float = 36f,
+) : OfficeDocument
+
+/** Page size and margins in points. Defaults are US Letter with 1 inch margins. */
+data class PageSetup(
+    val widthPt: Float = 612f,
+    val heightPt: Float = 792f,
+    val marginTopPt: Float = 72f,
+    val marginBottomPt: Float = 72f,
+    val marginLeftPt: Float = 72f,
+    val marginRightPt: Float = 72f,
+    val headerDistancePt: Float = 36f,
+    val footerDistancePt: Float = 36f,
+) {
+    val contentWidthPt: Float get() = (widthPt - marginLeftPt - marginRightPt).coerceAtLeast(36f)
+    val contentHeightPt: Float get() = (heightPt - marginTopPt - marginBottomPt).coerceAtLeast(36f)
+}
+
+sealed interface WordBlock
+
+class WordParagraph(
+    val inlines: List<WordInline>,
+    val props: ParagraphProps,
+    /** Label drawn in the hanging indent, e.g. "1." or "•". */
+    val listLabel: String? = null,
+    val listLabelRun: RunProps? = null,
+) : WordBlock
+
+class WordTable(
+    val rows: List<WordTableRow>,
+    /** Width of each grid column in points. */
+    val gridColumnsPt: List<Float>,
+    val alignment: HAlign = HAlign.LEFT,
+    val indentPt: Float = 0f,
+) : WordBlock
+
+class WordTableRow(
+    val cells: List<WordTableCell>,
+    val heightPt: Float? = null,
+    val exactHeight: Boolean = false,
+)
+
+enum class VMerge { NONE, RESTART, CONTINUE }
+
+class WordTableCell(
+    val blocks: List<WordBlock>,
+    val gridSpan: Int = 1,
+    val vMerge: VMerge = VMerge.NONE,
+    val shading: Int? = null,
+    val borders: Borders = Borders(),
+    val vAlign: VAlign = VAlign.TOP,
+    val marginLeftPt: Float = 5.4f,
+    val marginRightPt: Float = 5.4f,
+)
+
+sealed interface WordInline {
+    class Text(val text: String, val props: RunProps) : WordInline
+    class Image(val image: ImageData, val widthPt: Float, val heightPt: Float) : WordInline
+    /** Page number fields, resolved when the page is laid out. */
+    class Field(val type: FieldType, val props: RunProps) : WordInline
+
+    /**
+     * A picture placed at a fixed position, not in the text flow. [hRelative] is page, margin
+     * or column; [vRelative] is page, margin or paragraph. [hAlign]/[vAlign] (left, center,
+     * right / top, center, bottom) win over the offsets when set.
+     */
+    class Floating(
+        val image: ImageData,
+        val widthPt: Float,
+        val heightPt: Float,
+        val xPt: Float,
+        val yPt: Float,
+        val hRelative: String,
+        val vRelative: String,
+        val hAlign: String?,
+        val vAlign: String?,
+        val behindText: Boolean,
+    ) : WordInline
+}
+
+enum class FieldType { PAGE, NUM_PAGES }
+
+enum class TabAlign { LEFT, CENTER, RIGHT, DECIMAL }
+
+/** A tab stop measured from the paragraph's left indent origin (the content left edge). */
+data class TabStop(val positionPt: Float, val align: TabAlign, val leader: Char? = null)
+
+enum class LineRule { AUTO, EXACT, AT_LEAST }
+
+data class ParagraphProps(
+    val alignment: HAlign = HAlign.LEFT,
+    val indentLeftPt: Float = 0f,
+    val indentRightPt: Float = 0f,
+    /** Positive: first-line indent. Negative: hanging indent. */
+    val firstLinePt: Float = 0f,
+    val spaceBeforePt: Float = 0f,
+    val spaceAfterPt: Float = 0f,
+    /** For [LineRule.AUTO], a multiple of single spacing; otherwise points. */
+    val lineSpacing: Float = 1f,
+    val lineRule: LineRule = LineRule.AUTO,
+    val shading: Int? = null,
+    val pageBreakBefore: Boolean = false,
+    val tabs: List<TabStop> = emptyList(),
+    /** Run properties of the paragraph mark; sets the height of empty paragraphs. */
+    val markRun: RunProps = RunProps(),
+)
+
+enum class VertAlign { BASELINE, SUPERSCRIPT, SUBSCRIPT }
+
+data class RunProps(
+    val fontFamily: String? = null,
+    val sizePt: Float = 11f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    val color: Int? = null,
+    val highlight: Int? = null,
+    val vertAlign: VertAlign = VertAlign.BASELINE,
+    val allCaps: Boolean = false,
+    val hidden: Boolean = false,
+)

@@ -1,0 +1,392 @@
+package com.officeviewer.internal.xls
+
+import com.officeviewer.OfficeReadException
+import com.officeviewer.internal.Colors
+import com.officeviewer.internal.NumberFormatter
+import com.officeviewer.internal.SheetBuilder
+import com.officeviewer.internal.ole.CompoundFile
+import com.officeviewer.internal.ole.LE
+import com.officeviewer.model.BorderLine
+import com.officeviewer.model.Borders
+import com.officeviewer.model.CellHAlign
+import com.officeviewer.model.CellKind
+import com.officeviewer.model.CellRange
+import com.officeviewer.model.CellStyle
+import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.Sheet
+import com.officeviewer.model.SheetCell
+import com.officeviewer.model.VAlign
+import com.officeviewer.model.Workbook
+import java.nio.charset.Charset
+
+/** Parses Excel 97-2003 (BIFF8) workbooks. Drawings and charts are not read. */
+internal class XlsParser(cf: CompoundFile) {
+    private val data: ByteArray = cf.stream("Workbook") ?: cf.stream("Book")
+        ?: throw OfficeReadException("Missing Workbook stream")
+
+    private class Record(val type: Int, val body: ByteArray, val bounds: IntArray)
+
+    private class Font(
+        val name: String,
+        val sizePt: Float,
+        val bold: Boolean,
+        val italic: Boolean,
+        val underline: Boolean,
+        val strike: Boolean,
+        val icv: Int,
+    )
+
+    private class Xf(val font: Int, val fmt: Int, val raw: ByteArray)
+
+    private class BoundSheet(val pos: Int, val name: String, val visible: Boolean, val worksheet: Boolean)
+
+    private val fonts = ArrayList<Font>()
+    private val formats = HashMap<Int, String>()
+    private val xfs = ArrayList<Xf>()
+    private val palette = Colors.PALETTE.copyOf()
+    private var sst: List<String> = emptyList()
+    private var date1904 = false
+    private var activeTab = 0
+    private val styleCache = HashMap<Int, CellStyle>()
+
+    private val cp1252: Charset = try {
+        Charset.forName("windows-1252")
+    } catch (e: Exception) {
+        Charsets.ISO_8859_1
+    }
+
+    fun parse(): Workbook {
+        if (LE.u16(data, 0) != 0x0809) throw OfficeReadException("Not an Excel workbook")
+        if (LE.u16(data, 4) != 0x0600) throw OfficeReadException("Excel 95 and older files are not supported")
+
+        val sheets = ArrayList<BoundSheet>()
+        var pos = 0
+        while (pos + 4 <= data.size) {
+            val (rec, next) = record(pos)
+            pos = next
+            val b = rec.body
+            when (rec.type) {
+                0x002F -> throw OfficeReadException("The file is password protected")
+                0x0022 -> date1904 = LE.u16(b, 0) == 1
+                0x003D -> activeTab = LE.u16(b, 10)
+                0x0031 -> fonts.add(
+                    Font(
+                        name = shortString(b, 14),
+                        sizePt = LE.u16(b, 0) / 20f,
+                        bold = LE.u16(b, 6) >= 600,
+                        italic = LE.u16(b, 2) and 0x02 != 0,
+                        underline = LE.u8(b, 10) != 0,
+                        strike = LE.u16(b, 2) and 0x08 != 0,
+                        icv = LE.u16(b, 4),
+                    ),
+                )
+                // FORMAT: u16 ifmt, u16 cch, u8 flags, characters.
+                0x041E -> formats[LE.u16(b, 0)] = unicodeString(b, LE.u16(b, 2), 5)
+                0x00E0 -> xfs.add(Xf(LE.u16(b, 0), LE.u16(b, 2), b))
+                0x0092 -> {
+                    val n = LE.u16(b, 0)
+                    for (i in 0 until n) {
+                        if (8 + i >= palette.size) break
+                        palette[8 + i] = Colors.rgb(LE.u8(b, 2 + i * 4), LE.u8(b, 3 + i * 4), LE.u8(b, 4 + i * 4))
+                    }
+                }
+                0x0085 -> sheets.add(
+                    BoundSheet(
+                        pos = LE.i32(b, 0),
+                        name = shortString(b, 6),
+                        visible = LE.u8(b, 4) and 0x03 == 0,
+                        worksheet = LE.u8(b, 5) == 0,
+                    ),
+                )
+                0x00FC -> sst = readSst(rec)
+                0x000A -> break
+            }
+        }
+
+        val out = ArrayList<Sheet>()
+        var active = 0
+        sheets.forEachIndexed { index, s ->
+            if (!s.visible || !s.worksheet) return@forEachIndexed
+            if (index == activeTab) active = out.size
+            out.add(readSheet(s))
+        }
+        if (out.isEmpty()) throw OfficeReadException("The workbook has no visible worksheets")
+        return Workbook(OfficeFormat.XLS, out, active)
+    }
+
+    /** Reads the record at [pos] together with any CONTINUE records that follow it. */
+    private fun record(pos: Int): Pair<Record, Int> {
+        val type = LE.u16(data, pos)
+        val len = LE.u16(data, pos + 2)
+        var p = pos + 4 + len
+        val parts = ArrayList<ByteArray>()
+        parts.add(data.copyOfRange(pos + 4, (pos + 4 + len).coerceAtMost(data.size)))
+        while (p + 4 <= data.size && LE.u16(data, p) == 0x003C) {
+            val l = LE.u16(data, p + 2)
+            parts.add(data.copyOfRange(p + 4, (p + 4 + l).coerceAtMost(data.size)))
+            p += 4 + l
+        }
+        if (parts.size == 1) return Record(type, parts[0], IntArray(0)) to p
+        val body = ByteArray(parts.sumOf { it.size })
+        val bounds = IntArray(parts.size - 1)
+        var o = 0
+        parts.forEachIndexed { i, part ->
+            if (i > 0) bounds[i - 1] = o
+            System.arraycopy(part, 0, body, o, part.size)
+            o += part.size
+        }
+        return Record(type, body, bounds) to p
+    }
+
+    /** ShortXLUnicodeString: u8 cch, u8 flags, characters. */
+    private fun shortString(b: ByteArray, o: Int): String = unicodeString(b, LE.u8(b, o), o + 2)
+
+    /** Decodes [cch] characters starting at [start]; the flags byte is at [start] - 1. */
+    private fun unicodeString(b: ByteArray, cch: Int, start: Int): String {
+        val wide = LE.u8(b, start - 1) and 0x01 != 0
+        if (wide) return LE.utf16(b, start, cch)
+        val s = start.coerceIn(0, b.size)
+        val end = (start + cch).coerceIn(s, b.size)
+        return String(b, s, end - s, cp1252)
+    }
+
+    private fun readSst(rec: Record): List<String> {
+        val b = rec.body
+        val bounds = rec.bounds.toHashSet()
+        val n = LE.i32(b, 4).coerceIn(0, 5_000_000)
+        val out = ArrayList<String>(n.coerceAtMost(100_000))
+        var p = 8
+        val sb = StringBuilder()
+        for (k in 0 until n) {
+            if (p + 3 > b.size) break
+            val cch = LE.u16(b, p)
+            val flags = LE.u8(b, p + 2)
+            p += 3
+            var wide = flags and 0x01 != 0
+            val runs = if (flags and 0x08 != 0) LE.u16(b, p).also { p += 2 } else 0
+            val ext = if (flags and 0x04 != 0) LE.i32(b, p).also { p += 4 } else 0
+            sb.setLength(0)
+            var left = cch
+            while (left > 0 && p < b.size) {
+                // A string split across CONTINUE records restarts with a new flags byte.
+                if (p in bounds) {
+                    wide = LE.u8(b, p) and 0x01 != 0
+                    p++
+                }
+                if (wide) {
+                    sb.append(LE.u16(b, p).toChar())
+                    p += 2
+                } else {
+                    sb.append(String(b, p, 1, cp1252))
+                    p += 1
+                }
+                left--
+            }
+            p += runs * 4 + ext.coerceAtLeast(0)
+            out.add(sb.toString())
+        }
+        return out
+    }
+
+    // ---------------------------------------------------------------- styles
+
+    private fun color(icv: Int): Int? = if (icv >= 64) null else palette.getOrNull(icv)
+
+    private fun border(dg: Int, icv: Int): BorderLine? {
+        if (dg == 0) return null
+        val w = when (dg) {
+            7 -> 0.5f
+            2, 8, 10, 12, 13 -> 1.5f
+            5, 6 -> 2.25f
+            else -> 0.75f
+        }
+        val dashed = dg == 3 || dg == 4 || dg in 8..13
+        return BorderLine(w, color(icv) ?: Colors.BLACK, dashed)
+    }
+
+    private fun style(ixfe: Int): CellStyle = styleCache.getOrPut(ixfe) {
+        val xf = xfs.getOrNull(ixfe) ?: return@getOrPut CellStyle.DEFAULT
+        val b = xf.raw
+        // Font index 4 is never written, so indices above it are shifted by one.
+        val font = fonts.getOrNull(if (xf.font >= 4) xf.font - 1 else xf.font)
+        val alc = LE.u8(b, 6)
+        val b1 = LE.i32(b, 10)
+        val b2 = LE.i32(b, 14)
+        val fill = LE.u16(b, 18)
+        val fls = (b2 ushr 26) and 0x3F
+        val fore = fill and 0x7F
+        val back = (fill ushr 7) and 0x7F
+        CellStyle(
+            fontName = font?.name,
+            fontSizePt = font?.sizePt ?: 10f,
+            bold = font?.bold ?: false,
+            italic = font?.italic ?: false,
+            underline = font?.underline ?: false,
+            strike = font?.strike ?: false,
+            color = font?.let { if (it.icv == 0x7FFF) null else color(it.icv) },
+            fill = when (fls) {
+                0 -> null
+                1 -> color(fore) ?: Colors.WHITE
+                else -> color(fore)?.let { Colors.mix(it, color(back) ?: Colors.WHITE, 0.5f) }
+            },
+            hAlign = when (alc and 0x07) {
+                1 -> CellHAlign.LEFT
+                2 -> CellHAlign.CENTER
+                3 -> CellHAlign.RIGHT
+                4 -> CellHAlign.FILL
+                5, 7 -> CellHAlign.JUSTIFY
+                6 -> CellHAlign.CENTER_CONTINUOUS
+                else -> CellHAlign.GENERAL
+            },
+            vAlign = when ((alc ushr 4) and 0x07) {
+                0 -> VAlign.TOP
+                1, 3, 4 -> VAlign.CENTER
+                else -> VAlign.BOTTOM
+            },
+            wrap = alc and 0x08 != 0,
+            indent = LE.u8(b, 8) and 0x0F,
+            borders = Borders(
+                top = border((b1 ushr 8) and 0xF, b2 and 0x7F),
+                left = border(b1 and 0xF, (b1 ushr 16) and 0x7F),
+                bottom = border((b1 ushr 12) and 0xF, (b2 ushr 7) and 0x7F),
+                right = border((b1 ushr 4) and 0xF, (b1 ushr 23) and 0x7F),
+            ),
+        )
+    }
+
+    private fun fmt(ixfe: Int): String? {
+        val id = xfs.getOrNull(ixfe)?.fmt ?: return null
+        return formats[id] ?: NumberFormatter.builtin(id)
+    }
+
+    private fun number(v: Double, ixfe: Int): SheetCell {
+        val r = NumberFormatter.format(v, fmt(ixfe), date1904)
+        return SheetCell(r.text, CellKind.NUMBER, style(ixfe), r.color)
+    }
+
+    private fun text(s: String, ixfe: Int): SheetCell =
+        SheetCell(NumberFormatter.formatText(s, fmt(ixfe)), if (s.isEmpty()) CellKind.EMPTY else CellKind.TEXT, style(ixfe))
+
+    private fun rk(v: Int): Double {
+        val d = if (v and 0x02 != 0) {
+            (v shr 2).toDouble()
+        } else {
+            java.lang.Double.longBitsToDouble((v.toLong() and 0xFFFFFFFCL) shl 32)
+        }
+        return if (v and 0x01 != 0) d / 100.0 else d
+    }
+
+    // ---------------------------------------------------------------- sheets
+
+    private fun readSheet(s: BoundSheet): Sheet {
+        val b = SheetBuilder(s.name)
+        b.defaultColWidthPt = 48f
+        b.defaultRowHeightPt = 12.75f
+        var pos = s.pos
+        var pendingFormula: Triple<Int, Int, Int>? = null
+        var depth = 0
+        while (pos + 4 <= data.size) {
+            val (rec, next) = record(pos)
+            pos = next
+            val d = rec.body
+            if (rec.type == 0x0809) depth++
+            if (rec.type == 0x000A) {
+                depth--
+                if (depth <= 0) break
+            }
+            if (depth > 1) continue // embedded chart substreams
+            when (rec.type) {
+                0x0055 -> {
+                    val px = kotlin.math.ceil((LE.u16(d, 0) * 7 + 5) / 8.0).toInt() * 8
+                    b.defaultColWidthPt = px * 0.75f
+                }
+                0x0099 -> b.defaultColWidthPt = SheetBuilder.charsToPt(LE.u16(d, 0) / 256f)
+                0x0225 -> b.defaultRowHeightPt = LE.u16(d, 2) / 20f
+                0x023E -> b.showGridLines = LE.u16(d, 0) and 0x0002 != 0
+                0x007D -> {
+                    val first = LE.u16(d, 0)
+                    val last = LE.u16(d, 2).coerceAtMost(255)
+                    val w = SheetBuilder.charsToPt(LE.u16(d, 4) / 256f)
+                    val hidden = LE.u16(d, 8) and 0x0001 != 0
+                    for (c in first..last) b.setColumnWidth(c, w, hidden)
+                }
+                0x0208 -> {
+                    val flags = LE.i32(d, 12)
+                    val h = (LE.u16(d, 6) and 0x7FFF) / 20f
+                    b.setRowHeight(LE.u16(d, 0), h, flags and 0x20 != 0)
+                }
+                0x00E5 -> {
+                    val n = LE.u16(d, 0)
+                    for (i in 0 until n) {
+                        val o = 2 + i * 8
+                        b.addMerge(CellRange(LE.u16(d, o), LE.u16(d, o + 4), LE.u16(d, o + 2), LE.u16(d, o + 6)))
+                    }
+                }
+                0x0201 -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), SheetCell("", CellKind.EMPTY, style(LE.u16(d, 4))))
+                0x00BE -> {
+                    val row = LE.u16(d, 0)
+                    val first = LE.u16(d, 2)
+                    val count = (d.size - 6) / 2
+                    for (i in 0 until count) {
+                        b.addCell(row, first + i, SheetCell("", CellKind.EMPTY, style(LE.u16(d, 4 + i * 2))))
+                    }
+                }
+                0x0203 -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), number(LE.f64(d, 6), LE.u16(d, 4)))
+                0x027E -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), number(rk(LE.i32(d, 6)), LE.u16(d, 4)))
+                0x00BD -> {
+                    val row = LE.u16(d, 0)
+                    val first = LE.u16(d, 2)
+                    val count = (d.size - 6) / 6
+                    for (i in 0 until count) {
+                        val o = 4 + i * 6
+                        b.addCell(row, first + i, number(rk(LE.i32(d, o + 2)), LE.u16(d, o)))
+                    }
+                }
+                0x00FD -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), text(sst.getOrNull(LE.i32(d, 6)) ?: "", LE.u16(d, 4)))
+                // LABEL / RSTRING: row, col, xf, u16 cch, u8 flags, characters.
+                0x0204, 0x00D6 -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), text(unicodeString(d, LE.u16(d, 6), 9), LE.u16(d, 4)))
+                0x0205 -> {
+                    val v = LE.u8(d, 6)
+                    val xf = LE.u16(d, 4)
+                    val cell = if (LE.u8(d, 7) == 0) {
+                        SheetCell(if (v != 0) "TRUE" else "FALSE", CellKind.BOOLEAN, style(xf))
+                    } else {
+                        SheetCell(errorText(v), CellKind.ERROR, style(xf))
+                    }
+                    b.addCell(LE.u16(d, 0), LE.u16(d, 2), cell)
+                }
+                0x0006 -> {
+                    val row = LE.u16(d, 0)
+                    val col = LE.u16(d, 2)
+                    val xf = LE.u16(d, 4)
+                    if (LE.u16(d, 12) == 0xFFFF) {
+                        when (LE.u8(d, 6)) {
+                            0 -> pendingFormula = Triple(row, col, xf)
+                            1 -> b.addCell(row, col, SheetCell(if (LE.u8(d, 8) != 0) "TRUE" else "FALSE", CellKind.BOOLEAN, style(xf)))
+                            2 -> b.addCell(row, col, SheetCell(errorText(LE.u8(d, 8)), CellKind.ERROR, style(xf)))
+                            else -> b.addCell(row, col, SheetCell("", CellKind.EMPTY, style(xf)))
+                        }
+                    } else {
+                        b.addCell(row, col, number(LE.f64(d, 6), xf))
+                    }
+                }
+                // STRING: cached text result of the preceding formula.
+                0x0207 -> pendingFormula?.let { (row, col, xf) ->
+                    b.addCell(row, col, text(unicodeString(d, LE.u16(d, 0), 3), xf))
+                    pendingFormula = null
+                }
+            }
+        }
+        return b.build()
+    }
+
+    private fun errorText(code: Int) = when (code) {
+        0x00 -> "#NULL!"
+        0x07 -> "#DIV/0!"
+        0x0F -> "#VALUE!"
+        0x17 -> "#REF!"
+        0x1D -> "#NAME?"
+        0x24 -> "#NUM!"
+        else -> "#N/A"
+    }
+}

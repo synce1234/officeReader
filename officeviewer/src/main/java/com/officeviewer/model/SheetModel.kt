@@ -1,0 +1,83 @@
+package com.officeviewer.model
+
+/** A spreadsheet workbook (XLSX or XLS). */
+class Workbook(
+    val format: OfficeFormat,
+    val sheets: List<Sheet>,
+    val activeSheet: Int = 0,
+) : OfficeDocument
+
+class Sheet(
+    val name: String,
+    /** Indexed by zero-based row; null for rows with no cells. Size is the used row count. */
+    val rows: Array<SheetRow?>,
+    /** Width of each used column in points (0 for hidden columns). */
+    val columnWidthsPt: FloatArray,
+    /** Height of each used row in points (0 for hidden rows). */
+    val rowHeightsPt: FloatArray,
+    val merges: List<CellRange>,
+    val showGridLines: Boolean = true,
+    /** Embedded pictures anchored to cells. */
+    val images: List<SheetImage> = emptyList(),
+) {
+    val rowCount: Int get() = rowHeightsPt.size
+    val colCount: Int get() = columnWidthsPt.size
+
+    fun cell(row: Int, col: Int): SheetCell? = rows.getOrNull(row)?.get(col)
+}
+
+/** Cells of one row, sorted by column. */
+class SheetRow(val columns: IntArray, val cells: Array<SheetCell>) {
+    fun get(col: Int): SheetCell? {
+        val i = columns.binarySearch(col)
+        return if (i >= 0) cells[i] else null
+    }
+}
+
+enum class CellKind { EMPTY, TEXT, NUMBER, BOOLEAN, ERROR }
+
+class SheetCell(
+    /** The value as Excel would display it, with the number format applied. */
+    val text: String,
+    val kind: CellKind,
+    val style: CellStyle,
+    /** Color picked by the number format, e.g. [Red]. */
+    val formatColor: Int? = null,
+)
+
+data class CellRange(val firstRow: Int, val firstCol: Int, val lastRow: Int, val lastCol: Int) {
+    fun contains(row: Int, col: Int) = row in firstRow..lastRow && col in firstCol..lastCol
+}
+
+/** Picture placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
+class SheetImage(
+    val image: ImageData,
+    val row: Int,
+    val col: Int,
+    val offsetXPt: Float,
+    val offsetYPt: Float,
+    val widthPt: Float,
+    val heightPt: Float,
+)
+
+enum class CellHAlign { GENERAL, LEFT, CENTER, RIGHT, FILL, JUSTIFY, CENTER_CONTINUOUS }
+
+data class CellStyle(
+    val fontName: String? = null,
+    val fontSizePt: Float = 11f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    val color: Int? = null,
+    val fill: Int? = null,
+    val hAlign: CellHAlign = CellHAlign.GENERAL,
+    val vAlign: VAlign = VAlign.BOTTOM,
+    val wrap: Boolean = false,
+    val indent: Int = 0,
+    val borders: Borders = Borders(),
+) {
+    companion object {
+        val DEFAULT = CellStyle()
+    }
+}

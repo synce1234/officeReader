@@ -1,0 +1,156 @@
+package com.officeviewer.model
+
+/** A presentation (PPTX or PPT). Geometry is in EMU (914400 per inch, 12700 per point). */
+class Presentation(
+    val format: OfficeFormat,
+    val widthEmu: Float,
+    val heightEmu: Float,
+    val slides: List<Slide>,
+) : OfficeDocument
+
+class Slide(
+    val background: Fill?,
+    val elements: List<SlideElement>,
+)
+
+data class Transform(
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float,
+    val rotation: Float = 0f,
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+)
+
+sealed interface SlideElement {
+    val xf: Transform
+}
+
+class ShapeElement(
+    override val xf: Transform,
+    val geometry: Geometry,
+    val fill: Fill?,
+    val line: LineStyle?,
+    val text: TextBody?,
+) : SlideElement
+
+class PictureElement(
+    override val xf: Transform,
+    val image: ImageData,
+    /** Crop fractions (0..1) of the source image removed from each side. */
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 0f,
+    val cropBottom: Float = 0f,
+    val line: LineStyle? = null,
+    val geometry: Geometry = Geometry(),
+) : SlideElement
+
+class TableElement(
+    override val xf: Transform,
+    val columnWidthsEmu: List<Float>,
+    val rows: List<SlideTableRow>,
+) : SlideElement
+
+class SlideTableRow(val heightEmu: Float, val cells: List<SlideTableCell>)
+
+class SlideTableCell(
+    val text: TextBody,
+    val fill: Fill?,
+    val borders: Borders,
+    val gridSpan: Int = 1,
+    val rowSpan: Int = 1,
+    /** True for cells covered by a horizontal or vertical merge. */
+    val merged: Boolean = false,
+)
+
+sealed interface Fill {
+    data class Solid(val color: Int) : Fill
+    /** Stops are (position 0..1, color). Angle in degrees, clockwise from left-to-right. */
+    data class Gradient(val stops: List<Pair<Float, Int>>, val angle: Float, val radial: Boolean) : Fill
+    class Picture(val image: ImageData) : Fill
+}
+
+data class LineStyle(
+    val widthEmu: Float,
+    val color: Int,
+    val dashed: Boolean = false,
+    val headArrow: Boolean = false,
+    val tailArrow: Boolean = false,
+)
+
+/**
+ * Shape outline. [preset] is a DrawingML preset name such as "rect", "ellipse" or "roundRect";
+ * [adjust] holds its adjust values (in 1/100000). [paths] is used for custom geometry.
+ */
+data class Geometry(
+    val preset: String = "rect",
+    val adjust: Map<String, Float> = emptyMap(),
+    val paths: List<GeomPath> = emptyList(),
+)
+
+class GeomPath(
+    val w: Float,
+    val h: Float,
+    val commands: List<PathCommand>,
+    val filled: Boolean = true,
+    val stroked: Boolean = true,
+)
+
+sealed interface PathCommand {
+    data class MoveTo(val x: Float, val y: Float) : PathCommand
+    data class LineTo(val x: Float, val y: Float) : PathCommand
+    data class CubicTo(
+        val x1: Float, val y1: Float, val x2: Float, val y2: Float, val x3: Float, val y3: Float,
+    ) : PathCommand
+    data class QuadTo(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : PathCommand
+    /** Angles in degrees, as DrawingML arcTo. */
+    data class ArcTo(val wR: Float, val hR: Float, val startAngle: Float, val sweepAngle: Float) : PathCommand
+    object Close : PathCommand
+}
+
+class TextBody(
+    val paragraphs: List<TextParagraph>,
+    val insetLeft: Float = 91440f,
+    val insetTop: Float = 45720f,
+    val insetRight: Float = 91440f,
+    val insetBottom: Float = 45720f,
+    val anchor: VAlign = VAlign.TOP,
+    val wrap: Boolean = true,
+    /** Shrink-on-overflow scale from normAutofit (1 = none). */
+    val fontScale: Float = 1f,
+    val lineSpaceReduction: Float = 0f,
+)
+
+/** Spacing given either as a percent of the line (1.0 = 100%) or in points. */
+data class Spacing(val percent: Float? = null, val points: Float? = null)
+
+class TextParagraph(
+    val runs: List<TextRun>,
+    val align: HAlign = HAlign.LEFT,
+    val marginLeftEmu: Float = 0f,
+    val indentEmu: Float = 0f,
+    val spaceBefore: Spacing? = null,
+    val spaceAfter: Spacing? = null,
+    val lineSpacing: Spacing? = null,
+    val bullet: Bullet? = null,
+    /** Font size used for an empty paragraph's height. */
+    val endSizePt: Float = 18f,
+)
+
+data class Bullet(val text: String, val color: Int?, val sizePct: Float = 1f, val font: String? = null)
+
+data class TextRun(
+    val text: String,
+    val sizePt: Float = 18f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    val color: Int = 0xFF000000.toInt(),
+    val font: String? = null,
+    /** Superscript > 0, subscript < 0, as a fraction of the font size. */
+    val baseline: Float = 0f,
+    val highlight: Int? = null,
+)
