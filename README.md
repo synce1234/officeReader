@@ -162,8 +162,16 @@ OfficeFonts.register("Calibri", FontFamily(Font(R.font.carlito_regular), Font(R.
 | | |
 |---|---|
 | Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh, biểu đồ, danh sách, tab stop, phóng to bằng hai ngón |
-| Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh, biểu đồ |
+| Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh, biểu đồ, cố định hàng/cột tiêu đề |
 | PowerPoint | Vị trí chính xác, theme/master/layout, hình khối, bảng, ảnh, biểu đồ, gradient, xoay/lật |
+
+### Cố định hàng/cột tiêu đề
+
+Trang tính đặt Freeze Panes trong Excel (XLSX và XLS) giữ các hàng trên cùng và cột bên trái đứng yên khi cuộn,
+kèm đường chia màu xám như Excel. Chữ tràn không vượt qua đường chia. Ô tìm thấy và ô bấm vào liên kết được cuộn ra
+phần nhìn thấy, không bị che dưới vùng cố định. Khi phóng to hoặc trên màn hình hẹp, nếu vùng cố định chiếm quá 60%
+chiều rộng hoặc chiều cao thì phần đó cuộn như bình thường, để vẫn còn chỗ xem dữ liệu. Kiểu chia đôi cửa sổ (Split)
+mà không cố định thì được hiển thị như trang tính thường.
 
 ### Biểu đồ
 

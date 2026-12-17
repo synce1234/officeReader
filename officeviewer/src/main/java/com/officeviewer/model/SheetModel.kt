@@ -23,6 +23,10 @@ class Sheet(
     val charts: List<SheetChart> = emptyList(),
     /** Hyperlinks on cells. */
     val links: List<SheetLink> = emptyList(),
+    /** Rows at the top that stay in view while the rest scrolls, as Excel's Freeze Panes. */
+    val frozenRows: Int = 0,
+    /** Columns at the left that stay in view while the rest scrolls. */
+    val frozenCols: Int = 0,
 ) {
     val rowCount: Int get() = rowHeightsPt.size
     val colCount: Int get() = columnWidthsPt.size

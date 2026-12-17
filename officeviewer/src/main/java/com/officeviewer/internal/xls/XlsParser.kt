@@ -346,6 +346,7 @@ internal class XlsParser(cf: CompoundFile) {
 
     private fun readSheet(s: BoundSheet): Sheet {
         val b = SheetBuilder(s.name)
+        var frozen = false // WINDOW2 says the panes are frozen
         b.defaultColWidthPt = 48f
         b.defaultRowHeightPt = 12.75f
         var pos = s.pos
@@ -368,7 +369,16 @@ internal class XlsParser(cf: CompoundFile) {
                 }
                 0x0099 -> b.defaultColWidthPt = SheetBuilder.charsToPt(LE.u16(d, 0) / 256f)
                 0x0225 -> b.defaultRowHeightPt = LE.u16(d, 2) / 20f
-                0x023E -> b.showGridLines = LE.u16(d, 0) and 0x0002 != 0
+                0x023E -> {
+                    val flags = LE.u16(d, 0)
+                    b.showGridLines = flags and 0x0002 != 0
+                    frozen = flags and 0x0008 != 0
+                }
+                // PANE: with frozen panes, the columns and rows of the top-left pane.
+                0x0041 -> if (frozen && d.size >= 4) {
+                    b.frozenCols = LE.u16(d, 0)
+                    b.frozenRows = LE.u16(d, 2)
+                }
                 0x007D -> {
                     val first = LE.u16(d, 0)
                     val last = LE.u16(d, 2).coerceAtMost(255)

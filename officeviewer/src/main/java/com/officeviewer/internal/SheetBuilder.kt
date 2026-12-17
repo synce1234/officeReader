@@ -28,6 +28,8 @@ internal class SheetBuilder(private val name: String) {
     var defaultColWidthPt = 48f
     var defaultRowHeightPt = 15f
     var showGridLines = true
+    var frozenRows = 0
+    var frozenCols = 0
     private val anchors = ArrayList<Anchor>()
     private var maxRow = -1
     private var maxCol = -1
@@ -161,7 +163,10 @@ internal class SheetBuilder(private val name: String) {
         val charts = anchors.mapNotNull { a ->
             a.chart?.let { SheetChart(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
         }
-        return Sheet(name, arr, widths, heights, merges.toList(), showGridLines, images, charts, links.toList())
+        return Sheet(
+            name, arr, widths, heights, merges.toList(), showGridLines, images, charts, links.toList(),
+            frozenRows.coerceIn(0, MAX_ROWS), frozenCols.coerceIn(0, MAX_COLS),
+        )
     }
 
     companion object {

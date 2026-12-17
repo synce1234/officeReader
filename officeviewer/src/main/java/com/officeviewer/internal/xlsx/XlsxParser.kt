@@ -301,6 +301,16 @@ internal class XlsxParser(
     // ---------------------------------------------------------------- worksheet
 
     /** Reads a worksheet; [preview] gets the first [PREVIEW_ROWS] rows as soon as they are read. */
+    /**
+     * A sheet view's pane: frozen panes keep [xSplit] columns and [ySplit] rows in view. A plain
+     * split ("split", the default) measures in twips and scrolls both sides, so it is left out.
+     */
+    private fun frozenPane(b: SheetBuilder, state: String?, xSplit: String?, ySplit: String?) {
+        if (state != "frozen" && state != "frozenSplit") return
+        b.frozenCols = xSplit?.toDoubleOrNull()?.toInt()?.coerceAtLeast(0) ?: 0
+        b.frozenRows = ySplit?.toDoubleOrNull()?.toInt()?.coerceAtLeast(0) ?: 0
+    }
+
     private fun readSheet(name: String, part: String, preview: ((Sheet) -> Unit)? = null): Sheet {
         val sheet = try {
             readSheetFast(name, part, preview)
@@ -317,6 +327,7 @@ internal class XlsxParser(
 
     private fun readSheetFast(name: String, part: String, preview: ((Sheet) -> Unit)?): Sheet {
         val b = SheetBuilder(name)
+        var views = 0 // sheetView elements so far; only the first window counts
         var drawingId: String? = null
         val links = ArrayList<PendingLink>()
         pkg.open(part)?.use { input ->
@@ -375,8 +386,11 @@ internal class XlsxParser(
                                 }
                             }
                         }
-                        x.isName(SHEET_VIEW) ->
+                        x.isName(SHEET_VIEW) -> {
                             if (x.attr(SHOW_GRID_LINES).let { it == "0" || it == "false" }) b.showGridLines = false
+                            views++
+                        }
+                        x.isName(PANE) -> if (views == 1) frozenPane(b, x.attr(STATE), x.attr(X_SPLIT), x.attr(Y_SPLIT))
                         x.isName(COL) -> {
                             val min = x.attr(MIN)?.toIntOrNull() ?: 1
                             val max = (x.attr(MAX)?.toIntOrNull() ?: min).coerceAtMost(min + 2000)
@@ -436,6 +450,7 @@ internal class XlsxParser(
     /** The XmlPullParser reader, for parts the fast reader cannot read (UTF-16). */
     private fun readSheetPull(name: String, part: String): Sheet {
         val b = SheetBuilder(name)
+        var views = 0 // sheetView elements so far; only the first window counts
         var drawingId: String? = null
         val links = ArrayList<PendingLink>()
         pkg.open(part)?.use { input ->
@@ -464,7 +479,11 @@ internal class XlsxParser(
                                 }
                             }
                         }
-                        "sheetView" -> if (p.attr("showGridLines").let { it == "0" || it == "false" }) b.showGridLines = false
+                        "sheetView" -> {
+                            if (p.attr("showGridLines").let { it == "0" || it == "false" }) b.showGridLines = false
+                            views++
+                        }
+                        "pane" -> if (views == 1) frozenPane(b, p.attr("state"), p.attr("xSplit"), p.attr("ySplit"))
                         "col" -> {
                             val min = p.attr("min")?.toIntOrNull() ?: 1
                             val max = (p.attr("max")?.toIntOrNull() ?: min).coerceAtMost(min + 2000)
@@ -642,6 +661,10 @@ internal class XlsxParser(
         private val BASE_COL_WIDTH = ByteXmlReader.name("baseColWidth")
         private val SHEET_VIEW = ByteXmlReader.name("sheetView")
         private val SHOW_GRID_LINES = ByteXmlReader.name("showGridLines")
+        private val PANE = ByteXmlReader.name("pane")
+        private val STATE = ByteXmlReader.name("state")
+        private val X_SPLIT = ByteXmlReader.name("xSplit")
+        private val Y_SPLIT = ByteXmlReader.name("ySplit")
         private val COL = ByteXmlReader.name("col")
         private val MIN = ByteXmlReader.name("min")
         private val MAX = ByteXmlReader.name("max")

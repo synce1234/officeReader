@@ -370,6 +370,29 @@ private fun SheetCanvas(
         scrollY = scrollY.coerceIn(0f, maxY)
     }
 
+    /**
+     * The frozen rows and columns for a view of [viewW] × [viewH] points of cells. A pane that
+     * would take most of the view, zoomed in or on a narrow phone, scrolls like the rest instead.
+     */
+    fun panes(viewW: Float, viewH: Float): Pair<Int, Int> {
+        val fr = sheet.frozenRows.takeIf { it > 0 && geo.rowTop(it) <= viewH * MAX_FROZEN } ?: 0
+        val fc = sheet.frozenCols.takeIf { it > 0 && geo.colLeft(it) <= viewW * MAX_FROZEN } ?: 0
+        return fr to fc
+    }
+
+    /** The row and column under [p], in pixels of the view of [w] × [h] pixels; null over the headers. */
+    fun cellUnder(p: Offset, w: Float, h: Float): Pair<Int, Int>? {
+        val s = base * zoom
+        val x = p.x / s - hdrW
+        val y = p.y / s - hdrH
+        if (x < 0f || y < 0f) return null
+        val (fr, fc) = panes(w / s - hdrW, h / s - hdrH)
+        // Frozen cells stay put; the others have scrolled.
+        val sx = if (x < geo.colLeft(fc)) x else x + scrollX
+        val sy = if (y < geo.rowTop(fr)) y else y + scrollY
+        return geo.rowAt(sy) to geo.colAt(sx)
+    }
+
     // Scroll the cell moved to into view, a third of the way in, when it is not fully in view.
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     LaunchedEffect(focus, viewSize) {
@@ -383,8 +406,12 @@ private fun SheetCanvas(
         val right = geo.colLeft((m?.lastCol ?: f.col) + 1)
         val top = geo.rowTop(f.row)
         val bottom = geo.rowTop((m?.lastRow ?: f.row) + 1)
-        if (left < scrollX || right > scrollX + viewW) scrollX = left - viewW / 3
-        if (top < scrollY || bottom > scrollY + viewH) scrollY = top - viewH / 3
+        // Frozen cells are always in view; the others scroll into the part of the view left to them.
+        val (fr, fc) = panes(viewW, viewH)
+        val fw = geo.colLeft(fc)
+        val fh = geo.rowTop(fr)
+        if (f.col >= fc && (left < fw + scrollX || right > scrollX + viewW)) scrollX = left - fw - (viewW - fw) / 3
+        if (f.row >= fr && (top < fh + scrollY || bottom > scrollY + viewH)) scrollY = top - fh - (viewH - fh) / 3
         clamp(viewW, viewH)
     }
 
@@ -393,11 +420,8 @@ private fun SheetCanvas(
     var touching by remember { mutableStateOf(false) }
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     fun cellAt(p: Offset): Pair<Int, Int>? {
-        val s = base * zoom
-        val x = p.x / s - hdrW
-        val y = p.y / s - hdrH
-        if (x < 0f || y < 0f) return null
-        val (r, c) = geo.mergeStart(geo.rowAt(scrollY + y), geo.colAt(scrollX + x))
+        val (r0, c0) = cellUnder(p, viewSize.width.toFloat(), viewSize.height.toFloat()) ?: return null
+        val (r, c) = geo.mergeStart(r0, c0)
         return if (geo.cell(r, c)?.text.isNullOrEmpty()) null else r to c
     }
     val picker = remember(sheet) {
@@ -434,11 +458,21 @@ private fun SheetCanvas(
             val c = coords?.takeIf { it.isAttached } ?: return@rect null
             val s = base * zoom
             val merge = geo.mergeAt[SheetGeometry.key(m.row, m.col)]
-            val left = (hdrW + geo.colLeft(m.col) - scrollX) * s
-            val top = (hdrH + geo.rowTop(m.row) - scrollY) * s
-            val right = (hdrW + geo.colLeft((merge?.lastCol ?: m.col) + 1) - scrollX) * s
-            val bottom = (hdrH + geo.rowTop((merge?.lastRow ?: m.row) + 1) - scrollY) * s
-            val body = Rect(hdrW * s, hdrH * s, c.size.width.toFloat(), c.size.height.toFloat())
+            val (fr, fc) = panes(c.size.width / s - hdrW, c.size.height / s - hdrH)
+            val inFrozenCols = m.col < fc
+            val inFrozenRows = m.row < fr
+            val dx = if (inFrozenCols) 0f else scrollX
+            val dy = if (inFrozenRows) 0f else scrollY
+            val left = (hdrW + geo.colLeft(m.col) - dx) * s
+            val top = (hdrH + geo.rowTop(m.row) - dy) * s
+            val right = (hdrW + geo.colLeft((merge?.lastCol ?: m.col) + 1) - dx) * s
+            val bottom = (hdrH + geo.rowTop((merge?.lastRow ?: m.row) + 1) - dy) * s
+            val body = Rect(
+                (hdrW + if (inFrozenCols) 0f else geo.colLeft(fc)) * s,
+                (hdrH + if (inFrozenRows) 0f else geo.rowTop(fr)) * s,
+                c.size.width.toFloat(),
+                c.size.height.toFloat(),
+            )
             val r = Rect(left, top, right, bottom).intersect(body)
             if (r.width <= 0f || r.height <= 0f) null else visibleInRoot(c, r)
         },
@@ -524,11 +558,8 @@ private fun SheetCanvas(
             }
             // After the scrolling gestures in the chain, so it sees a tap before they use it up.
             .tapWhere(sheet) { pos ->
-                val s = base * zoom
-                val x = pos.x / s - hdrW
-                val y = pos.y / s - hdrH
-                if (x < 0f || y < 0f) return@tapWhere false
-                val link = geo.linkAt(geo.rowAt(scrollY + y), geo.colAt(scrollX + x)) ?: return@tapWhere false
+                val (r, c) = cellUnder(pos, size.width.toFloat(), size.height.toFloat()) ?: return@tapWhere false
+                val link = geo.linkAt(r, c) ?: return@tapWhere false
                 follow(link)
                 true
             },
@@ -536,19 +567,35 @@ private fun SheetCanvas(
         val s = base * zoom
         val viewW = size.width / s - hdrW
         val viewH = size.height / s - hdrH
-        val c0 = geo.colAt(scrollX)
+        // Frozen panes: rows at the top and columns at the left stay put; the rest scrolls past them.
+        val (fr, fc) = panes(viewW, viewH)
+        val fw = geo.colLeft(fc)
+        val fh = geo.rowTop(fr)
+        val c0 = geo.colAt(fw + scrollX)
         val c1 = geo.colAt(scrollX + viewW)
-        val r0 = geo.rowAt(scrollY)
+        val r0 = geo.rowAt(fh + scrollY)
         val r1 = geo.rowAt(scrollY + viewH)
         val px = 1f / s
         drawRect(Color.White)
         scale(s, s, Offset.Zero) {
-            clipRect(hdrW, hdrH, hdrW + viewW, hdrH + viewH) {
-                translate(hdrW - scrollX, hdrH - scrollY) {
-                    SheetPainter(geo, measurer, cache, px, r0, r1, c0, c1).drawBody(this, images, chartPainter, marks, current, selected)
+            /** Cells [rows] × [cols], shifted by [dx], [dy], in the part of the view from [left], [top] to [right], [bottom]. */
+            fun pane(left: Float, top: Float, right: Float, bottom: Float, dx: Float, dy: Float, rows: IntRange, cols: IntRange) {
+                val textCols = if (cols.first < fc) 0 until fc.coerceAtLeast(1) else fc..Int.MAX_VALUE
+                clipRect(hdrW + left, hdrH + top, hdrW + right, hdrH + bottom) {
+                    translate(hdrW - dx, hdrH - dy) {
+                        SheetPainter(geo, measurer, cache, px, rows.first, rows.last, cols.first, cols.last, if (fc > 0) textCols else 0..Int.MAX_VALUE)
+                            .drawBody(this, images, chartPainter, marks, current, selected)
+                    }
                 }
             }
-            drawHeaders(geo, measurer, headerCache, hdrW, hdrH, viewW, viewH, scrollX, scrollY, r0, r1, c0, c1, px)
+            pane(fw, fh, viewW, viewH, scrollX, scrollY, r0..r1, c0..c1)
+            if (fr > 0) pane(fw, 0f, viewW, fh, scrollX, 0f, 0 until fr, c0..c1)
+            if (fc > 0) pane(0f, fh, fw, viewH, 0f, scrollY, r0..r1, 0 until fc)
+            if (fr > 0 && fc > 0) pane(0f, 0f, fw, fh, 0f, 0f, 0 until fr, 0 until fc)
+            // Excel's freeze lines, under the frozen rows and right of the frozen columns.
+            if (fr > 0) drawLine(FREEZE_LINE, Offset(hdrW, hdrH + fh), Offset(hdrW + viewW, hdrH + fh), px)
+            if (fc > 0) drawLine(FREEZE_LINE, Offset(hdrW + fw, hdrH), Offset(hdrW + fw, hdrH + viewH), px)
+            drawHeaders(geo, measurer, headerCache, hdrW, hdrH, viewW, viewH, scrollX, scrollY, r0, r1, c0, c1, fr, fc, px)
         }
     }
 }
@@ -562,6 +609,8 @@ private class SheetPainter(
     val r1: Int,
     val c0: Int,
     val c1: Int,
+    /** Columns whose text may overflow into the view: not those on the other side of a freeze line. */
+    val textCols: IntRange = 0..Int.MAX_VALUE,
 ) {
     val sheet = geo.sheet
 
@@ -589,7 +638,7 @@ private class SheetPainter(
         if (sheet.showGridLines) drawGrid(scope)
         drawFills(scope, merges)
         // Text, including text overflowing in from cells just outside the view.
-        forCells(r0, r1, max(0, c0 - 30), c1 + 30) { r, c, cell ->
+        forCells(r0, r1, max(textCols.first, c0 - 30), min(textCols.last, c1 + 30)) { r, c, cell ->
             val k = SheetGeometry.key(r, c)
             if (cell.kind != CellKind.EMPTY && k !in geo.covered && !geo.mergeAt.containsKey(k)) drawCellText(scope, r, c, cell, null)
         }
@@ -863,6 +912,8 @@ private fun DrawScope.drawHeaders(
     r1: Int,
     c0: Int,
     c1: Int,
+    frozenRows: Int,
+    frozenCols: Int,
     px: Float,
 ) {
     val bg = Color(0xFFF3F3F3)
@@ -872,11 +923,14 @@ private fun DrawScope.drawHeaders(
 
     drawRect(bg, Offset.Zero, Size(hdrW + viewW, hdrH))
     drawRect(bg, Offset.Zero, Size(hdrW, hdrH + viewH))
-    clipRect(hdrW, 0f, hdrW + viewW, hdrH) {
-        for (c in c0..c1) {
+    val fw = geo.colLeft(frozenCols)
+    val fh = geo.rowTop(frozenRows)
+    // Frozen columns, then those that scroll, each in its own part of the header.
+    for ((cols, dx, left, right) in listOf(Quad(0 until frozenCols, 0f, 0f, fw), Quad(c0..c1, scrollX, fw, viewW))) clipRect(hdrW + left, 0f, hdrW + right, hdrH) {
+        for (c in cols) {
             val w = geo.colWidth(c)
             if (w <= 0f) continue
-            val x = hdrW + geo.colLeft(c) - scrollX
+            val x = hdrW + geo.colLeft(c) - dx
             drawLine(line, Offset(x, 0f), Offset(x, hdrH), px)
             val t = label(columnName(c))
             if (t.size.width / U < w) {
@@ -886,11 +940,11 @@ private fun DrawScope.drawHeaders(
             }
         }
     }
-    clipRect(0f, hdrH, hdrW, hdrH + viewH) {
-        for (r in r0..r1) {
+    for ((rows, dy, top, bottom) in listOf(Quad(0 until frozenRows, 0f, 0f, fh), Quad(r0..r1, scrollY, fh, viewH))) clipRect(0f, hdrH + top, hdrW, hdrH + bottom) {
+        for (r in rows) {
             val h = geo.rowHeight(r)
             if (h <= 0f) continue
-            val y = hdrH + geo.rowTop(r) - scrollY
+            val y = hdrH + geo.rowTop(r) - dy
             drawLine(line, Offset(0f, y), Offset(hdrW, y), px)
             val t = label((r + 1).toString())
             if (t.size.height / U <= h + 2f) {
@@ -911,6 +965,14 @@ private fun DrawScope.drawHeaders(
     }
     drawPath(tri, Color(0xFFBDBDBD))
 }
+
+private data class Quad(val range: IntRange, val shift: Float, val from: Float, val to: Float)
+
+/** Excel's line between frozen and scrolling cells. */
+private val FREEZE_LINE = Color(0xFF7A7A7A)
+
+/** A frozen pane may take at most this share of the view; a larger one scrolls. */
+private const val MAX_FROZEN = 0.6f
 
 private fun columnName(c: Int): String {
     var n = c + 1
