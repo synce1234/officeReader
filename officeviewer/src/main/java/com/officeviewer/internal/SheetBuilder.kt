@@ -1,11 +1,13 @@
 package com.officeviewer.internal
 
 import com.officeviewer.model.CellKind
+import com.officeviewer.model.Chart
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
+import com.officeviewer.model.SheetChart
 import com.officeviewer.model.SheetImage
 import com.officeviewer.model.SheetRow
 import java.util.TreeMap
@@ -26,9 +28,12 @@ internal class SheetBuilder(private val name: String) {
     private var maxRow = -1
     private var maxCol = -1
 
-    /** Picture anchored from (row, col)+offset to either another cell or a fixed size, all in points. */
+    /**
+     * A picture or a chart anchored from (row, col)+offset to either another cell or a fixed size,
+     * all in points. Exactly one of [image] and [chart] is set.
+     */
     class Anchor(
-        val image: ImageData,
+        val image: ImageData?,
         val row: Int,
         val col: Int,
         val dx: Float,
@@ -39,6 +44,7 @@ internal class SheetBuilder(private val name: String) {
         val toDy: Float,
         val widthPt: Float?,
         val heightPt: Float?,
+        val chart: Chart? = null,
     )
 
     fun addCell(row: Int, col: Int, cell: SheetCell) {
@@ -103,12 +109,15 @@ internal class SheetBuilder(private val name: String) {
             for (i in 0 until row.coerceAtMost(rowCount)) s += heights[i]
             return s
         }
-        val images = anchors.map { a ->
-            val w = a.widthPt ?: ((x(a.toCol ?: a.col) + a.toDx) - (x(a.col) + a.dx))
-            val h = a.heightPt ?: ((y(a.toRow ?: a.row) + a.toDy) - (y(a.row) + a.dy))
-            SheetImage(a.image, a.row, a.col, a.dx, a.dy, w.coerceAtLeast(1f), h.coerceAtLeast(1f))
+        fun w(a: Anchor) = (a.widthPt ?: ((x(a.toCol ?: a.col) + a.toDx) - (x(a.col) + a.dx))).coerceAtLeast(1f)
+        fun h(a: Anchor) = (a.heightPt ?: ((y(a.toRow ?: a.row) + a.toDy) - (y(a.row) + a.dy))).coerceAtLeast(1f)
+        val images = anchors.mapNotNull { a ->
+            a.image?.let { SheetImage(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
         }
-        return Sheet(name, arr, widths, heights, merges.toList(), showGridLines, images)
+        val charts = anchors.mapNotNull { a ->
+            a.chart?.let { SheetChart(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
+        }
+        return Sheet(name, arr, widths, heights, merges.toList(), showGridLines, images, charts)
     }
 
     companion object {

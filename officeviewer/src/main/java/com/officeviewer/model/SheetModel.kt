@@ -19,6 +19,8 @@ class Sheet(
     val showGridLines: Boolean = true,
     /** Embedded pictures anchored to cells. */
     val images: List<SheetImage> = emptyList(),
+    /** Charts anchored to cells, drawn over the grid like pictures. */
+    val charts: List<SheetChart> = emptyList(),
 ) {
     val rowCount: Int get() = rowHeightsPt.size
     val colCount: Int get() = columnWidthsPt.size
@@ -52,6 +54,17 @@ data class CellRange(val firstRow: Int, val firstCol: Int, val lastRow: Int, val
 /** Picture placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
 class SheetImage(
     val image: ImageData,
+    val row: Int,
+    val col: Int,
+    val offsetXPt: Float,
+    val offsetYPt: Float,
+    val widthPt: Float,
+    val heightPt: Float,
+)
+
+/** Chart placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
+class SheetChart(
+    val chart: Chart,
     val row: Int,
     val col: Int,
     val offsetXPt: Float,

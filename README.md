@@ -68,13 +68,20 @@ OfficeFonts.register("Calibri", FontFamily(Font(R.font.carlito_regular), Font(R.
 | | |
 |---|---|
 | Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh, danh sách, tab stop, phóng to bằng hai ngón |
-| Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet |
+| Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh, biểu đồ |
 | PowerPoint | Vị trí chính xác, theme/master/layout, hình khối, bảng, ảnh, gradient, xoay/lật |
+
+### Biểu đồ trong Excel
+
+Vẽ biểu đồ cột, thanh ngang, đường, vùng, tròn, vành khuyên và phân tán (cả kiểu cộng dồn và cộng dồn 100%,
+trục phụ bên phải) ngay tại vị trí neo trong sheet. Số liệu lấy từ giá trị Excel lưu sẵn trong tệp, nên biểu đồ
+giống lần lưu cuối. Màu, cỡ chữ, khoảng cách cột và thang trục theo mặc định của Excel 2013 trở lên.
 
 ## Chưa hỗ trợ
 
-Biểu đồ, SmartArt, ảnh EMF/WMF (hiện khung giữ chỗ), đầu/chân trang của tệp DOC, hình vẽ trong XLS,
-tính lại công thức (dùng giá trị đã lưu trong tệp), tệp có mật khẩu.
+Biểu đồ trong Word và PowerPoint, biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…,
+hiện khung "Chưa hiển thị được biểu đồ"), SmartArt, ảnh EMF/WMF (hiện khung giữ chỗ), đầu/chân trang của tệp DOC,
+hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu của tệp DOC/XLS/PPT cũ.
 
 ## Kiểm thử
 

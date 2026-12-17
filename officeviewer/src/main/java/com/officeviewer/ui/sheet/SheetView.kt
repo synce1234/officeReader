@@ -77,6 +77,7 @@ import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import com.officeviewer.ui.drawImageRect
 import com.officeviewer.ui.drawMissingImage
+import com.officeviewer.ui.chart.ChartPainter
 import com.officeviewer.ui.rememberImages
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -214,6 +215,7 @@ private fun SheetCanvas(sheet: Sheet, modifier: Modifier) {
         }
     }
     val headerCache = remember { HashMap<String, TextLayoutResult>() }
+    val chartPainter = remember(measurer) { ChartPainter(measurer, U) }
     val images = rememberImages(remember(sheet) { sheet.images.map { it.image }.distinct() })
     // Excel draws 1pt as 4/3 px at 100% zoom.
     val base = density * 4f / 3f
@@ -313,7 +315,7 @@ private fun SheetCanvas(sheet: Sheet, modifier: Modifier) {
         scale(s, s, Offset.Zero) {
             clipRect(hdrW, hdrH, hdrW + viewW, hdrH + viewH) {
                 translate(hdrW - scrollX, hdrH - scrollY) {
-                    SheetPainter(geo, measurer, cache, px, r0, r1, c0, c1).drawBody(this, images)
+                    SheetPainter(geo, measurer, cache, px, r0, r1, c0, c1).drawBody(this, images, chartPainter)
                 }
             }
             drawHeaders(geo, measurer, headerCache, hdrW, hdrH, viewW, viewH, scrollX, scrollY, r0, r1, c0, c1, px)
@@ -345,7 +347,7 @@ private class SheetPainter(
         }
     }
 
-    fun drawBody(scope: DrawScope, images: Map<ImageData, ImageBitmap>) {
+    fun drawBody(scope: DrawScope, images: Map<ImageData, ImageBitmap>, charts: ChartPainter) {
         val merges = sheet.merges.filter { it.lastRow >= r0 && it.firstRow <= r1 && it.lastCol >= c0 && it.firstCol <= c1 }
         if (sheet.showGridLines) drawGrid(scope)
         drawFills(scope, merges)
@@ -373,6 +375,20 @@ private class SheetPainter(
             drawBorders(scope, cell.style, geo.colLeft(m.firstCol), geo.rowTop(m.firstRow), geo.colLeft(m.lastCol + 1), geo.rowTop(m.lastRow + 1))
         }
         drawPictures(scope, images)
+        drawCharts(scope, charts)
+    }
+
+    private fun drawCharts(scope: DrawScope, painter: ChartPainter) {
+        val vl = geo.colLeft(c0)
+        val vr = geo.colLeft(c1 + 1)
+        val vt = geo.rowTop(r0)
+        val vb = geo.rowTop(r1 + 1)
+        for (c in sheet.charts) {
+            val x = geo.colLeft(c.col) + c.offsetXPt
+            val y = geo.rowTop(c.row) + c.offsetYPt
+            if (x > vr || y > vb || x + c.widthPt < vl || y + c.heightPt < vt) continue
+            painter.draw(scope, c.chart, x, y, c.widthPt, c.heightPt, px)
+        }
     }
 
     private fun drawGrid(scope: DrawScope) = with(scope) {

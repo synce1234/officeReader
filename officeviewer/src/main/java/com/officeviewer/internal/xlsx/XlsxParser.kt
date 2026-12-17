@@ -5,7 +5,10 @@ import com.officeviewer.internal.Colors
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.SheetBuilder
+import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Theme
+import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.model.Chart
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.BorderLine
@@ -336,8 +339,15 @@ internal class XlsxParser(private val pkg: OpcPackage, private val main: String)
         val root = pkg.xml(part ?: return) ?: return
         for (anchor in root.children) {
             if (anchor.name !in setOf("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")) continue
-            val blip = anchor.descendants("blip").firstOrNull() ?: continue
-            val img = pkg.image(part, blip.relAttr("embed")) ?: continue
+            // A chart (graphicFrame with c:chart), else a picture.
+            val chart = anchor.descendants("graphicFrame").firstOrNull()?.descendants("chart")?.firstOrNull()
+                ?.relAttr("id")?.let { id -> readChart(pkg.relTarget(part, id)) }
+            val img = if (chart != null) {
+                null
+            } else {
+                val blip = anchor.descendants("blip").firstOrNull() ?: continue
+                pkg.image(part, blip.relAttr("embed")) ?: continue
+            }
             val from = anchor.child("from")
             val to = anchor.child("to")
             val ext = anchor.child("ext")
@@ -349,7 +359,7 @@ internal class XlsxParser(private val pkg: OpcPackage, private val main: String)
                 val pos = anchor.child("pos")
                 val x = (pos?.floatAttr("x") ?: 0f) / EMU_PER_PT
                 val y = (pos?.floatAttr("y") ?: 0f) / EMU_PER_PT
-                b.addImage(SheetBuilder.Anchor(img, 0, 0, x, y, null, null, 0f, 0f, extW, extH))
+                b.addImage(SheetBuilder.Anchor(img, 0, 0, x, y, null, null, 0f, 0f, extW, extH, chart))
                 continue
             }
             b.addImage(
@@ -365,8 +375,19 @@ internal class XlsxParser(private val pkg: OpcPackage, private val main: String)
                     toDy = off(to, "rowOff"),
                     widthPt = if (to == null) extW else null,
                     heightPt = if (to == null) extH else null,
+                    chart = chart,
                 ),
             )
+        }
+    }
+
+    /** A chart part; a chart that cannot be read is left out rather than failing the workbook. */
+    private fun readChart(part: String?): Chart? {
+        val root = pkg.xml(part ?: return null) ?: return null
+        return try {
+            ChartParser(ColorResolver(theme)).parse(root)
+        } catch (e: Exception) {
+            null
         }
     }
 
