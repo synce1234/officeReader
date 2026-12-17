@@ -79,6 +79,8 @@ class PasswordRequest(val wrongPassword: Boolean, val submit: (String) -> Unit)
  * the share read so far (null while not known). A large workbook shows its first rows as soon as
  * they are read, with a thin progress bar on top until the rest is read. A password-protected file
  * shows [passwordPrompt]; the password is kept in memory only while this viewer is shown.
+ * With [findState], [findBar] is shown above the document while the state is open, and the
+ * matches of its query are highlighted (Word documents for now).
  */
 @Composable
 fun OfficeViewer(
@@ -87,6 +89,8 @@ fun OfficeViewer(
     loading: @Composable (progress: Float?) -> Unit = { DefaultLoading(it) },
     error: @Composable (Throwable) -> Unit = { DefaultError(it) },
     passwordPrompt: @Composable (PasswordRequest) -> Unit = { DefaultPasswordPrompt(it) },
+    findState: OfficeFindState? = null,
+    findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
 ) {
     val context = LocalContext.current.applicationContext
     var attempt by remember(uri) { mutableStateOf(PasswordAttempt()) }
@@ -94,7 +98,7 @@ fun OfficeViewer(
         value = OfficeLoadState.Loading()
         value = load({ value = it }) { OfficeReader.read(context, uri, attempt.password, it) }
     }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt) { attempt = attempt.next(it) }
+    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar) { attempt = attempt.next(it) }
 }
 
 /** Reads the Office file [file] in the background and shows it. See the Uri overload. */
@@ -105,13 +109,15 @@ fun OfficeViewer(
     loading: @Composable (progress: Float?) -> Unit = { DefaultLoading(it) },
     error: @Composable (Throwable) -> Unit = { DefaultError(it) },
     passwordPrompt: @Composable (PasswordRequest) -> Unit = { DefaultPasswordPrompt(it) },
+    findState: OfficeFindState? = null,
+    findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
 ) {
     var attempt by remember(file) { mutableStateOf(PasswordAttempt()) }
     val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), file, attempt) {
         value = OfficeLoadState.Loading()
         value = load({ value = it }) { OfficeReader.read(file, attempt.password, it) }
     }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt) { attempt = attempt.next(it) }
+    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar) { attempt = attempt.next(it) }
 }
 
 /** A password to try; [count] makes retrying the same password read the file again. */
@@ -157,6 +163,8 @@ private fun OfficeViewerContent(
     loading: @Composable (Float?) -> Unit,
     error: @Composable (Throwable) -> Unit,
     passwordPrompt: @Composable (PasswordRequest) -> Unit,
+    findState: OfficeFindState?,
+    findBar: @Composable (OfficeFindState) -> Unit,
     onPassword: (String) -> Unit,
 ) {
     // A preview and the full document are shown from the same place, so the view keeps its
@@ -167,16 +175,19 @@ private fun OfficeViewerContent(
         else -> null
     }
     if (document != null) {
-        Box(modifier) {
-            OfficeDocumentView(document, Modifier.fillMaxSize())
-            if (state is OfficeLoadState.Preview) {
-                LinearProgressIndicator(
-                    progress = { state.progress },
-                    modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.TopCenter),
-                    color = Color(0xFF107C41),
-                    trackColor = Color(0x33107C41),
-                    drawStopIndicator = {},
-                )
+        Column(modifier) {
+            if (findState?.isOpen == true) findBar(findState)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                OfficeDocumentView(document, Modifier.fillMaxSize(), findState)
+                if (state is OfficeLoadState.Preview) {
+                    LinearProgressIndicator(
+                        progress = { state.progress },
+                        modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.TopCenter),
+                        color = Color(0xFF107C41),
+                        trackColor = Color(0x33107C41),
+                        drawStopIndicator = {},
+                    )
+                }
             }
         }
         return
@@ -194,11 +205,15 @@ private fun OfficeViewerContent(
     }
 }
 
-/** Shows a document that was already read with [OfficeReader]. */
+/**
+ * Shows a document that was already read with [OfficeReader]. With [findState], matches of its
+ * query are highlighted while it is open; show a find bar for it, such as [OfficeFindBar].
+ */
 @Composable
-fun OfficeDocumentView(document: OfficeDocument, modifier: Modifier = Modifier) {
+fun OfficeDocumentView(document: OfficeDocument, modifier: Modifier = Modifier, findState: OfficeFindState? = null) {
+    LaunchedEffect(document, findState) { findState?.isSupported = document is WordDocument }
     when (document) {
-        is WordDocument -> WordView(document, modifier)
+        is WordDocument -> WordView(document, modifier, findState)
         is Workbook -> WorkbookView(document, modifier)
         is Presentation -> PresentationView(document, modifier)
     }

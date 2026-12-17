@@ -53,6 +53,21 @@ Hoặc đọc trực tiếp: `OfficeReader.read(file, password = "...")`. Việc
 Mật khẩu chỉ nằm trong bộ nhớ khi trình xem đang mở. Nội dung giải mã được ghi tạm vào thư mục cache của app
 trong lúc đọc rồi xoá ngay.
 
+### Tìm chữ
+
+Truyền `OfficeFindState` vào `OfficeViewer`, rồi gọi `open()` (ví dụ từ nút "Tìm" trên thanh tiêu đề) để hiện thanh
+tìm kiếm. Mọi chỗ khớp được tô vàng, chỗ đang xem tô cam; nút ▲ ▼ hoặc phím Tìm trên bàn phím chuyển giữa các chỗ khớp
+và cuộn tới trang chứa nó. Tìm không phân biệt hoa thường và dấu: "tieng viet" tìm thấy "Tiếng Việt". Hiện tìm được
+trong Word (cả bảng, đầu và chân trang).
+
+```kotlin
+val find = rememberOfficeFindState()
+IconButton(onClick = { find.open() }) { /* ... */ }
+OfficeViewer(uri, findState = find)   // findBar = { ... } để tự làm thanh tìm kiếm
+```
+
+`find.matchCount` và `find.current` cho biết số chỗ khớp và chỗ đang xem.
+
 ### Bảng tính lớn
 
 Trong lúc đọc, `OfficeViewer` hiện thanh tiến trình kèm phần trăm. `loading` nhận tiến độ từ 0 đến 1, hoặc `null`

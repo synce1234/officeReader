@@ -209,7 +209,9 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         return pages.mapIndexed { i, page ->
             pageNumber = i + 1
             val extraBehind = ArrayList<PageOp>()
-            val extra = ArrayList<PageOp>()
+            val headerOps = ArrayList<PageOp>()
+            val footerOps = ArrayList<PageOp>()
+            var extra = headerOps
             fun place(s: Stack, top: Float) {
                 s.ops.forEach { extra.add(it.moved(pg.marginLeftPt, top)) }
                 s.floats.forEach { f ->
@@ -219,10 +221,12 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             }
             if (doc.header.isNotEmpty()) place(fixedHeader ?: stack(doc.header, contentWidth), pg.headerDistancePt)
             if (doc.footer.isNotEmpty()) {
+                extra = footerOps
                 val s = fixedFooter ?: stack(doc.footer, contentWidth)
                 place(s, pg.heightPt - pg.footerDistancePt - s.height)
             }
-            Page(page.widthPt, page.heightPt, extraBehind + page.behind, extra + page.ops)
+            // Ops run in reading order: header, body, footer.
+            Page(page.widthPt, page.heightPt, extraBehind + page.behind, headerOps + page.ops + footerOps)
         }
     }
 

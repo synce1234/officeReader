@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.officeviewer.ui.OfficeFindState
 import com.officeviewer.ui.OfficeViewer
 import java.io.File
 
@@ -108,7 +109,9 @@ private fun App(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onOpenUri(uri)
     }
-    BackHandler(enabled = opened != null) { onClose() }
+    // A new find for each document; the back button closes the find bar first.
+    val find = remember(opened) { OfficeFindState() }
+    BackHandler(enabled = opened != null) { if (find.isOpen) find.close() else onClose() }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -116,7 +119,10 @@ private fun App(
                 navigationIcon = {
                     if (opened != null) TextButton(onClick = onClose) { Text("◀") }
                 },
-                actions = { TextButton(onClick = { picker.launch(MIME_TYPES) }) { Text("Mở tệp") } },
+                actions = {
+                    if (opened != null) TextButton(onClick = { if (find.isOpen) find.close() else find.open() }) { Text("Tìm") }
+                    TextButton(onClick = { picker.launch(MIME_TYPES) }) { Text("Mở tệp") }
+                },
             )
         },
     ) { padding ->
@@ -124,8 +130,8 @@ private fun App(
             .padding(padding)
             .fillMaxSize()
         when {
-            opened?.uri != null -> OfficeViewer(opened.uri, modifier)
-            opened?.file != null -> OfficeViewer(opened.file, modifier)
+            opened?.uri != null -> OfficeViewer(opened.uri, modifier, findState = find)
+            opened?.file != null -> OfficeViewer(opened.file, modifier, findState = find)
             else -> Home(samples, modifier, onPick = { picker.launch(MIME_TYPES) }, onOpenSample = onOpenSample)
         }
     }

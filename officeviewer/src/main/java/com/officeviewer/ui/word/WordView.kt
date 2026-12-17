@@ -37,7 +37,21 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
+import com.officeviewer.internal.TextSearch
 import com.officeviewer.model.ImageData
+import com.officeviewer.ui.OfficeFindState
+import kotlinx.coroutines.delay
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import com.officeviewer.model.WordDocument
 import com.officeviewer.ui.ZoomableLazyColumn
 import com.officeviewer.ui.chart.ChartPainter
@@ -49,7 +63,7 @@ import kotlinx.coroutines.withContext
 
 /** Shows a Word document as pages, like Word's print layout. */
 @Composable
-internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier) {
+internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: OfficeFindState? = null) {
     val resolver = LocalFontFamilyResolver.current
     val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
     val pages by produceState<List<Page>?>(null, doc, resolver) {
@@ -57,19 +71,62 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier) {
             WordLayoutEngine(doc, TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).layout()
         }
     }
-    Box(modifier.background(Color(0xFFE3E3E3))) {
+    val state = rememberLazyListState()
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    val padPx = with(LocalDensity.current) { PAGE_GAP.toPx() }
+
+    // Find: count the matches of the query once it stops changing, then show the first one
+    // on or after the page in view.
+    var matches by remember(doc) { mutableStateOf<List<WordMatch>>(emptyList()) }
+    val query = find?.takeIf { it.isOpen }?.query
+    LaunchedEffect(pages, query) {
+        val list = pages ?: return@LaunchedEffect
+        val folded = query?.let { TextSearch.query(it) }
+        if (find == null || folded == null) {
+            matches = emptyList()
+            find?.setResults(null, -1)
+            return@LaunchedEffect
+        }
+        find.setResults(null, -1)
+        delay(150)
+        val found = withContext(Dispatchers.Default) { findInPages(list, folded) }
+        matches = found
+        val visible = state.firstVisibleItemIndex
+        find.setResults(found.size, found.indexOfFirst { it.page >= visible }.coerceAtLeast(0))
+    }
+    val current = find?.current ?: -1
+    LaunchedEffect(matches, current) {
+        val m = matches.getOrNull(current) ?: return@LaunchedEffect
+        val page = pages?.getOrNull(m.page) ?: return@LaunchedEffect
+        if (viewport.width == 0) return@LaunchedEffect
+        // Put the match a quarter of the way down the screen.
+        val s = (viewport.width - 2 * padPx) / page.widthPt
+        val offset = (m.rects[0].top * s - viewport.height / 4f).roundToInt()
+        state.animateScrollToItem(m.page, offset.coerceAtLeast(0))
+        if (offset < 0) state.animateScrollBy(offset.toFloat())
+    }
+    val byPage = remember(matches) { matches.withIndex().groupBy { it.value.page } }
+
+    Box(modifier.background(Color(0xFFE3E3E3)).onSizeChanged { viewport = it }) {
         val list = pages
         if (list == null) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         } else {
-            val state = rememberLazyListState()
             ZoomableLazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 state = state,
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(PAGE_GAP),
+                verticalArrangement = Arrangement.spacedBy(PAGE_GAP),
             ) {
-                items(list.size) { i -> PageView(list[i], charts) }
+                items(list.size) { i ->
+                    val onPage = byPage[i].orEmpty()
+                    PageView(
+                        list[i],
+                        charts,
+                        marks = onPage.filter { it.index != current }.flatMap { it.value.rects },
+                        currentMarks = onPage.firstOrNull { it.index == current }?.value?.rects.orEmpty(),
+                    )
+                }
             }
             val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
             Text(
@@ -86,8 +143,52 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier) {
     }
 }
 
+private val PAGE_GAP = 12.dp
+private val MARK = Color(0x66FFD600)
+private val CURRENT_MARK = Color(0x99FF8C00)
+
+/** One match of a find: its page and the boxes to highlight, in points on that page. */
+internal class WordMatch(val page: Int, val rects: List<Rect>)
+
+/** Matches of [folded] (see [TextSearch.query]) in the text of [pages], in reading order. */
+internal fun findInPages(pages: List<Page>, folded: String): List<WordMatch> {
+    val out = ArrayList<WordMatch>()
+    pages.forEachIndexed { pi, page ->
+        for (op in page.ops) {
+            if (op !is TextOp) continue
+            val layout = op.layout
+            for (range in TextSearch.findAll(layout.layoutInput.text.text, folded)) {
+                // One box per line the match covers, only for lines shown on this page.
+                val boxes = ArrayList<Rect>()
+                var line = -1
+                var box: Rect? = null
+                for (i in range) {
+                    val l = layout.getLineForOffset(i)
+                    val top = layout.getLineTop(l)
+                    val bottom = layout.getLineBottom(l)
+                    val middle = (top + bottom) / 2f / U
+                    if (middle < op.clipTop || middle >= op.clipBottom) continue
+                    val b = layout.getBoundingBox(i)
+                    val cur = box
+                    if (l != line || cur == null) {
+                        cur?.let { boxes.add(it) }
+                        line = l
+                        box = Rect(b.left, top, b.right, bottom)
+                    } else {
+                        box = Rect(min(cur.left, b.left), top, max(cur.right, b.right), bottom)
+                    }
+                }
+                box?.let { boxes.add(it) }
+                if (boxes.isEmpty()) continue
+                out.add(WordMatch(pi, boxes.map { Rect(op.x + it.left / U, op.y + it.top / U, op.x + it.right / U, op.y + it.bottom / U) }))
+            }
+        }
+    }
+    return out
+}
+
 @Composable
-private fun PageView(page: Page, charts: ChartPainter) {
+private fun PageView(page: Page, charts: ChartPainter, marks: List<Rect>, currentMarks: List<Rect>) {
     val images = rememberImages(page.images)
     Canvas(
         Modifier
@@ -100,6 +201,8 @@ private fun PageView(page: Page, charts: ChartPainter) {
         scale(s, s, pivot = Offset.Zero) {
             for (op in page.behind) drawOp(op, images, page, s, charts)
             for (op in page.ops) drawOp(op, images, page, s, charts)
+            for (r in marks) drawRect(MARK, r.topLeft, r.size)
+            for (r in currentMarks) drawRect(CURRENT_MARK, r.topLeft, r.size)
         }
     }
 }
