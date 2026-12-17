@@ -1,5 +1,11 @@
 package com.officeviewer.ui.slide
 
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import com.officeviewer.model.LinkTarget
+import com.officeviewer.ui.LocalOpenLink
+import com.officeviewer.ui.tapWhere
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import com.officeviewer.internal.TextSearch
 import com.officeviewer.model.TextParagraph
@@ -128,6 +134,110 @@ internal fun findInSlides(p: Presentation, folded: String): List<SlideMatch> {
     return out
 }
 
+private const val TAP_SLOP_DP = 6f
+
+/** Left and top edges of a table's columns and rows, in points from its top-left corner. */
+private fun tableGrid(scene: SlideScene, t: TableElement): Pair<FloatArray, FloatArray> {
+    val colX = FloatArray(t.columnWidthsEmu.size + 1)
+    t.columnWidthsEmu.forEachIndexed { i, wEmu -> colX[i + 1] = colX[i] + wEmu / EMU_PT }
+    val heights = scene.rowHeights[t] ?: FloatArray(t.rows.size) { t.rows[it].heightEmu / EMU_PT }
+    val rowY = FloatArray(heights.size + 1)
+    heights.forEachIndexed { i, hh -> rowY[i + 1] = rowY[i] + hh }
+    return colX to rowY
+}
+
+/** Where the laid-out text of [body] starts, in points from the top of its box of height [h]. */
+private fun textTop(body: TextBody, laid: LaidText, h: Float): Float {
+    val top = body.insetTop / EMU_PT
+    val bottom = body.insetBottom / EMU_PT
+    return when (body.anchor) {
+        VAlign.TOP -> top
+        VAlign.CENTER -> top + (h - top - bottom - laid.height) / 2
+        VAlign.BOTTOM -> h - bottom - laid.height
+    }
+}
+
+private fun hasLinks(body: TextBody) = body.paragraphs.any { p -> p.runs.any { it.link != null } }
+
+/**
+ * The hyperlink under ([x], [y]), in points on [slide], if any; text in front wins. Text within
+ * [slop] points of a link counts, as a finger is wider than the text.
+ */
+internal fun slideLinkAt(slide: Slide, scene: SlideScene, x: Float, y: Float, slop: Float): LinkTarget? {
+    for (el in slide.elements.asReversed()) {
+        when (el) {
+            is ShapeElement -> {
+                val body = el.text?.takeIf { hasLinks(it) } ?: continue
+                val laid = scene.texts[body] ?: continue
+                val xf = el.xf
+                val w = xf.w / EMU_PT
+                val h = xf.h / EMU_PT
+                // Undo the box's move and turn (see SlidePainter.inBox; a vertical flip turns text upside down).
+                var lx = x - xf.x / EMU_PT
+                var ly = y - xf.y / EMU_PT
+                val turn = xf.rotation + if (xf.flipV) 180f else 0f
+                if (turn % 360f != 0f) {
+                    val a = Math.toRadians(-turn.toDouble())
+                    val dx = lx - w / 2
+                    val dy = ly - h / 2
+                    lx = (dx * cos(a) - dy * sin(a)).toFloat() + w / 2
+                    ly = (dx * sin(a) + dy * cos(a)).toFloat() + h / 2
+                }
+                bodyLinkAt(body, laid, h, lx, ly, slop)?.let { return it }
+            }
+            is TableElement -> {
+                val (colX, rowY) = tableGrid(scene, el)
+                val lx = x - el.xf.x / EMU_PT
+                val ly = y - el.xf.y / EMU_PT
+                el.rows.forEachIndexed { r, row ->
+                    row.cells.forEachIndexed { c, cell ->
+                        if (cell.merged || c >= colX.size - 1 || !hasLinks(cell.text)) return@forEachIndexed
+                        val cx = colX[c]
+                        val cy = rowY[r]
+                        val cw = colX[min(c + cell.gridSpan, colX.size - 1)] - cx
+                        val ch = rowY[min(r + cell.rowSpan, rowY.size - 1)] - cy
+                        if (lx < cx || lx > cx + cw || ly < cy || ly > cy + ch) return@forEachIndexed
+                        val laid = scene.texts[cell.text] ?: return@forEachIndexed
+                        bodyLinkAt(cell.text, laid, ch, lx - cx, ly - cy, slop)?.let { return it }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+    return null
+}
+
+/** The hyperlink under ([x], [y]), in points from the top-left of [body]'s box of height [h]. */
+private fun bodyLinkAt(body: TextBody, laid: LaidText, h: Float, x: Float, y: Float, slop: Float): LinkTarget? {
+    val tx = x - body.insetLeft / EMU_PT
+    val ty = y - textTop(body, laid, h)
+    laid.paras.forEachIndexed { i, p ->
+        val para = body.paragraphs.getOrNull(i) ?: return@forEachIndexed
+        if (!p.visible || para.runs.none { it.link != null }) return@forEachIndexed
+        val layout = p.layout
+        val px = (tx - p.x) * U
+        val py = (ty - p.y) * U
+        if (py < -slop * U || py > layout.size.height + slop * U) return@forEachIndexed
+        val line = layout.getLineForVerticalPosition(py)
+        // Runs follow one another in the laid-out text, as paragraphText joins them.
+        var start = 0
+        for (run in para.runs) {
+            val end = start + run.text.length
+            val link = run.link
+            if (link != null) {
+                for (k in start until minOf(end, layout.layoutInput.text.length)) {
+                    if (layout.getLineForOffset(k) != line) continue
+                    val b = layout.getBoundingBox(k)
+                    if (px >= b.left - slop * U && px <= b.right + slop * U) return link
+                }
+            }
+            start = end
+        }
+    }
+    return null
+}
+
 /** A match to highlight in a laid-out paragraph. */
 private class Mark(val para: Int, val range: IntRange, val current: Boolean)
 
@@ -147,6 +257,16 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, fi
         val m = matches.getOrNull(shown) ?: return@LaunchedEffect
         state.animateScrollToItem(m.slide)
     }
+    // Links: a slide link scrolls to that slide, any other address leaves the presentation.
+    val openLink = LocalOpenLink.current
+    val scope = rememberCoroutineScope()
+    val follow: (LinkTarget) -> Unit = { link ->
+        when (link) {
+            is LinkTarget.Url -> openLink(link.url)
+            is LinkTarget.Slide -> if (link.index in p.slides.indices) scope.launch { state.animateScrollToItem(link.index) }
+            else -> Unit
+        }
+    }
     val bySlide = remember(matches, shown) {
         matches.withIndex().groupBy({ it.value.slide }) { (i, m) -> m.body to Mark(m.para, m.range, i == shown) }
             .mapValues { (_, marks) -> marks.groupBy({ it.first }, { it.second }) }
@@ -158,7 +278,7 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, fi
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(p.slides.size) { i -> SlideCard(p, p.slides[i], bySlide[i].orEmpty()) }
+            items(p.slides.size) { i -> SlideCard(p, p.slides[i], bySlide[i].orEmpty(), follow) }
         }
         val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
         if (p.slides.isNotEmpty()) {
@@ -177,7 +297,8 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, fi
 }
 
 @Composable
-private fun SlideCard(p: Presentation, slide: Slide, marks: Map<TextBody, List<Mark>>) {
+private fun SlideCard(p: Presentation, slide: Slide, marks: Map<TextBody, List<Mark>>, onLink: (LinkTarget) -> Unit) {
+    val follow by rememberUpdatedState(onLink)
     val resolver = LocalFontFamilyResolver.current
     val scene by produceState<SlideScene?>(null, slide, resolver) {
         value = withContext(Dispatchers.Default) {
@@ -194,7 +315,14 @@ private fun SlideCard(p: Presentation, slide: Slide, marks: Map<TextBody, List<M
             .aspectRatio(wPt / hPt)
             .shadow(3.dp)
             .background(Color.White)
-            .clipToBounds(),
+            .clipToBounds()
+            .tapWhere(slide) { pos ->
+                val s = size.width / wPt
+                val sc = scene ?: return@tapWhere false
+                val link = slideLinkAt(slide, sc, pos.x / s, pos.y / s, TAP_SLOP_DP * density / s) ?: return@tapWhere false
+                follow(link)
+                true
+            },
     ) {
         val s = size.width / wPt
         val sc = scene ?: return@Canvas
@@ -483,13 +611,7 @@ private class SlidePainter(
     }
 
     private fun DrawScope.drawTextBody(body: TextBody, laid: LaidText, w: Float, h: Float) {
-        val top = body.insetTop / EMU_PT
-        val bottom = body.insetBottom / EMU_PT
-        val dy = when (body.anchor) {
-            VAlign.TOP -> top
-            VAlign.CENTER -> top + (h - top - bottom - laid.height) / 2
-            VAlign.BOTTOM -> h - bottom - laid.height
-        }
+        val dy = textTop(body, laid, h)
         val found = marks[body]
         translate(body.insetLeft / EMU_PT, dy) {
             laid.paras.forEachIndexed { i, p ->
@@ -539,11 +661,7 @@ private class SlidePainter(
     }
 
     private fun drawTable(scope: DrawScope, t: TableElement) = with(scope) {
-        val colX = FloatArray(t.columnWidthsEmu.size + 1)
-        t.columnWidthsEmu.forEachIndexed { i, wEmu -> colX[i + 1] = colX[i] + wEmu / EMU_PT }
-        val heights = scene.rowHeights[t] ?: FloatArray(t.rows.size) { t.rows[it].heightEmu / EMU_PT }
-        val rowY = FloatArray(heights.size + 1)
-        heights.forEachIndexed { i, hh -> rowY[i + 1] = rowY[i] + hh }
+        val (colX, rowY) = tableGrid(scene, t)
         translate(t.xf.x / EMU_PT, t.xf.y / EMU_PT) {
             val edges = ArrayList<FloatArray>()
             val lines = ArrayList<BorderLine>()

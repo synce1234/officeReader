@@ -21,6 +21,8 @@ class Sheet(
     val images: List<SheetImage> = emptyList(),
     /** Charts anchored to cells, drawn over the grid like pictures. */
     val charts: List<SheetChart> = emptyList(),
+    /** Hyperlinks on cells. */
+    val links: List<SheetLink> = emptyList(),
 ) {
     val rowCount: Int get() = rowHeightsPt.size
     val colCount: Int get() = columnWidthsPt.size
@@ -50,6 +52,9 @@ class SheetCell(
 data class CellRange(val firstRow: Int, val firstCol: Int, val lastRow: Int, val lastCol: Int) {
     fun contains(row: Int, col: Int) = row in firstRow..lastRow && col in firstCol..lastCol
 }
+
+/** A hyperlink on the cells of [range]. */
+class SheetLink(val range: CellRange, val target: LinkTarget)
 
 /** Picture placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
 class SheetImage(

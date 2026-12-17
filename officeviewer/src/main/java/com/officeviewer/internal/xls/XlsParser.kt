@@ -12,6 +12,7 @@ import com.officeviewer.model.CellHAlign
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
+import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
@@ -37,6 +38,71 @@ internal class XlsParser(cf: CompoundFile) {
     )
 
     private class Xf(val font: Int, val fmt: Int, val raw: ByteArray)
+
+    internal companion object {
+        private val URL_MONIKER = byteArrayOf(
+            0xE0.toByte(), 0xC9.toByte(), 0xEA.toByte(), 0x79, 0xF9.toByte(), 0xBA.toByte(), 0xCE.toByte(), 0x11,
+            0x8C.toByte(), 0x82.toByte(), 0x00, 0xAA.toByte(), 0x00, 0x4B, 0xA9.toByte(), 0x0B,
+        )
+        private val FILE_MONIKER = byteArrayOf(0x03, 0x03, 0, 0, 0, 0, 0, 0, 0xC0.toByte(), 0, 0, 0, 0, 0, 0, 0x46)
+
+        /**
+         * An HLINK record: its cells and where they go. The address is a URL or file moniker or a
+         * plain string, and the place in the workbook a location string; other monikers are skipped.
+         */
+        fun hyperlink(d: ByteArray): Pair<CellRange, LinkTarget>? {
+            if (d.size < 32) return null
+            val range = CellRange(LE.u16(d, 0), LE.u16(d, 4), LE.u16(d, 2), LE.u16(d, 6))
+            val flags = LE.i32(d, 28)
+            var o = 32
+            fun string(): String {
+                val n = LE.i32(d, o).coerceIn(0, (d.size - o - 4) / 2)
+                o += 4
+                return LE.utf16(d, o, n).also { o += n * 2 }.trimEnd('\u0000')
+            }
+            if (flags and 0x10 != 0) string() // display name
+            if (flags and 0x80 != 0) string() // target frame
+            var url: String? = null
+            if (flags and 0x01 != 0) {
+                if (flags and 0x100 != 0) {
+                    url = string()
+                } else {
+                    val clsid = d.copyOfRange(o, minOf(o + 16, d.size))
+                    o += 16
+                    when {
+                        clsid.contentEquals(URL_MONIKER) -> {
+                            val len = LE.i32(d, o).coerceIn(0, d.size - o - 4)
+                            url = LE.utf16z(d, o + 4, len / 2)
+                            o += 4 + len
+                        }
+                        clsid.contentEquals(FILE_MONIKER) -> {
+                            val up = LE.u16(d, o)
+                            val ansiLen = LE.i32(d, o + 2).coerceIn(0, d.size - o - 6)
+                            var path = String(d, o + 6, ansiLen, Charset.forName("windows-1252")).trimEnd('\u0000')
+                            o += 6 + ansiLen + 2 + 2 + 20
+                            val uniSize = LE.i32(d, o)
+                            o += 4
+                            if (uniSize > 0) {
+                                val bytes = LE.i32(d, o).coerceIn(0, d.size - o - 6)
+                                path = LE.utf16(d, o + 6, bytes / 2)
+                                o += uniSize
+                            }
+                            url = "../".repeat(up) + path
+                        }
+                        // Another kind of moniker: its length is unknown, so nothing after it can be read.
+                        else -> return null
+                    }
+                }
+            }
+            val location = if (flags and 0x08 != 0 && o + 4 <= d.size) string() else null
+            val target = when {
+                !url.isNullOrBlank() -> LinkTarget.Url(if (location.isNullOrBlank()) url else "$url#$location")
+                !location.isNullOrBlank() -> LinkTarget.Cell(location)
+                else -> return null
+            }
+            return range to target
+        }
+    }
 
     private class BoundSheet(val pos: Int, val name: String, val visible: Boolean, val worksheet: Boolean)
 
@@ -315,6 +381,7 @@ internal class XlsParser(cf: CompoundFile) {
                     val h = (LE.u16(d, 6) and 0x7FFF) / 20f
                     b.setRowHeight(LE.u16(d, 0), h, flags and 0x20 != 0)
                 }
+                0x01B8 -> hyperlink(d)?.let { (range, target) -> b.addLink(range, target) }
                 0x00E5 -> {
                     val n = LE.u16(d, 0)
                     for (i in 0 until n) {

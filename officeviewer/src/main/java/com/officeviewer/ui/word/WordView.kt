@@ -1,5 +1,11 @@
 package com.officeviewer.ui.word
 
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import com.officeviewer.model.LinkTarget
+import com.officeviewer.ui.LocalOpenLink
+import com.officeviewer.ui.tapWhere
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -83,15 +89,32 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
         search = { folded -> findInPages(pages.orEmpty(), folded) },
     )
     val current = find?.current ?: -1
+
+    /** Scrolls so that [yPt] (points from the top of page [index]) is a quarter of the way down the screen. */
+    suspend fun scrollTo(index: Int, yPt: Float) {
+        val page = pages?.getOrNull(index) ?: return
+        if (viewport.width == 0) return
+        val s = (viewport.width - 2 * padPx) / page.widthPt
+        val offset = (yPt * s - viewport.height / 4f).roundToInt()
+        state.animateScrollToItem(index, offset.coerceAtLeast(0))
+        if (offset < 0) state.animateScrollBy(offset.toFloat())
+    }
     LaunchedEffect(matches, current) {
         val m = matches.getOrNull(current) ?: return@LaunchedEffect
-        val page = pages?.getOrNull(m.page) ?: return@LaunchedEffect
-        if (viewport.width == 0) return@LaunchedEffect
-        // Put the match a quarter of the way down the screen.
-        val s = (viewport.width - 2 * padPx) / page.widthPt
-        val offset = (m.rects[0].top * s - viewport.height / 4f).roundToInt()
-        state.animateScrollToItem(m.page, offset.coerceAtLeast(0))
-        if (offset < 0) state.animateScrollBy(offset.toFloat())
+        scrollTo(m.page, m.rects[0].top)
+    }
+
+    // Links: a bookmark scrolls to its paragraph, any other address leaves the document.
+    val openLink = LocalOpenLink.current
+    val scope = rememberCoroutineScope()
+    val follow: (LinkTarget) -> Unit = { link ->
+        when (link) {
+            is LinkTarget.Url -> openLink(link.url)
+            is LinkTarget.Bookmark -> pages?.let { bookmarkAt(it, link.name) }?.let { (page, y) ->
+                scope.launch { scrollTo(page, y) }
+            }
+            else -> Unit
+        }
     }
     val byPage = remember(matches) { matches.withIndex().groupBy { it.value.page } }
 
@@ -113,6 +136,7 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
                         charts,
                         marks = onPage.filter { it.index != current }.flatMap { it.value.rects },
                         currentMarks = onPage.firstOrNull { it.index == current }?.value?.rects.orEmpty(),
+                        onLink = follow,
                     )
                 }
             }
@@ -134,6 +158,42 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
 private val PAGE_GAP = 12.dp
 private val MARK = Color(0x66FFD600)
 private val CURRENT_MARK = Color(0x99FF8C00)
+
+private const val TAP_SLOP_DP = 6f
+
+/**
+ * The hyperlink under ([x], [y]), in points on [page], if any. Text within [slop] points of a
+ * link counts, as a finger is wider than the text.
+ */
+internal fun linkAt(page: Page, x: Float, y: Float, slop: Float): LinkTarget? {
+    for (op in page.ops) {
+        if (op !is TextOp || op.links.isEmpty()) continue
+        val ly = y - op.y
+        if (ly < op.clipTop - slop || ly > op.clipBottom + slop) continue
+        val layout = op.layout
+        val line = layout.getLineForVerticalPosition(ly * U)
+        if (ly < layout.getLineTop(line) / U - slop || ly > layout.getLineBottom(line) / U + slop) continue
+        val lx = (x - op.x) * U
+        for ((range, target) in op.links) {
+            for (i in range) {
+                if (i >= layout.layoutInput.text.length || layout.getLineForOffset(i) != line) continue
+                val b = layout.getBoundingBox(i)
+                if (lx >= b.left - slop * U && lx <= b.right + slop * U) return target
+            }
+        }
+    }
+    return null
+}
+
+/** The page and the height (points from the page top) where bookmark [name] starts. */
+internal fun bookmarkAt(pages: List<Page>, name: String): Pair<Int, Float>? {
+    pages.forEachIndexed { i, page ->
+        for (op in page.ops) {
+            if (op is TextOp && op.bookmarks.any { it.equals(name, ignoreCase = true) }) return i to op.y + op.clipTop
+        }
+    }
+    return null
+}
 
 /** One match of a find: its page and the boxes to highlight, in points on that page. */
 internal class WordMatch(val page: Int, val rects: List<Rect>)
@@ -176,12 +236,19 @@ internal fun findInPages(pages: List<Page>, folded: String): List<WordMatch> {
 }
 
 @Composable
-private fun PageView(page: Page, charts: ChartPainter, marks: List<Rect>, currentMarks: List<Rect>) {
+private fun PageView(page: Page, charts: ChartPainter, marks: List<Rect>, currentMarks: List<Rect>, onLink: (LinkTarget) -> Unit) {
     val images = rememberImages(page.images)
+    val follow by rememberUpdatedState(onLink)
     Canvas(
         Modifier
             .fillMaxWidth()
             .aspectRatio(page.widthPt / page.heightPt)
+            .tapWhere(page) { pos ->
+                val s = size.width / page.widthPt
+                val link = linkAt(page, pos.x / s, pos.y / s, TAP_SLOP_DP * density / s) ?: return@tapWhere false
+                follow(link)
+                true
+            }
             .shadow(3.dp)
             .background(Color.White),
     ) {

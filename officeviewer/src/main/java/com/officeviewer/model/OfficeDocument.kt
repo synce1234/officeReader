@@ -27,3 +27,18 @@ data class Borders(
     val bottom: BorderLine? = null,
     val right: BorderLine? = null,
 )
+
+/** Where a hyperlink goes. */
+sealed interface LinkTarget {
+    /** A web page, e-mail address or other address outside the document. */
+    data class Url(val url: String) : LinkTarget
+
+    /** A bookmark in a Word document. */
+    data class Bookmark(val name: String) : LinkTarget
+
+    /** A cell or range of a workbook as Excel writes it: "B3", "Sheet2!B3" or "'Năm 2026'!A1:C4". */
+    data class Cell(val reference: String) : LinkTarget
+
+    /** A slide of a presentation, counted from 0. */
+    data class Slide(val index: Int) : LinkTarget
+}

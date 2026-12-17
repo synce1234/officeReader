@@ -159,4 +159,6 @@ data class TextRun(
     /** Superscript > 0, subscript < 0, as a fraction of the font size. */
     val baseline: Float = 0f,
     val highlight: Int? = null,
+    /** Where the text goes when tapped, for text with a hyperlink. */
+    val link: LinkTarget? = null,
 )

@@ -1,5 +1,8 @@
 package com.officeviewer.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalUriHandler
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -81,6 +84,8 @@ class PasswordRequest(val wrongPassword: Boolean, val submit: (String) -> Unit)
  * shows [passwordPrompt]; the password is kept in memory only while this viewer is shown.
  * With [findState], [findBar] is shown above the document while the state is open, and the
  * matches of its query are highlighted.
+ * A tapped hyperlink goes to its place in the document, or its address goes to [onLinkClick]
+ * (by default it opens in the browser or the app that handles it).
  */
 @Composable
 fun OfficeViewer(
@@ -91,6 +96,7 @@ fun OfficeViewer(
     passwordPrompt: @Composable (PasswordRequest) -> Unit = { DefaultPasswordPrompt(it) },
     findState: OfficeFindState? = null,
     findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
+    onLinkClick: ((url: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current.applicationContext
     var attempt by remember(uri) { mutableStateOf(PasswordAttempt()) }
@@ -98,7 +104,7 @@ fun OfficeViewer(
         value = OfficeLoadState.Loading()
         value = load({ value = it }) { OfficeReader.read(context, uri, attempt.password, it) }
     }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar) { attempt = attempt.next(it) }
+    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick) { attempt = attempt.next(it) }
 }
 
 /** Reads the Office file [file] in the background and shows it. See the Uri overload. */
@@ -111,13 +117,14 @@ fun OfficeViewer(
     passwordPrompt: @Composable (PasswordRequest) -> Unit = { DefaultPasswordPrompt(it) },
     findState: OfficeFindState? = null,
     findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
+    onLinkClick: ((url: String) -> Unit)? = null,
 ) {
     var attempt by remember(file) { mutableStateOf(PasswordAttempt()) }
     val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), file, attempt) {
         value = OfficeLoadState.Loading()
         value = load({ value = it }) { OfficeReader.read(file, attempt.password, it) }
     }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar) { attempt = attempt.next(it) }
+    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick) { attempt = attempt.next(it) }
 }
 
 /** A password to try; [count] makes retrying the same password read the file again. */
@@ -165,6 +172,7 @@ private fun OfficeViewerContent(
     passwordPrompt: @Composable (PasswordRequest) -> Unit,
     findState: OfficeFindState?,
     findBar: @Composable (OfficeFindState) -> Unit,
+    onLinkClick: ((String) -> Unit)?,
     onPassword: (String) -> Unit,
 ) {
     // A preview and the full document are shown from the same place, so the view keeps its
@@ -178,7 +186,7 @@ private fun OfficeViewerContent(
         Column(modifier) {
             if (findState?.isOpen == true) findBar(findState)
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                OfficeDocumentView(document, Modifier.fillMaxSize(), findState)
+                OfficeDocumentView(document, Modifier.fillMaxSize(), findState, onLinkClick)
                 if (state is OfficeLoadState.Preview) {
                     LinearProgressIndicator(
                         progress = { state.progress },
@@ -208,15 +216,37 @@ private fun OfficeViewerContent(
 /**
  * Shows a document that was already read with [OfficeReader]. With [findState], matches of its
  * query are highlighted while it is open; show a find bar for it, such as [OfficeFindBar].
+ *
+ * Tapping a hyperlink to a place in the document (a bookmark, a cell, a slide) goes there. A link
+ * to a web page or other address calls [onLinkClick] with it; without one, the address opens in
+ * the app that handles it, such as the browser.
  */
 @Composable
-fun OfficeDocumentView(document: OfficeDocument, modifier: Modifier = Modifier, findState: OfficeFindState? = null) {
-    when (document) {
-        is WordDocument -> WordView(document, modifier, findState)
-        is Workbook -> WorkbookView(document, modifier, findState)
-        is Presentation -> PresentationView(document, modifier, findState)
+fun OfficeDocumentView(
+    document: OfficeDocument,
+    modifier: Modifier = Modifier,
+    findState: OfficeFindState? = null,
+    onLinkClick: ((url: String) -> Unit)? = null,
+) {
+    val uriHandler = LocalUriHandler.current
+    val open: (String) -> Unit = onLinkClick ?: { url ->
+        // Addresses no app can open, such as a path to another file, do nothing.
+        try {
+            uriHandler.openUri(url)
+        } catch (_: Exception) {
+        }
+    }
+    CompositionLocalProvider(LocalOpenLink provides open) {
+        when (document) {
+            is WordDocument -> WordView(document, modifier, findState)
+            is Workbook -> WorkbookView(document, modifier, findState)
+            is Presentation -> PresentationView(document, modifier, findState)
+        }
     }
 }
+
+/** Opens a hyperlink's address outside the document. */
+internal val LocalOpenLink = staticCompositionLocalOf<(String) -> Unit> { {} }
 
 @Composable
 private fun DefaultLoading(progress: Float?) {

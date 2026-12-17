@@ -1,5 +1,7 @@
 package com.officeviewer.internal.docx
 
+import com.officeviewer.internal.Hyperlinks
+import com.officeviewer.model.LinkTarget
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Colors
@@ -272,11 +274,23 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
     private inner class Reader(private val part: String) {
         private val fieldStack = ArrayList<FieldState>()
         private var pendingBreak = false
+        /** Bookmarks started in the paragraph being read. */
+        private var bookmarks = ArrayList<String>()
+
+        private fun linked(props: RunProps, link: LinkTarget?) = if (link == null) props else props.copy(link = link)
+
+        /** Where a w:hyperlink goes: an address from the part's relationships, a bookmark, or both. */
+        private fun hyperlinkTarget(e: XElement): LinkTarget? {
+            val url = e.relAttr("id")?.let { pkg.rels(part)[it]?.target }
+            return Hyperlinks.target(url, e.attr("anchor"))
+        }
 
         private inner class FieldState {
             val instr = StringBuilder()
             var inResult = false
             var emitted = false
+            /** For a HYPERLINK field, where its result text goes; known once the result starts. */
+            var link: LinkTarget? = null
             val type: FieldType?
                 get() = when (instr.trim().split(' ').firstOrNull()?.uppercase()) {
                     "PAGE" -> FieldType.PAGE
@@ -316,8 +330,8 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                 val (sa, ca) = info[i]
                 val (sb, cb) = info[i + 1]
                 if (sa == null || sa != sb) continue
-                if (ca) out[i] = WordParagraph(a.inlines, a.props.copy(spaceAfterPt = 0f), a.listLabel, a.listLabelRun)
-                if (cb) out[i + 1] = WordParagraph(b.inlines, b.props.copy(spaceBeforePt = 0f), b.listLabel, b.listLabelRun)
+                if (ca) out[i] = WordParagraph(a.inlines, a.props.copy(spaceAfterPt = 0f), a.listLabel, a.listLabelRun, a.bookmarks)
+                if (cb) out[i + 1] = WordParagraph(b.inlines, b.props.copy(spaceBeforePt = 0f), b.listLabel, b.listLabelRun, b.bookmarks)
             }
             return out
         }
@@ -367,7 +381,12 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             val parts = ArrayList<MutableList<WordInline>>()
             parts.add(ArrayList())
             val extraBlocks = ArrayList<WordBlock>()
+            // Text boxes inside the paragraph read paragraphs of their own, with their own bookmarks.
+            val outerBookmarks = bookmarks
+            bookmarks = ArrayList()
             inlines(p.children, run, parts, extraBlocks)
+            val marks = bookmarks
+            bookmarks = outerBookmarks
 
             val result = ArrayList<WordBlock>()
             parts.forEachIndexed { i, inl ->
@@ -376,7 +395,10 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                 if (i > 0) props = props.copy(pageBreakBefore = true, spaceBeforePt = 0f)
                 if (i < parts.size - 1) props = props.copy(spaceAfterPt = 0f)
                 result.add(
-                    WordParagraph(mergeText(inl), props, if (i == 0) label else null, if (i == 0) labelRun else null),
+                    WordParagraph(
+                        mergeText(inl), props, if (i == 0) label else null, if (i == 0) labelRun else null,
+                        if (i == 0) marks else emptyList(),
+                    ),
                 )
             }
             result.addAll(extraBlocks)
@@ -396,7 +418,9 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             for (e in elements) {
                 when (e.name) {
                     "r" -> run(e, paraRun, parts, extra)
-                    "hyperlink", "smartTag", "customXml", "ins", "moveTo", "bdo", "dir" ->
+                    "hyperlink" -> inlines(e.children, linked(paraRun, hyperlinkTarget(e)), parts, extra)
+                    "bookmarkStart" -> e.attr("name")?.takeIf { it.isNotEmpty() }?.let { bookmarks.add(it) }
+                    "smartTag", "customXml", "ins", "moveTo", "bdo", "dir" ->
                         inlines(e.children, paraRun, parts, extra)
                     "sdt" -> e.child("sdtContent")?.let { inlines(it.children, paraRun, parts, extra) }
                     "fldSimple" -> {
@@ -409,7 +433,8 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                             val rPr = e.descendants("rPr").firstOrNull()
                             parts.last().add(WordInline.Field(type, applyRPr(paraRun, rPr)))
                         } else {
-                            inlines(e.children, paraRun, parts, extra)
+                            val link = Hyperlinks.fieldLink(e.attr("instr").orEmpty())
+                            inlines(e.children, linked(paraRun, link), parts, extra)
                         }
                     }
                     "oMathPara", "oMath" -> {
@@ -442,6 +467,7 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                             "begin" -> fieldStack.add(FieldState())
                             "separate" -> fieldStack.lastOrNull()?.let { f ->
                                 f.inResult = true
+                                f.link = Hyperlinks.fieldLink(f.instr.toString())
                                 val type = f.type
                                 if (type != null && fieldStack.dropLast(1).none { !it.inResult || it.emitted }) {
                                     parts.last().add(WordInline.Field(type, props))
@@ -463,6 +489,7 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                     }
                 }
                 if (suppressed() || props.hidden) continue
+                val props = linked(props, fieldStack.lastOrNull { it.link != null }?.link)
                 when (c.name) {
                     "t" -> text(parts, c.text, props)
                     "tab", "ptab" -> text(parts, "\t", props)

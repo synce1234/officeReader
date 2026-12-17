@@ -1,5 +1,6 @@
 package com.officeviewer.internal.xlsx
 
+import com.officeviewer.model.LinkTarget
 import com.officeviewer.OfficeReadException
 import com.officeviewer.ReadProgress
 import com.officeviewer.internal.Colors
@@ -317,6 +318,7 @@ internal class XlsxParser(
     private fun readSheetFast(name: String, part: String, preview: ((Sheet) -> Unit)?): Sheet {
         val b = SheetBuilder(name)
         var drawingId: String? = null
+        val links = ArrayList<PendingLink>()
         pkg.open(part)?.use { input ->
             val x = ByteXmlReader(input, partProgress())
             var row = -1
@@ -385,6 +387,7 @@ internal class XlsxParser(
                         }
                         x.isName(MERGE_CELL) -> x.attr(REF)?.let { SheetBuilder.parseRange(it) }?.let { b.addMerge(it) }
                         x.isName(DRAWING) -> drawingId = x.prefixedAttr(ID)
+                        x.isName(HYPERLINK) -> x.attr(REF)?.let { links.add(PendingLink(it, x.prefixedAttr(ID), x.attr(LOCATION))) }
                     }
                     ByteXmlReader.TEXT -> {
                         if (inV) value = value?.let { it + x.text() } ?: x.text()
@@ -407,13 +410,34 @@ internal class XlsxParser(
             }
         }
         drawingId?.let { readDrawing(pkg.relTarget(part, it), b) }
+        addLinks(part, links, b)
         return b.build()
+    }
+
+    /** A <hyperlink> of a sheet: its cells, its relationship (an address) and its place in the workbook. */
+    private class PendingLink(val ref: String, val relId: String?, val location: String?)
+
+    private fun addLinks(part: String, links: List<PendingLink>, b: SheetBuilder) {
+        if (links.isEmpty()) return
+        val rels = pkg.rels(part)
+        for (l in links) {
+            val range = SheetBuilder.parseRange(l.ref) ?: continue
+            val url = l.relId?.let { rels[it]?.target }?.takeIf { it.isNotBlank() }
+            val location = l.location?.takeIf { it.isNotBlank() }
+            val target = when {
+                url != null -> LinkTarget.Url(if (location == null) url else "$url#$location")
+                location != null -> LinkTarget.Cell(location)
+                else -> continue
+            }
+            b.addLink(range, target)
+        }
     }
 
     /** The XmlPullParser reader, for parts the fast reader cannot read (UTF-16). */
     private fun readSheetPull(name: String, part: String): Sheet {
         val b = SheetBuilder(name)
         var drawingId: String? = null
+        val links = ArrayList<PendingLink>()
         pkg.open(part)?.use { input ->
             val p = Xml.newParser(input)
             var row = -1
@@ -467,6 +491,7 @@ internal class XlsxParser(
                         "t" -> if (inlineText != null) inIsT = true
                         "mergeCell" -> p.attr("ref")?.let { SheetBuilder.parseRange(it) }?.let { b.addMerge(it) }
                         "drawing" -> drawingId = p.relAttr("id")
+                        "hyperlink" -> p.attr("ref")?.let { links.add(PendingLink(it, p.relAttr("id"), p.attr("location"))) }
                     }
                     XmlPullParser.TEXT -> {
                         if (inV) value?.append(p.text)
@@ -490,6 +515,7 @@ internal class XlsxParser(
             }
         }
         drawingId?.let { readDrawing(pkg.relTarget(part, it), b) }
+        addLinks(part, links, b)
         return b.build()
     }
 
@@ -623,6 +649,8 @@ internal class XlsxParser(
         private val MERGE_CELL = ByteXmlReader.name("mergeCell")
         private val REF = ByteXmlReader.name("ref")
         private val DRAWING = ByteXmlReader.name("drawing")
+        private val HYPERLINK = ByteXmlReader.name("hyperlink")
+        private val LOCATION = ByteXmlReader.name("location")
         private val ID = ByteXmlReader.name("id")
 
         /** A worksheet part this large is shown after its first [PREVIEW_ROWS] rows are read. */

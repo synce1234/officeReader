@@ -33,6 +33,8 @@ class WordParagraph(
     /** Label drawn in the hanging indent, e.g. "1." or "•". */
     val listLabel: String? = null,
     val listLabelRun: RunProps? = null,
+    /** Names of the bookmarks that start in this paragraph; hyperlinks can jump to them. */
+    val bookmarks: List<String> = emptyList(),
 ) : WordBlock
 
 class WordTable(
@@ -131,4 +133,6 @@ data class RunProps(
     val vertAlign: VertAlign = VertAlign.BASELINE,
     val allCaps: Boolean = false,
     val hidden: Boolean = false,
+    /** Where the text goes when tapped, for text inside a hyperlink. */
+    val link: LinkTarget? = null,
 )

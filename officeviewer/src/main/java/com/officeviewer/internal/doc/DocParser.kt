@@ -1,5 +1,7 @@
 package com.officeviewer.internal.doc
 
+import com.officeviewer.internal.Hyperlinks
+import com.officeviewer.model.LinkTarget
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.docx.DocxParser
@@ -531,7 +533,14 @@ internal class DocParser(private val cf: CompoundFile) {
 
     private inner class Builder(private val text: CharArray, private val fcs: IntArray) {
         private val out = ArrayList<WordBlock>()
-        private val fieldStack = ArrayList<Boolean>() // true once the field result starts
+        private val fieldStack = ArrayList<Field>()
+
+        /** A field being read: its code, then (once [inResult]) the text it shows. */
+        private inner class Field {
+            val instr = StringBuilder()
+            var inResult = false
+            var link: LinkTarget? = null
+        }
         private val rows = ArrayList<PendingRow>()
         private var cellBlocks = ArrayList<WordBlock>()
         private val rowCells = ArrayList<List<WordBlock>>()
@@ -605,12 +614,23 @@ internal class DocParser(private val cf: CompoundFile) {
             for (i in start until end) {
                 val c = text[i]
                 when (c) {
-                    '\u0013' -> { flush(); fieldStack.add(false); continue }
-                    '\u0014' -> { flush(); if (fieldStack.isNotEmpty()) fieldStack[fieldStack.size - 1] = true; continue }
+                    '\u0013' -> { flush(); fieldStack.add(Field()); continue }
+                    '\u0014' -> {
+                        flush()
+                        fieldStack.lastOrNull()?.let { f ->
+                            f.inResult = true
+                            f.link = Hyperlinks.fieldLink(f.instr.toString())
+                        }
+                        continue
+                    }
                     '\u0015' -> { flush(); fieldStack.removeLastOrNull(); continue }
                 }
-                if (fieldStack.any { !it }) continue
-                val rp = runProps(i, styleRun)
+                if (fieldStack.any { !it.inResult }) {
+                    fieldStack.last().instr.append(c)
+                    continue
+                }
+                val link = fieldStack.lastOrNull { it.link != null }?.link
+                val rp = runProps(i, styleRun).let { if (link != null) it.copy(link = link) else it }
                 if (rp.hidden) continue
                 when (c) {
                     '\u000C' -> { flush(); parts.add(ArrayList()) }

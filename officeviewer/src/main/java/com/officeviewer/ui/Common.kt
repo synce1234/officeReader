@@ -1,5 +1,6 @@
 package com.officeviewer.ui
 
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
@@ -194,3 +196,18 @@ internal fun ZoomableLazyColumn(
         )
     }
 }
+
+/**
+ * Calls [onTap] with the position of a quick tap that does not move, before the gestures of
+ * parents see it. The tap is used up, so parents ignore it, only when [onTap] returns true.
+ */
+internal fun Modifier.tapWhere(key: Any?, onTap: PointerInputScope.(Offset) -> Boolean): Modifier = pointerInput(key) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }
+            ?: return@awaitEachGesture
+        if ((up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+        if (this@pointerInput.onTap(up.position)) up.consume()
+    }
+}
+

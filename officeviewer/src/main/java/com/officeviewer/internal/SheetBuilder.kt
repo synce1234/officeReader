@@ -1,5 +1,7 @@
 package com.officeviewer.internal
 
+import com.officeviewer.model.LinkTarget
+import com.officeviewer.model.SheetLink
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.Chart
 import com.officeviewer.model.CellRange
@@ -22,6 +24,7 @@ internal class SheetBuilder(private val name: String) {
     private val hiddenCols = HashSet<Int>()
     private val hiddenRows = HashSet<Int>()
     private val merges = ArrayList<CellRange>()
+    private val links = ArrayList<SheetLink>()
     var defaultColWidthPt = 48f
     var defaultRowHeightPt = 15f
     var showGridLines = true
@@ -112,6 +115,10 @@ internal class SheetBuilder(private val name: String) {
         if (hidden) hiddenRows.add(row)
     }
 
+    fun addLink(range: CellRange, target: LinkTarget) {
+        links.add(SheetLink(range, target))
+    }
+
     fun addMerge(r: CellRange) {
         merges.add(r)
         if (r.lastRow > maxRow && r.lastRow < MAX_ROWS) maxRow = r.lastRow
@@ -154,7 +161,7 @@ internal class SheetBuilder(private val name: String) {
         val charts = anchors.mapNotNull { a ->
             a.chart?.let { SheetChart(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
         }
-        return Sheet(name, arr, widths, heights, merges.toList(), showGridLines, images, charts)
+        return Sheet(name, arr, widths, heights, merges.toList(), showGridLines, images, charts, links.toList())
     }
 
     companion object {

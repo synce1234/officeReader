@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.officeviewer.OfficeFonts
+import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Chart
 import com.officeviewer.model.FieldType
@@ -98,6 +99,10 @@ internal data class TextOp(
     val leaders: List<Leader>,
     /** Charts in the text flow, placed like [images]. */
     val charts: List<Pair<Rect, Chart>> = emptyList(),
+    /** Hyperlinks: character ranges of [layout] and where they go. */
+    val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
+    /** Bookmarks that start at the top of this op. */
+    val bookmarks: List<String> = emptyList(),
 ) : PageOp {
     override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
 }
@@ -138,6 +143,8 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val floats: List<WordInline.Floating>,
         val props: ParagraphProps,
         val charts: List<Pair<Int, Chart>> = emptyList(),
+        val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
+        val bookmarks: List<String> = emptyList(),
     ) {
         val lineCount get() = layout.lineCount
         fun lineTop(i: Int) = layout.getLineTop(i) / U
@@ -155,6 +162,8 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 images = images.mapNotNull { (i, img) -> rects.getOrNull(i)?.let { it to img } },
                 leaders = leaders.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { Leader(it, c) } },
                 charts = charts.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { it to c } },
+                links = links,
+                bookmarks = if (fromLine == 0) bookmarks else emptyList(),
             )
         }
     }
@@ -492,13 +501,16 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
 
     private fun spanStyle(rp: RunProps): SpanStyle {
         val font = OfficeFonts.resolve(rp.fontFamily)
+        // Links to hidden bookmarks (a table of contents, cross references) look like the text around them, as in Word.
+        val link = rp.link
+        val linkLook = link != null && !(link is LinkTarget.Bookmark && link.name.startsWith("_"))
         val scripted = rp.vertAlign != VertAlign.BASELINE
         val decorations = listOfNotNull(
-            if (rp.underline) TextDecoration.Underline else null,
+            if (rp.underline || linkLook) TextDecoration.Underline else null,
             if (rp.strike) TextDecoration.LineThrough else null,
         )
         return SpanStyle(
-            color = Color(rp.color ?: BLACK),
+            color = Color(rp.color ?: if (linkLook) LINK_BLUE else BLACK),
             fontSize = (if (scripted) rp.sizePt * 0.65f else rp.sizePt).sp,
             fontWeight = if (rp.bold) FontWeight.Bold else FontWeight.Normal,
             fontStyle = if (rp.italic) FontStyle.Italic else FontStyle.Normal,
@@ -523,9 +535,11 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         var minSize = Float.MAX_VALUE
         var mainFont: String? = null
         var hasImage = false
+        val links = ArrayList<Pair<IntRange, LinkTarget>>()
 
         fun append(text: String, rp: RunProps) {
             if (rp.hidden || text.isEmpty()) return
+            val begin = b.length
             val t = if (rp.allCaps) text.uppercase() else text
             maxSize = max(maxSize, rp.sizePt)
             minSize = min(minSize, rp.sizePt)
@@ -541,6 +555,13 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             }
             if (start < t.length) b.append(t, start, t.length)
             b.pop()
+            val link = rp.link ?: return
+            val last = links.lastOrNull()
+            if (last != null && last.second == link && last.first.last + 1 == begin) {
+                links[links.size - 1] = last.first.first until b.length to link
+            } else {
+                links.add(begin until b.length to link)
+            }
         }
 
         p.listLabel?.let { append(it, p.listLabelRun ?: props.markRun) }
@@ -648,7 +669,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             val x = boxLeft + layout.getHorizontalPosition(s.offset, true) / U
             nextStop(x, props).leader?.let { i to it }
         }
-        return Para(layout, boxLeft, images, leaders, floats, props, charts)
+        return Para(layout, boxLeft, images, leaders, floats, props, charts, links, p.bookmarks)
     }
 
     /** The first tab stop after [x] (points from the content's left edge). */
@@ -666,6 +687,8 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
 
     companion object {
         const val BLACK = 0xFF000000.toInt()
+        /** Word's hyperlink color, for links whose text has no color of its own. */
+        const val LINK_BLUE = 0xFF0563C1.toInt()
         const val OBJ = '￼'
     }
 }

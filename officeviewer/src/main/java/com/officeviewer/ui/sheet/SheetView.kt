@@ -1,5 +1,11 @@
 package com.officeviewer.ui.sheet
 
+import androidx.compose.runtime.rememberUpdatedState
+import com.officeviewer.internal.Hyperlinks
+import com.officeviewer.model.LinkTarget
+import com.officeviewer.model.SheetLink
+import com.officeviewer.ui.LocalOpenLink
+import com.officeviewer.ui.tapWhere
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.splineBasedDecay
@@ -103,6 +109,8 @@ private const val BLACK = 0xFF000000.toInt()
 private val MARK = Color(0x55FFD600)
 private val CURRENT_MARK = Color(0x66FF8C00)
 private val CURRENT_OUTLINE = Color(0xFFFF8C00)
+private val SELECTION = Color(0xFF217346)
+private const val LINK_BLUE = 0xFF0563C1.toInt()
 
 /** A cell whose shown text matches a find. */
 internal class CellMatch(val sheet: Int, val row: Int, val col: Int)
@@ -137,14 +145,42 @@ internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: O
         search = { folded -> findInWorkbook(book, folded) },
     )
     val current = matches.getOrNull(find?.current ?: -1)
-    LaunchedEffect(current) { current?.let { index = it.sheet } }
+    // The cell last moved to, by find or by a link; it is scrolled into view.
+    var focus by remember(book) { mutableStateOf<CellMatch?>(null) }
+    LaunchedEffect(current) {
+        current?.let {
+            index = it.sheet
+            focus = it
+        }
+    }
+    // Links: a cell reference shows that cell, selected; any other address leaves the workbook.
+    val openLink = LocalOpenLink.current
+    val follow: (LinkTarget) -> Unit = { link ->
+        when (link) {
+            is LinkTarget.Url -> openLink(link.url)
+            is LinkTarget.Cell -> Hyperlinks.cell(link.reference, book.sheets.map { it.name }, index)?.let { (s, r, c) ->
+                index = s
+                focus = CellMatch(s, r, c)
+            }
+            else -> Unit
+        }
+    }
     val marks = remember(matches, index) {
         matches.filter { it.sheet == index }.mapTo(HashSet()) { SheetGeometry.key(it.row, it.col) }
     }
     Column(modifier.background(Color.White)) {
         if (book.sheets.isNotEmpty()) {
             key(index) {
-                SheetCanvas(book.sheets[index], Modifier.weight(1f).fillMaxWidth(), marks, current?.takeIf { it.sheet == index })
+                val shownFocus = focus?.takeIf { it.sheet == index }
+                SheetCanvas(
+                    book.sheets[index],
+                    Modifier.weight(1f).fillMaxWidth(),
+                    marks,
+                    current = current?.takeIf { it.sheet == index },
+                    focus = shownFocus,
+                    selected = shownFocus?.takeIf { it !== current },
+                    onLink = follow,
+                )
             }
             SheetTabs(book.sheets.map { it.name }, index) { index = it }
         }
@@ -200,8 +236,14 @@ private class SheetGeometry(val sheet: Sheet) {
     val rowY = FloatArray(nRows + 1).also { a -> for (i in 0 until nRows) a[i + 1] = a[i] + sheet.rowHeightsPt[i] }
     val covered = HashSet<Long>()
     val mergeAt = HashMap<Long, CellRange>()
+    private val cellLinks = HashMap<Long, LinkTarget>()
+    private val rangeLinks = ArrayList<SheetLink>()
 
     init {
+        for (l in sheet.links) {
+            val r = l.range
+            if (r.firstRow == r.lastRow && r.firstCol == r.lastCol) cellLinks.putIfAbsent(key(r.firstRow, r.firstCol), l.target) else rangeLinks.add(l)
+        }
         var cells = 0
         for (m in sheet.merges) {
             mergeAt[key(m.firstRow, m.firstCol)] = m
@@ -212,6 +254,18 @@ private class SheetGeometry(val sheet: Sheet) {
                 }
             }
         }
+    }
+
+    /** The hyperlink on cell ([r], [c]); a cell inside a merged area has the link of the area's first cell. */
+    fun linkAt(r: Int, c: Int): LinkTarget? {
+        val k = key(r, c)
+        cellLinks[k]?.let { return it }
+        for (l in rangeLinks) if (l.range.contains(r, c)) return l.target
+        if (k in covered) {
+            val m = sheet.merges.firstOrNull { it.contains(r, c) } ?: return null
+            return cellLinks[key(m.firstRow, m.firstCol)]
+        }
+        return null
     }
 
     fun colLeft(c: Int): Float = if (c <= nCols) colX[c.coerceAtLeast(0)] else colX[nCols] + (c - nCols) * DEFAULT_COL_PT
@@ -249,7 +303,16 @@ private class SheetGeometry(val sheet: Sheet) {
 }
 
 @Composable
-private fun SheetCanvas(sheet: Sheet, modifier: Modifier, marks: Set<Long>, focus: CellMatch?) {
+private fun SheetCanvas(
+    sheet: Sheet,
+    modifier: Modifier,
+    marks: Set<Long>,
+    current: CellMatch?,
+    focus: CellMatch?,
+    selected: CellMatch?,
+    onLink: (LinkTarget) -> Unit,
+) {
+    val follow by rememberUpdatedState(onLink)
     val density = LocalDensity.current.density
     val resolver = LocalFontFamilyResolver.current
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0) }
@@ -280,7 +343,7 @@ private fun SheetCanvas(sheet: Sheet, modifier: Modifier, marks: Set<Long>, focu
         scrollY = scrollY.coerceIn(0f, maxY)
     }
 
-    // Scroll the match shown into view, a third of the way in, when it is not fully in view.
+    // Scroll the cell moved to into view, a third of the way in, when it is not fully in view.
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     LaunchedEffect(focus, viewSize) {
         val f = focus ?: return@LaunchedEffect
@@ -366,6 +429,16 @@ private fun SheetCanvas(sheet: Sheet, modifier: Modifier, marks: Set<Long>, focu
                         }
                     }
                 }
+            }
+            // After the scrolling gestures in the chain, so it sees a tap before they use it up.
+            .tapWhere(sheet) { pos ->
+                val s = base * zoom
+                val x = pos.x / s - hdrW
+                val y = pos.y / s - hdrH
+                if (x < 0f || y < 0f) return@tapWhere false
+                val link = geo.linkAt(geo.rowAt(scrollY + y), geo.colAt(scrollX + x)) ?: return@tapWhere false
+                follow(link)
+                true
             },
     ) {
         val s = base * zoom
@@ -380,7 +453,7 @@ private fun SheetCanvas(sheet: Sheet, modifier: Modifier, marks: Set<Long>, focu
         scale(s, s, Offset.Zero) {
             clipRect(hdrW, hdrH, hdrW + viewW, hdrH + viewH) {
                 translate(hdrW - scrollX, hdrH - scrollY) {
-                    SheetPainter(geo, measurer, cache, px, r0, r1, c0, c1).drawBody(this, images, chartPainter, marks, focus)
+                    SheetPainter(geo, measurer, cache, px, r0, r1, c0, c1).drawBody(this, images, chartPainter, marks, current, selected)
                 }
             }
             drawHeaders(geo, measurer, headerCache, hdrW, hdrH, viewW, viewH, scrollX, scrollY, r0, r1, c0, c1, px)
@@ -418,6 +491,7 @@ private class SheetPainter(
         charts: ChartPainter,
         marks: Set<Long> = emptySet(),
         focus: CellMatch? = null,
+        selected: CellMatch? = null,
     ) {
         val merges = sheet.merges.filter { it.lastRow >= r0 && it.firstRow <= r1 && it.lastCol >= c0 && it.firstCol <= c1 }
         if (sheet.showGridLines) drawGrid(scope)
@@ -446,8 +520,18 @@ private class SheetPainter(
             drawBorders(scope, cell.style, geo.colLeft(m.firstCol), geo.rowTop(m.firstRow), geo.colLeft(m.lastCol + 1), geo.rowTop(m.lastRow + 1))
         }
         if (marks.isNotEmpty()) drawMarks(scope, marks, focus?.let { SheetGeometry.key(it.row, it.col) })
+        selected?.let { drawSelection(scope, it) }
         drawPictures(scope, images)
         drawCharts(scope, charts)
+    }
+
+    /** The cell a link went to, outlined like Excel's selected cell. */
+    private fun drawSelection(scope: DrawScope, cell: CellMatch) = with(scope) {
+        val m = geo.mergeAt[SheetGeometry.key(cell.row, cell.col)]
+        val x = geo.colLeft(cell.col)
+        val y = geo.rowTop(cell.row)
+        val size = Size(geo.colLeft((m?.lastCol ?: cell.col) + 1) - x, geo.rowTop((m?.lastRow ?: cell.row) + 1) - y)
+        drawRect(SELECTION, Offset(x, y), size, style = Stroke(2.5f * px))
     }
 
     /** Find matches: a yellow wash over each cell, orange with an outline for the one shown. */
@@ -547,14 +631,15 @@ private class SheetPainter(
         line(bd.right, x2, y1, x2, y2)
     }
 
-    private fun textStyle(st: CellStyle, color: Int?): TextStyle {
+    private fun textStyle(st: CellStyle, color: Int?, linked: Boolean): TextStyle {
         val font = OfficeFonts.resolve(st.fontName ?: "Calibri")
         val decorations = listOfNotNull(
-            if (st.underline) TextDecoration.Underline else null,
+            if (st.underline || linked) TextDecoration.Underline else null,
             if (st.strike) TextDecoration.LineThrough else null,
         )
         return TextStyle(
-            color = Color(color ?: st.color ?: BLACK),
+            // A link in the default black shows blue, as Excel's Hyperlink style does.
+            color = Color(color ?: st.color?.takeUnless { linked && it == BLACK } ?: if (linked) LINK_BLUE else BLACK),
             fontSize = st.fontSizePt.sp,
             fontFamily = font.family,
             fontWeight = if (st.bold) FontWeight.Bold else FontWeight.Normal,
@@ -572,6 +657,7 @@ private class SheetPainter(
 
     private fun drawCellText(scope: DrawScope, r: Int, c: Int, cell: SheetCell, merge: CellRange?): Unit = with(scope) {
         val st = cell.style
+        val linked = geo.linkAt(r, c) != null
         val x = geo.colLeft(c)
         val y = geo.rowTop(r)
         val w = geo.colLeft((merge?.lastCol ?: c) + 1) - x
@@ -583,7 +669,7 @@ private class SheetPainter(
         var layout = cache.getOrPut(key) {
             measurer.measure(
                 cell.text,
-                textStyle(st, cell.formatColor),
+                textStyle(st, cell.formatColor, linked),
                 softWrap = wrap,
                 maxLines = if (wrap) Int.MAX_VALUE else 1,
                 constraints = if (wrap) Constraints.fixedWidth((inner * U).roundToInt()) else Constraints(),
@@ -605,8 +691,8 @@ private class SheetPainter(
             if (cell.kind == CellKind.NUMBER) {
                 // Numbers never overflow: Excel fills the cell with #.
                 layout = cache.getOrPut(key xor (1L shl 62)) {
-                    val one = measurer.measure("#", textStyle(st, cell.formatColor)).size.width / U
-                    measurer.measure("#".repeat(max(1, floor(inner / one).toInt())), textStyle(st, cell.formatColor))
+                    val one = measurer.measure("#", textStyle(st, cell.formatColor, linked)).size.width / U
+                    measurer.measure("#".repeat(max(1, floor(inner / one).toInt())), textStyle(st, cell.formatColor, linked))
                 }
                 textW = layout.size.width / U
             } else if (merge == null) {

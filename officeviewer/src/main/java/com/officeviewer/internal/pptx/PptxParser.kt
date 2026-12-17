@@ -9,6 +9,7 @@ import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.Numbering
 import com.officeviewer.internal.xml.XElement
+import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
 import com.officeviewer.model.Bullet
@@ -51,7 +52,11 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         val txStyles: XElement? = tpl.root.child("txStyles")
     }
 
-    private class Ctx(val master: MasterInfo, val layout: Template?, val colors: ColorResolver, val slideNumber: Int)
+    /** [index] is the slide's place among the slides shown, [slideNumber] its number among all slides. */
+    private class Ctx(val master: MasterInfo, val layout: Template?, val colors: ColorResolver, val slideNumber: Int, val index: Int)
+
+    /** Slides shown, by part name, so links to slides can find them. */
+    private val slideIndex = HashMap<String, Int>()
 
     /** Maps child coordinates to slide coordinates (groups). */
     private class Xf(val sx: Float, val sy: Float, val dx: Float, val dy: Float) {
@@ -77,14 +82,17 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         defaultTextStyle = pres.child("defaultTextStyle")
         hasTableStyles = pkg.relByType(main, "/tableStyles") != null
         val slides = ArrayList<Slide>()
+        val shown = ArrayList<Triple<String, XElement, Int>>()
         var number = 0
         pres.child("sldIdLst")?.children("sldId")?.forEach { s ->
             val part = pkg.relTarget(main, s.relAttr("id")) ?: return@forEach
             val root = pkg.xml(part) ?: return@forEach
             number++
             if (root.attr("show") == "0") return@forEach
-            slides.add(readSlide(part, root, number))
+            slideIndex[part.lowercase()] = shown.size
+            shown.add(Triple(part, root, number))
         }
+        for ((part, root, n) in shown) slides.add(readSlide(part, root, n, slides.size))
         return Presentation(OfficeFormat.PPTX, w, h, slides)
     }
 
@@ -103,7 +111,7 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         Template(part, root, placeholdersOf(root))
     }
 
-    private fun readSlide(part: String, root: XElement, number: Int): Slide {
+    private fun readSlide(part: String, root: XElement, number: Int, index: Int): Slide {
         val layoutPart = pkg.relByType(part, "/slideLayout")
         val layout = layoutPart?.let { layout(it) }
         val masterPart = layoutPart?.let { pkg.relByType(it, "/slideMaster") }
@@ -111,7 +119,7 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         var colors = master.colors
         root.path("clrMapOvr", "overrideClrMapping")?.let { colors = colors.withMap(ColorResolver.parseClrMap(it)) }
 
-        val ctx = Ctx(master, layout, colors, number)
+        val ctx = Ctx(master, layout, colors, number, index)
         val elements = ArrayList<SlideElement>()
         val showMaster = root.attr("showMasterSp") != "0"
         if (showMaster && layout?.showMasterSp != false) {
@@ -235,7 +243,7 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         }
         val line = lineOf(spPr?.child("ln") ?: lay?.path("spPr", "ln") ?: mas?.path("spPr", "ln"), style, colors)
         val geometry = geometry(spPr) ?: geometry(lay?.child("spPr")) ?: Geometry()
-        val text = e.child("txBody")?.let { textBody(it, e, lay, mas, ctx, style) }
+        val text = e.child("txBody")?.let { textBody(it, e, lay, mas, ctx, style, part = part) }
         return ShapeElement(t, geometry, fill, line, text)
     }
 
@@ -348,7 +356,7 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
                 }
                 val headerStyled = isHeader && !noStyle
                 val body = tc.child("txBody")?.let {
-                    textBody(it, null, null, null, ctx, null, if (headerStyled) light else dark, headerStyled)
+                    textBody(it, null, null, null, ctx, null, if (headerStyled) light else dark, headerStyled, part)
                 }
                 val text = TextBody(
                     body?.paragraphs ?: emptyList(),
@@ -508,13 +516,16 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         var baseline: Float? = null
         var caps: Boolean? = null
         var highlight: Int? = null
+        /** A hyperlink: its relationship id and its action, such as ppaction://hlinksldjump. */
+        var linkId: String? = null
+        var linkAction: String? = null
 
         fun copy(): Lvl = Lvl().also {
             it.marL = marL; it.indent = indent; it.algn = algn; it.spcBef = spcBef; it.spcAft = spcAft
             it.lnSpc = lnSpc; it.bullet = bullet; it.buChar = buChar; it.buAuto = buAuto; it.buStart = buStart
             it.buFont = buFont; it.buClr = buClr; it.buSz = buSz; it.sz = sz; it.b = b; it.i = i; it.u = u
             it.strike = strike; it.color = color; it.font = font; it.baseline = baseline; it.caps = caps
-            it.highlight = highlight
+            it.highlight = highlight; it.linkId = linkId; it.linkAction = linkAction
         }
     }
 
@@ -572,6 +583,8 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
                 "latin" -> c.attr("typeface")?.let { l.font = fontName(it, theme) }
                 "highlight" -> l.highlight = colors.resolve(c)
                 "hlinkClick" -> {
+                    l.linkId = c.relAttr("id")
+                    l.linkAction = c.attr("action")
                     l.u = true
                     colors.scheme("hlink")?.let { l.color = it }
                 }
@@ -594,6 +607,8 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         style: XElement?,
         defaultColor: Int? = null,
         defaultBold: Boolean = false,
+        /** The part the text is in; hyperlinks resolve against its relationships. */
+        part: String? = null,
     ): TextBody {
         val colors = ctx.colors
         val theme = ctx.master.theme
@@ -636,7 +651,7 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
                         var text = c.child("t")?.text ?: ""
                         if (c.name == "fld" && c.attr("type") == "slidenum") text = ctx.slideNumber.toString()
                         if (rl.caps == true) text = text.uppercase()
-                        runs.add(run(text, rl, fontScale, colors, theme))
+                        runs.add(run(text, rl, fontScale, colors, theme).let { r -> link(rl, part, ctx)?.let { r.copy(link = it) } ?: r })
                     }
                     "br" -> {
                         val rl = l.copy()
@@ -701,6 +716,30 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
             fontScale = fontScale,
             lineSpaceReduction = lnRed,
         )
+    }
+
+    /** Where a run's hyperlink goes: another slide, or an address outside the presentation. */
+    private fun link(l: Lvl, part: String?, ctx: Ctx): LinkTarget? {
+        val action = l.linkAction.orEmpty()
+        val rel = if (part != null && !l.linkId.isNullOrEmpty()) pkg.rels(part)[l.linkId] else null
+        return when {
+            action.startsWith("ppaction://hlinkshowjump") -> {
+                val jump = action.substringAfter("jump=", "").substringBefore('&').lowercase()
+                val last = slideIndex.size - 1
+                when (jump) {
+                    "nextslide" -> ctx.index + 1
+                    "previousslide" -> ctx.index - 1
+                    "firstslide" -> 0
+                    "lastslide" -> last
+                    else -> null
+                }?.takeIf { it in 0..last }?.let { LinkTarget.Slide(it) }
+            }
+            action.startsWith("ppaction://hlinksldjump") ->
+                rel?.target?.let { slideIndex[it.lowercase()] }?.let { LinkTarget.Slide(it) }
+            action.isNotEmpty() && !action.startsWith("ppaction://hlinkfile") -> null // macros, programs, sounds
+            rel != null && rel.target.isNotBlank() -> LinkTarget.Url(rel.target)
+            else -> null
+        }
     }
 
     private fun run(text: String, l: Lvl, fontScale: Float, colors: ColorResolver, theme: Theme) = TextRun(

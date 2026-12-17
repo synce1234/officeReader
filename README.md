@@ -72,6 +72,23 @@ OfficeViewer(uri, findState = find)   // findBar = { ... } để tự làm thanh
 
 `find.matchCount` và `find.current` cho biết số chỗ khớp và chỗ đang xem.
 
+### Liên kết
+
+Liên kết hiện màu xanh, gạch chân; chạm vào để mở.
+
+- Liên kết tới trang web, thư (`mailto:`) hay địa chỉ khác mở bằng ứng dụng xử lý nó, ví dụ trình duyệt. Truyền
+  `onLinkClick` để tự xử lý địa chỉ, ví dụ mở trong ứng dụng hoặc hỏi người dùng trước.
+- Liên kết trong tài liệu được xử lý ngay trong trình xem: tới bookmark trong Word, tới ô (và sheet) trong Excel, tới
+  slide khác trong PowerPoint.
+- Word: liên kết thường và trường HYPERLINK, trong DOCX và DOC (DOC chưa có bookmark). Liên kết của mục lục giữ màu
+  như Word.
+- Excel: XLSX và XLS. Ô đích được đóng khung xanh lá như ô đang chọn trong Excel.
+- PowerPoint: liên kết trên chữ trong hình và bảng của PPTX.
+
+```kotlin
+OfficeViewer(uri, onLinkClick = { url -> /* mở url theo cách của ứng dụng */ })
+```
+
 ### Bảng tính lớn
 
 Trong lúc đọc, `OfficeViewer` hiện thanh tiến trình kèm phần trăm. `loading` nhận tiến độ từ 0 đến 1, hoặc `null`
@@ -124,7 +141,7 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 
 Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt, ảnh EMF/WMF (hiện khung giữ chỗ), đầu/chân trang của tệp DOC,
-hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu của tệp DOC/XLS/PPT cũ.
+hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu của tệp DOC/XLS/PPT cũ, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide.
 
 ## Kiểm thử
 
