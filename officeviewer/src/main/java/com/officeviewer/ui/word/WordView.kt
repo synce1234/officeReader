@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.IntSize
 import com.officeviewer.internal.TextSearch
 import com.officeviewer.model.ImageData
 import com.officeviewer.ui.OfficeFindState
-import kotlinx.coroutines.delay
+import com.officeviewer.ui.rememberFindMatches
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -75,25 +75,13 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val padPx = with(LocalDensity.current) { PAGE_GAP.toPx() }
 
-    // Find: count the matches of the query once it stops changing, then show the first one
-    // on or after the page in view.
-    var matches by remember(doc) { mutableStateOf<List<WordMatch>>(emptyList()) }
-    val query = find?.takeIf { it.isOpen }?.query
-    LaunchedEffect(pages, query) {
-        val list = pages ?: return@LaunchedEffect
-        val folded = query?.let { TextSearch.query(it) }
-        if (find == null || folded == null) {
-            matches = emptyList()
-            find?.setResults(null, -1)
-            return@LaunchedEffect
-        }
-        find.setResults(null, -1)
-        delay(150)
-        val found = withContext(Dispatchers.Default) { findInPages(list, folded) }
-        matches = found
-        val visible = state.firstVisibleItemIndex
-        find.setResults(found.size, found.indexOfFirst { it.page >= visible }.coerceAtLeast(0))
-    }
+    // Find: start at the first match on or after the page in view.
+    val matches = rememberFindMatches(
+        find,
+        pages,
+        first = { found -> found.indexOfFirst { it.page >= state.firstVisibleItemIndex } },
+        search = { folded -> findInPages(pages.orEmpty(), folded) },
+    )
     val current = find?.current ?: -1
     LaunchedEffect(matches, current) {
         val m = matches.getOrNull(current) ?: return@LaunchedEffect

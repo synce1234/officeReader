@@ -29,11 +29,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.officeviewer.internal.TextSearch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * Finding text in the document an [OfficeViewer] shows. Open it with [open] (for example from a
  * search button), type into [query], and move between matches with [next] and [previous]. Matches
- * ignore upper and lower case and accents. For now Word documents can be searched.
+ * ignore upper and lower case and accents. Word, Excel and PowerPoint documents can be searched.
  */
 @Stable
 class OfficeFindState {
@@ -50,10 +54,6 @@ class OfficeFindState {
 
     /** The match shown, from 0; -1 when there is none. */
     var current by mutableIntStateOf(-1)
-        internal set
-
-    /** Whether the shown document can be searched. */
-    var isSupported by mutableStateOf(true)
         internal set
 
     fun open() {
@@ -80,6 +80,37 @@ class OfficeFindState {
         matchCount = count
         current = if (count == null || count == 0) -1 else first.coerceIn(0, count - 1)
     }
+}
+
+/**
+ * The matches of [find]'s query in what [key] names, found with [search] (given the folded
+ * query, see [TextSearch.query]) once the query stops changing. Reports the count to [find] and
+ * starts at the match [first] picks. Nothing is searched while [key] is null or the bar is closed.
+ */
+@Composable
+internal fun <M> rememberFindMatches(
+    find: OfficeFindState?,
+    key: Any?,
+    first: (List<M>) -> Int,
+    search: (String) -> List<M>,
+): List<M> {
+    var matches by remember(key) { mutableStateOf<List<M>>(emptyList()) }
+    val query = find?.takeIf { it.isOpen }?.query
+    LaunchedEffect(key, query) {
+        if (key == null) return@LaunchedEffect
+        val folded = query?.let { TextSearch.query(it) }
+        if (find == null || folded == null) {
+            matches = emptyList()
+            find?.setResults(null, -1)
+            return@LaunchedEffect
+        }
+        find.setResults(null, -1)
+        delay(150)
+        val found = withContext(Dispatchers.Default) { search(folded) }
+        matches = found
+        find.setResults(found.size, first(found).coerceAtLeast(0))
+    }
+    return matches
 }
 
 /** An [OfficeFindState] kept across recompositions. */
@@ -129,7 +160,6 @@ fun OfficeFindBar(state: OfficeFindState, modifier: Modifier = Modifier) {
 }
 
 private fun findStatus(state: OfficeFindState): String {
-    if (!state.isSupported) return "Chưa hỗ trợ"
     if (state.query.isBlank()) return ""
     val n = state.matchCount ?: return "…"
     return if (n == 0) "Không thấy" else "${state.current + 1}/$n"

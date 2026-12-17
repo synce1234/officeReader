@@ -43,6 +43,21 @@ internal object TextSearch {
         sb.toString()
     }
 
+    /** Whether [folded] (from [query]) occurs in [text]. */
+    fun contains(text: String, folded: String): Boolean {
+        if (folded.isEmpty() || text.length < folded.length / 2) return false
+        val sb = StringBuilder(text.length)
+        for (c in text) {
+            when {
+                c.code < 0x80 -> sb.append(c.lowercaseChar())
+                c == '\u00A0' -> sb.append(' ')
+                Character.isSurrogate(c) -> sb.append(c)
+                else -> sb.append(foldChar(c))
+            }
+        }
+        return sb.indexOf(folded) >= 0
+    }
+
     /** The folded form of a query; blank queries find nothing. */
     fun query(q: String): String? = fold(q).text.takeIf { it.isNotBlank() }
 

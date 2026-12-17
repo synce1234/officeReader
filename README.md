@@ -57,8 +57,12 @@ trong lúc đọc rồi xoá ngay.
 
 Truyền `OfficeFindState` vào `OfficeViewer`, rồi gọi `open()` (ví dụ từ nút "Tìm" trên thanh tiêu đề) để hiện thanh
 tìm kiếm. Mọi chỗ khớp được tô vàng, chỗ đang xem tô cam; nút ▲ ▼ hoặc phím Tìm trên bàn phím chuyển giữa các chỗ khớp
-và cuộn tới trang chứa nó. Tìm không phân biệt hoa thường và dấu: "tieng viet" tìm thấy "Tiếng Việt". Hiện tìm được
-trong Word (cả bảng, đầu và chân trang).
+và cuộn tới chỗ đó. Tìm không phân biệt hoa thường và dấu: "tieng viet" tìm thấy "Tiếng Việt".
+
+- Word: đoạn văn, bảng, đầu và chân trang.
+- Excel: chữ hiển thị của ô (số tìm theo dạng đã định dạng, ví dụ "5,000 ₫"), trên mọi sheet; tự chuyển sang sheet
+  có kết quả. Bỏ qua hàng và cột bị ẩn.
+- PowerPoint: chữ trong hình và trong bảng, trên mọi slide.
 
 ```kotlin
 val find = rememberOfficeFindState()

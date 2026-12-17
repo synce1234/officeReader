@@ -80,7 +80,7 @@ class PasswordRequest(val wrongPassword: Boolean, val submit: (String) -> Unit)
  * they are read, with a thin progress bar on top until the rest is read. A password-protected file
  * shows [passwordPrompt]; the password is kept in memory only while this viewer is shown.
  * With [findState], [findBar] is shown above the document while the state is open, and the
- * matches of its query are highlighted (Word documents for now).
+ * matches of its query are highlighted.
  */
 @Composable
 fun OfficeViewer(
@@ -211,11 +211,10 @@ private fun OfficeViewerContent(
  */
 @Composable
 fun OfficeDocumentView(document: OfficeDocument, modifier: Modifier = Modifier, findState: OfficeFindState? = null) {
-    LaunchedEffect(document, findState) { findState?.isSupported = document is WordDocument }
     when (document) {
         is WordDocument -> WordView(document, modifier, findState)
-        is Workbook -> WorkbookView(document, modifier)
-        is Presentation -> PresentationView(document, modifier)
+        is Workbook -> WorkbookView(document, modifier, findState)
+        is Presentation -> PresentationView(document, modifier, findState)
     }
 }
 

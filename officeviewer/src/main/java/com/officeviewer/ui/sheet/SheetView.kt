@@ -60,6 +60,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.runtime.LaunchedEffect
+import com.officeviewer.internal.TextSearch
+import com.officeviewer.ui.OfficeFindState
+import com.officeviewer.ui.rememberFindMatches
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -94,14 +100,52 @@ private const val DEFAULT_ROW_PT = 15f
 private const val PAD_PT = 2.25f
 private const val BLACK = 0xFF000000.toInt()
 
+private val MARK = Color(0x55FFD600)
+private val CURRENT_MARK = Color(0x66FF8C00)
+private val CURRENT_OUTLINE = Color(0xFFFF8C00)
+
+/** A cell whose shown text matches a find. */
+internal class CellMatch(val sheet: Int, val row: Int, val col: Int)
+
+/** Cells of [book] whose shown text holds [folded] (see [TextSearch.query]), sheet by sheet, row by row. */
+internal fun findInWorkbook(book: Workbook, folded: String): List<CellMatch> {
+    val out = ArrayList<CellMatch>()
+    book.sheets.forEachIndexed { si, sheet ->
+        sheet.rows.forEachIndexed { r, row ->
+            if (row == null || sheet.rowHeightsPt.getOrElse(r) { 1f } <= 0f) return@forEachIndexed
+            for (i in row.columns.indices) {
+                val c = row.columns[i]
+                val cell = row.cells[i]
+                if (cell.kind == CellKind.EMPTY || sheet.columnWidthsPt.getOrElse(c) { 1f } <= 0f) continue
+                if (TextSearch.contains(cell.text, folded)) out.add(CellMatch(si, r, c))
+            }
+        }
+    }
+    return out
+}
+
 /** Shows a workbook like Excel: one sheet at a time with tabs at the bottom. */
 @Composable
-internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier) {
+internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: OfficeFindState? = null) {
     // Keyed by the sheet names, so the sheet shown stays when a preview is replaced by the full workbook.
     var index by rememberSaveable(book.sheets.map { it.name }) { mutableIntStateOf(book.activeSheet.coerceIn(0, max(0, book.sheets.size - 1))) }
+    // Find: start at the first match in the sheet shown; moving to a match shows its sheet.
+    val matches = rememberFindMatches(
+        find,
+        book,
+        first = { found -> found.indexOfFirst { it.sheet == index } },
+        search = { folded -> findInWorkbook(book, folded) },
+    )
+    val current = matches.getOrNull(find?.current ?: -1)
+    LaunchedEffect(current) { current?.let { index = it.sheet } }
+    val marks = remember(matches, index) {
+        matches.filter { it.sheet == index }.mapTo(HashSet()) { SheetGeometry.key(it.row, it.col) }
+    }
     Column(modifier.background(Color.White)) {
         if (book.sheets.isNotEmpty()) {
-            key(index) { SheetCanvas(book.sheets[index], Modifier.weight(1f).fillMaxWidth()) }
+            key(index) {
+                SheetCanvas(book.sheets[index], Modifier.weight(1f).fillMaxWidth(), marks, current?.takeIf { it.sheet == index })
+            }
             SheetTabs(book.sheets.map { it.name }, index) { index = it }
         }
     }
@@ -205,7 +249,7 @@ private class SheetGeometry(val sheet: Sheet) {
 }
 
 @Composable
-private fun SheetCanvas(sheet: Sheet, modifier: Modifier) {
+private fun SheetCanvas(sheet: Sheet, modifier: Modifier, marks: Set<Long>, focus: CellMatch?) {
     val density = LocalDensity.current.density
     val resolver = LocalFontFamilyResolver.current
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0) }
@@ -236,10 +280,29 @@ private fun SheetCanvas(sheet: Sheet, modifier: Modifier) {
         scrollY = scrollY.coerceIn(0f, maxY)
     }
 
+    // Scroll the match shown into view, a third of the way in, when it is not fully in view.
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(focus, viewSize) {
+        val f = focus ?: return@LaunchedEffect
+        if (viewSize.width == 0) return@LaunchedEffect
+        val s = base * zoom
+        val viewW = viewSize.width / s - hdrW
+        val viewH = viewSize.height / s - hdrH
+        val m = geo.mergeAt[SheetGeometry.key(f.row, f.col)]
+        val left = geo.colLeft(f.col)
+        val right = geo.colLeft((m?.lastCol ?: f.col) + 1)
+        val top = geo.rowTop(f.row)
+        val bottom = geo.rowTop((m?.lastRow ?: f.row) + 1)
+        if (left < scrollX || right > scrollX + viewW) scrollX = left - viewW / 3
+        if (top < scrollY || bottom > scrollY + viewH) scrollY = top - viewH / 3
+        clamp(viewW, viewH)
+    }
+
     Canvas(
         modifier
             .clipToBounds()
             .onSizeChanged { sz ->
+                viewSize = sz
                 // Open like a PC screen shows it: fit the used columns, between 50% and 100%.
                 if (!fitted && sz.width > 0) {
                     fitted = true
@@ -317,7 +380,7 @@ private fun SheetCanvas(sheet: Sheet, modifier: Modifier) {
         scale(s, s, Offset.Zero) {
             clipRect(hdrW, hdrH, hdrW + viewW, hdrH + viewH) {
                 translate(hdrW - scrollX, hdrH - scrollY) {
-                    SheetPainter(geo, measurer, cache, px, r0, r1, c0, c1).drawBody(this, images, chartPainter)
+                    SheetPainter(geo, measurer, cache, px, r0, r1, c0, c1).drawBody(this, images, chartPainter, marks, focus)
                 }
             }
             drawHeaders(geo, measurer, headerCache, hdrW, hdrH, viewW, viewH, scrollX, scrollY, r0, r1, c0, c1, px)
@@ -349,7 +412,13 @@ private class SheetPainter(
         }
     }
 
-    fun drawBody(scope: DrawScope, images: Map<ImageData, ImageBitmap>, charts: ChartPainter) {
+    fun drawBody(
+        scope: DrawScope,
+        images: Map<ImageData, ImageBitmap>,
+        charts: ChartPainter,
+        marks: Set<Long> = emptySet(),
+        focus: CellMatch? = null,
+    ) {
         val merges = sheet.merges.filter { it.lastRow >= r0 && it.firstRow <= r1 && it.lastCol >= c0 && it.firstCol <= c1 }
         if (sheet.showGridLines) drawGrid(scope)
         drawFills(scope, merges)
@@ -376,8 +445,27 @@ private class SheetPainter(
             val cell = geo.cell(m.firstRow, m.firstCol) ?: continue
             drawBorders(scope, cell.style, geo.colLeft(m.firstCol), geo.rowTop(m.firstRow), geo.colLeft(m.lastCol + 1), geo.rowTop(m.lastRow + 1))
         }
+        if (marks.isNotEmpty()) drawMarks(scope, marks, focus?.let { SheetGeometry.key(it.row, it.col) })
         drawPictures(scope, images)
         drawCharts(scope, charts)
+    }
+
+    /** Find matches: a yellow wash over each cell, orange with an outline for the one shown. */
+    private fun drawMarks(scope: DrawScope, marks: Set<Long>, current: Long?) = with(scope) {
+        forCells(r0, r1, c0, c1) { r, c, _ ->
+            val k = SheetGeometry.key(r, c)
+            if (k !in marks) return@forCells
+            val m = geo.mergeAt[k]
+            val x = geo.colLeft(c)
+            val y = geo.rowTop(r)
+            val size = Size(geo.colLeft((m?.lastCol ?: c) + 1) - x, geo.rowTop((m?.lastRow ?: r) + 1) - y)
+            if (k == current) {
+                drawRect(CURRENT_MARK, Offset(x, y), size)
+                drawRect(CURRENT_OUTLINE, Offset(x, y), size, style = Stroke(2 * px))
+            } else {
+                drawRect(MARK, Offset(x, y), size)
+            }
+        }
     }
 
     private fun drawCharts(scope: DrawScope, painter: ChartPainter) {

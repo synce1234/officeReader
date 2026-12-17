@@ -1,5 +1,10 @@
 package com.officeviewer.ui.slide
 
+import androidx.compose.runtime.LaunchedEffect
+import com.officeviewer.internal.TextSearch
+import com.officeviewer.model.TextParagraph
+import com.officeviewer.ui.OfficeFindState
+import com.officeviewer.ui.rememberFindMatches
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -95,18 +100,65 @@ private const val U = 4f
 private const val EMU_PT = 12700f
 private const val BLACK = 0xFF000000.toInt()
 
+private val MARK = Color(0xCCFFE14D)
+private val CURRENT_MARK = Color(0xCCFF9A3C)
+
+/** A find match: characters [range] of paragraph [para] of [body], on slide [slide]. */
+internal class SlideMatch(val slide: Int, val body: TextBody, val para: Int, val range: IntRange)
+
+/** A paragraph's text as it is laid out: its runs, with tabs as spaces. */
+internal fun paragraphText(p: TextParagraph): String =
+    p.runs.joinToString("") { it.text.replace('\t', ' ') }
+
+/** Matches of [folded] (see [TextSearch.query]) in the text of shapes and tables, slide by slide. */
+internal fun findInSlides(p: Presentation, folded: String): List<SlideMatch> {
+    val out = ArrayList<SlideMatch>()
+    p.slides.forEachIndexed { si, slide ->
+        fun body(b: TextBody) = b.paragraphs.forEachIndexed { pi, para ->
+            for (r in TextSearch.findAll(paragraphText(para), folded)) out.add(SlideMatch(si, b, pi, r))
+        }
+        for (el in slide.elements) {
+            when (el) {
+                is ShapeElement -> el.text?.let { body(it) }
+                is TableElement -> el.rows.forEach { row -> row.cells.forEach { if (!it.merged) body(it.text) } }
+                else -> Unit
+            }
+        }
+    }
+    return out
+}
+
+/** A match to highlight in a laid-out paragraph. */
+private class Mark(val para: Int, val range: IntRange, val current: Boolean)
+
 /** Shows the slides of a presentation one under another. */
 @Composable
-internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier) {
+internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, find: OfficeFindState? = null) {
+    val state = rememberLazyListState()
+    // Find: start at the first match on or after the slide in view, and scroll to the match shown.
+    val matches = rememberFindMatches(
+        find,
+        p,
+        first = { found -> found.indexOfFirst { it.slide >= state.firstVisibleItemIndex } },
+        search = { folded -> findInSlides(p, folded) },
+    )
+    val shown = find?.current ?: -1
+    LaunchedEffect(matches, shown) {
+        val m = matches.getOrNull(shown) ?: return@LaunchedEffect
+        state.animateScrollToItem(m.slide)
+    }
+    val bySlide = remember(matches, shown) {
+        matches.withIndex().groupBy({ it.value.slide }) { (i, m) -> m.body to Mark(m.para, m.range, i == shown) }
+            .mapValues { (_, marks) -> marks.groupBy({ it.first }, { it.second }) }
+    }
     Box(modifier.background(Color(0xFFE3E3E3))) {
-        val state = rememberLazyListState()
         ZoomableLazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = state,
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(p.slides.size) { i -> SlideCard(p, p.slides[i]) }
+            items(p.slides.size) { i -> SlideCard(p, p.slides[i], bySlide[i].orEmpty()) }
         }
         val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
         if (p.slides.isNotEmpty()) {
@@ -125,7 +177,7 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SlideCard(p: Presentation, slide: Slide) {
+private fun SlideCard(p: Presentation, slide: Slide, marks: Map<TextBody, List<Mark>>) {
     val resolver = LocalFontFamilyResolver.current
     val scene by produceState<SlideScene?>(null, slide, resolver) {
         value = withContext(Dispatchers.Default) {
@@ -146,7 +198,7 @@ private fun SlideCard(p: Presentation, slide: Slide) {
     ) {
         val s = size.width / wPt
         val sc = scene ?: return@Canvas
-        scale(s, s, Offset.Zero) { SlidePainter(sc, images, 1f / s, charts).draw(this, slide, wPt, hPt) }
+        scale(s, s, Offset.Zero) { SlidePainter(sc, images, 1f / s, charts, marks).draw(this, slide, wPt, hPt) }
     }
 }
 
@@ -244,6 +296,7 @@ internal class SlideSceneBuilder(private val measurer: TextMeasurer) {
             val text: AnnotatedString = if (runs.isEmpty()) {
                 AnnotatedString(" ")
             } else {
+                // Same text as paragraphText, which find searches.
                 buildAnnotatedString { runs.forEach { r -> withStyle(runStyle(r, scale)) { append(r.text.replace('\t', ' ')) } } }
             }
             val marginLeft = p.marginLeftEmu / EMU_PT
@@ -314,6 +367,8 @@ private class SlidePainter(
     /** One device pixel, in points. */
     val px: Float,
     val charts: ChartPainter,
+    /** Find matches to highlight, by text body. */
+    val marks: Map<TextBody, List<Mark>> = emptyMap(),
 ) {
     fun draw(scope: DrawScope, slide: Slide, wPt: Float, hPt: Float) {
         slide.background?.let { bg -> scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt) }
@@ -435,10 +490,22 @@ private class SlidePainter(
             VAlign.CENTER -> top + (h - top - bottom - laid.height) / 2
             VAlign.BOTTOM -> h - bottom - laid.height
         }
+        val found = marks[body]
         translate(body.insetLeft / EMU_PT, dy) {
-            for (p in laid.paras) {
-                if (!p.visible) continue
-                translate(p.x, p.y) { scale(1f / U, 1f / U, Offset.Zero) { drawText(p.layout) } }
+            laid.paras.forEachIndexed { i, p ->
+                if (!p.visible) return@forEachIndexed
+                translate(p.x, p.y) {
+                    scale(1f / U, 1f / U, Offset.Zero) {
+                        // Highlights go under the text, like a highlighter pen.
+                        found?.forEach { m ->
+                            val end = (m.range.last + 1).coerceAtMost(p.layout.layoutInput.text.length)
+                            if (m.para == i && m.range.first < end) {
+                                drawPath(p.layout.getPathForRange(m.range.first, end), if (m.current) CURRENT_MARK else MARK)
+                            }
+                        }
+                        drawText(p.layout)
+                    }
+                }
                 p.bullet?.let { b -> translate(p.bx, p.by) { scale(1f / U, 1f / U, Offset.Zero) { drawText(b) } } }
             }
         }
