@@ -17,7 +17,7 @@ import java.io.File
  * and writes one line per file to build/office-smoke-report.txt. Skipped when the variable is unset.
  */
 class FolderSmokeTest {
-    private val officeExt = setOf(
+    private val officeExt = setOf("csv", "tsv",
         "doc", "dot", "docx", "docm", "dotx", "dotm",
         "xls", "xlt", "xlsx", "xlsm", "xltx", "xltm",
         "ppt", "pps", "pot", "pptx", "pptm", "ppsx", "potx",

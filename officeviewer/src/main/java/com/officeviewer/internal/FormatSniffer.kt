@@ -46,6 +46,17 @@ internal object FormatSniffer {
         }
     }
 
+    /**
+     * Whether [head] looks like text: UTF-16 with a byte order mark, or bytes without the control
+     * characters binary files are full of. Any 8-bit encoding passes.
+     */
+    fun isText(head: ByteArray): Boolean {
+        if (head.size >= 2 && ((head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte()) || (head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte()))) {
+            return true
+        }
+        return head.none { val c = it.toInt() and 0xFF; c < 0x20 && c != 9 && c != 10 && c != 13 && c != 12 }
+    }
+
     private fun sniffText(head: ByteArray): String? {
         var bytes = head
         if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {

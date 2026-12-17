@@ -2,6 +2,8 @@ package com.officeviewer
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
+import com.officeviewer.internal.csv.CsvParser
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.doc.DocParser
 import com.officeviewer.internal.docx.DocxParser
@@ -65,8 +67,8 @@ class OfficeReadException(
 }
 
 /**
- * Hears how far [OfficeReader] has got, on the reading thread. For now only XLSX workbooks
- * report; other files are read without calls. Throw from a call to stop reading: the exception
+ * Hears how far [OfficeReader] has got, on the reading thread. For now XLSX workbooks and CSV
+ * files report; other files are read without calls. Throw from a call to stop reading: the exception
  * ends the read (a [java.util.concurrent.CancellationException] is thrown as it is).
  */
 fun interface ReadProgress {
@@ -82,19 +84,26 @@ fun interface ReadProgress {
 }
 
 /**
- * Reads DOCX, XLSX, PPTX and the legacy DOC, XLS and PPT formats into an [OfficeDocument].
- * Reading is blocking: call it off the main thread.
+ * Reads DOCX, XLSX, PPTX and the legacy DOC, XLS and PPT formats into an [OfficeDocument], and
+ * CSV and TSV files into a one-sheet workbook. Reading is blocking: call it off the main thread.
+ *
+ * Office formats are told apart by content. A CSV or TSV file is plain text, so it is read as one
+ * only when its name (.csv, .tsv, .tab) or MIME type says so; other text files are refused.
  */
 object OfficeReader {
 
     /**
-     * Reads a local file. The format is detected from the file content, not its name.
-     * [password] opens a password-protected DOCX, XLSX or PPTX; it is ignored for other files.
-     * [progress] hears how far reading has got.
+     * Reads a local file. The format is detected from the file content, and from the name for CSV
+     * and TSV. [password] opens a password-protected DOCX, XLSX or PPTX; it is ignored for other
+     * files. [progress] hears how far reading has got.
      */
     @JvmOverloads
     @Throws(OfficeReadException::class)
-    fun read(file: File, password: String? = null, progress: ReadProgress? = null): OfficeDocument {
+    fun read(file: File, password: String? = null, progress: ReadProgress? = null): OfficeDocument =
+        readFile(file, password, progress, file.name, null)
+
+    private fun readFile(file: File, password: String?, progress: ReadProgress?, name: String?, mime: String?): OfficeDocument {
+        val text = textTable(name, mime)
         val head = ByteArray(HEAD_BYTES)
         val n = try {
             RandomAccessFile(file, "r").use { it.read(head) }
@@ -103,11 +112,13 @@ object OfficeReader {
         } catch (e: SecurityException) {
             throw OfficeReadException("No permission to read $file", e, Reason.CANNOT_OPEN)
         }
-        if (n < 8) throw OfficeReadException("The file is empty or too short", reason = Reason.EMPTY)
+        if (n < (if (text != null) 1 else 8)) throw OfficeReadException("The file is empty or too short", reason = Reason.EMPTY)
         return try {
             when {
-                head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> readPackage(file, progress)
-                head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(file, password, progress)
+                n >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> readPackage(file, progress)
+                n >= 8 && head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(file, password, progress)
+                text != null && FormatSniffer.isText(head.copyOf(n)) ->
+                    CsvParser(file, name.orEmpty().substringBeforeLast('.'), text.separator, progress).parse()
                 else -> {
                     val actual = FormatSniffer.sniff(head.copyOf(n))
                     throw OfficeReadException("Not an Office file (${actual ?: "unknown"})", null, Reason.NOT_OFFICE, actual)
@@ -124,10 +135,20 @@ object OfficeReader {
         }
     }
 
-    /** Copies the stream to a temporary file in [tempDir], reads it, then deletes the copy. */
+    /**
+     * Copies the stream to a temporary file in [tempDir], reads it, then deletes the copy.
+     * [fileName] and [mimeType], when known, let a CSV or TSV file be read as one.
+     */
     @JvmOverloads
     @Throws(OfficeReadException::class)
-    fun read(input: InputStream, tempDir: File, password: String? = null, progress: ReadProgress? = null): OfficeDocument {
+    fun read(
+        input: InputStream,
+        tempDir: File,
+        password: String? = null,
+        progress: ReadProgress? = null,
+        fileName: String? = null,
+        mimeType: String? = null,
+    ): OfficeDocument {
         val tmp = File.createTempFile("office", ".tmp", tempDir)
         try {
             try {
@@ -135,7 +156,7 @@ object OfficeReader {
             } catch (e: IOException) {
                 throw OfficeReadException("Cannot copy the file: ${e.message}", e, Reason.CANNOT_OPEN)
             }
-            return read(tmp, password, progress)
+            return readFile(tmp, password, progress, fileName, mimeType)
         } finally {
             tmp.delete()
         }
@@ -153,8 +174,35 @@ object OfficeReader {
         } catch (e: SecurityException) {
             throw OfficeReadException("No permission to read $uri", e, Reason.CANNOT_OPEN)
         } ?: throw OfficeReadException("Cannot open $uri", reason = Reason.CANNOT_OPEN)
-        return input.use { read(it, context.cacheDir, password, progress) }
+        val name = try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (e: Exception) {
+            null
+        } ?: uri.lastPathSegment
+        val mime = try {
+            context.contentResolver.getType(uri)
+        } catch (e: Exception) {
+            null
+        }
+        return input.use { read(it, context.cacheDir, password, progress, name, mime) }
     }
+
+    /** How a file named [name] of type [mime] is read as a table of text, or null if it is not one. */
+    private class TextTable(val separator: Char?)
+
+    private fun textTable(name: String?, mime: String?): TextTable? {
+        val ext = name?.substringAfterLast('.', "")?.lowercase()
+        val type = mime?.substringBefore(';')?.trim()?.lowercase()
+        return when {
+            ext == "tsv" || ext == "tab" || type == "text/tab-separated-values" -> TextTable('\t')
+            ext == "csv" || type in CSV_TYPES -> TextTable(null)
+            else -> null
+        }
+    }
+
+    private val CSV_TYPES = setOf("text/csv", "text/comma-separated-values", "application/csv", "text/x-csv", "application/x-csv")
 
     private fun readPackage(file: File, progress: ReadProgress?): OfficeDocument = OpcPackage(file).use { pkg ->
         val main = pkg.mainPart()

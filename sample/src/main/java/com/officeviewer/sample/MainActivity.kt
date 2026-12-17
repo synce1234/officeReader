@@ -45,6 +45,9 @@ private val MIME_TYPES = arrayOf(
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.ms-powerpoint",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "text/csv",
+    "text/comma-separated-values",
+    "text/tab-separated-values",
 )
 
 /** A document to show: a picked or shared [uri], or a bundled sample [file]. */

@@ -1,6 +1,7 @@
 # OfficeViewer
 
-Thư viện Android (Jetpack Compose) đọc và hiển thị tệp Office: **DOCX, XLSX, PPTX** và định dạng cũ **DOC, XLS, PPT**.
+Thư viện Android (Jetpack Compose) đọc và hiển thị tệp Office: **DOCX, XLSX, PPTX**, định dạng cũ **DOC, XLS, PPT**,
+và bảng dữ liệu **CSV, TSV**.
 Tự phân tích tệp (không dùng Apache POI) và tự vẽ để giống cách Word, Excel, PowerPoint hiển thị trên máy tính.
 
 - `officeviewer/` — thư viện
@@ -87,6 +88,26 @@ Liên kết hiện màu xanh, gạch chân; chạm vào để mở.
 
 ```kotlin
 OfficeViewer(uri, onLinkClick = { url -> /* mở url theo cách của ứng dụng */ })
+```
+
+### CSV và TSV
+
+Tệp CSV/TSV mở thành bảng tính một sheet, tên sheet là tên tệp, như Excel. Vì đây là văn bản thường, thư viện chỉ đọc
+tệp là bảng khi tên tệp (`.csv`, `.tsv`, `.tab`) hoặc kiểu MIME (`text/csv`, `text/tab-separated-values`…) cho biết;
+tệp `.txt` vẫn báo "tệp văn bản thường". Tệp Excel thật bị đặt nhầm đuôi `.csv` vẫn mở như bảng tính.
+
+- Dấu phân cách `,` `;` hoặc tab được tự nhận ra (dòng `sep=;` của Excel cũng được hiểu). Tệp `.tsv` luôn tách bằng tab.
+- Bảng mã: UTF-8 (có hoặc không có BOM), UTF-16 có BOM (kiểu "Unicode text" của Excel), còn lại coi là Windows-1258.
+- Ô trong dấu ngoặc kép có thể chứa dấu phân cách, `""` và xuống dòng; hàng có ô nhiều dòng tự cao lên.
+- Số, ngày, giờ căn phải; TRUE/FALSE căn giữa; chữ hiển thị đúng như trong tệp. Độ rộng cột vừa với chữ của
+  2.000 dòng đầu (tối đa 60 ký tự).
+- Tệp lớn hiện 200 dòng đầu ngay, kèm thanh tiến trình như bảng tính lớn. Tệp 14 MB, 150.000 dòng × 7 cột đọc xong
+  sau khoảng 4 giây trên máy ảo (bản release, sau khi ứng dụng mở).
+
+Khi đọc từ luồng, truyền tên hoặc kiểu MIME để thư viện biết đó là CSV:
+
+```kotlin
+OfficeReader.read(input, cacheDir, fileName = "bao_cao.csv")
 ```
 
 ### Bảng tính lớn

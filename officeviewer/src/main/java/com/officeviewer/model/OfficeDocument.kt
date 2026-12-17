@@ -6,7 +6,15 @@ package com.officeviewer.model
  */
 sealed interface OfficeDocument
 
-enum class OfficeFormat { DOCX, DOC, XLSX, XLS, PPTX, PPT }
+enum class OfficeFormat {
+    DOCX, DOC, XLSX, XLS, PPTX, PPT,
+
+    /** Comma- or semicolon-separated text, read as a one-sheet workbook. */
+    CSV,
+
+    /** Tab-separated text, read as a one-sheet workbook. */
+    TSV,
+}
 
 /** Encoded image bytes (PNG, JPEG, GIF, BMP, WEBP). [format] is a hint such as "png" or "emf". */
 class ImageData(val bytes: ByteArray, val format: String) {
