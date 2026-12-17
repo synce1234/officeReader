@@ -124,4 +124,24 @@ class OfficeReaderTest {
         assertTrue(t2, "Hình elip" in t2)
         assertTrue(t2, "A" in t2 && "2" in t2)
     }
+
+    /**
+     * "Table Grid" sets spacing after=0 and single line spacing for paragraphs in the table,
+     * and a Word 2010 (compatibilityMode 14) file places the table border one cell margin
+     * left of the text margin.
+     */
+    @Test
+    fun docxTableStyleParagraphSpacingAndIndent() {
+        val doc = OfficeReader.read(resource("fmt_table_grid.docx")) as WordDocument
+        val table = doc.blocks.filterIsInstance<WordTable>().single()
+        val para = table.rows[0].cells[0].blocks.filterIsInstance<WordParagraph>().first()
+        assertEquals(0f, para.props.spaceAfterPt, 0.01f)
+        assertEquals(1f, para.props.lineSpacing, 0.01f)
+        assertEquals(-5.4f, table.indentPt, 0.01f)
+
+        // Paragraphs outside the table keep the document defaults (after=10pt, 1.15 lines).
+        val body = doc.blocks.filterIsInstance<WordParagraph>()
+            .first { p -> p.inlines.any { it is WordInline.Text && it.text.startsWith("This is a format") } }
+        assertEquals(10f, body.props.spaceAfterPt, 0.01f)
+    }
 }

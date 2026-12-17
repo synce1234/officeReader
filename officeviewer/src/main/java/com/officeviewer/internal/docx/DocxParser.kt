@@ -34,13 +34,18 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
     private val styles = Styles(pkg.xml(pkg.relByType(main, "/styles")))
     private val numbering = Numbering(pkg.xml(pkg.relByType(main, "/numbering")))
     private val imageCache = HashMap<String, ImageData?>()
+    private val settings = pkg.xml(pkg.relByType(main, "/settings"))
+
+    /** Word version the file was laid out for: 12 = 2007, 14 = 2010, 15 = 2013 and later. */
+    private val compatibilityMode: Int = settings?.child("compat")?.children("compatSetting")
+        ?.firstOrNull { it.attr("name") == "compatibilityMode" }?.intAttr("val") ?: 12
 
     fun parse(): WordDocument {
         val doc = pkg.xml(main) ?: throw OfficeReadException("Missing $main")
         val body = doc.child("body") ?: throw OfficeReadException("Document has no body")
         val sectPr = body.child("sectPr") ?: body.descendants("sectPr").lastOrNull()
         val page = parsePage(sectPr)
-        val defaultTab = pkg.xml(pkg.relByType(main, "/settings"))?.child("defaultTabStop")?.intAttr("val")
+        val defaultTab = settings?.child("defaultTabStop")?.intAttr("val")
             ?.let { it / 20f }?.takeIf { it > 0 } ?: 36f
         val blocks = Reader(main).blocks(body.children, null)
         return WordDocument(
@@ -89,8 +94,17 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
         val contextual: Boolean = false,
     )
 
-    /** Conditional table-style formatting that applies to one cell's content. */
-    private class TableCtx(val rPrs: List<XElement>, val pPrs: List<XElement>)
+    /**
+     * Table-style formatting for one cell's content. [styleRPrs]/[stylePPrs] come from the table
+     * style itself and sit between the document defaults and the paragraph style;
+     * [rPrs]/[pPrs] are the conditional parts (header row, bands...) and win over the paragraph style.
+     */
+    private class TableCtx(
+        val rPrs: List<XElement>,
+        val pPrs: List<XElement>,
+        val styleRPrs: List<XElement> = emptyList(),
+        val stylePPrs: List<XElement> = emptyList(),
+    )
 
     private fun applyRPr(base: RunProps, rPr: XElement?): RunProps {
         rPr ?: return base
@@ -315,6 +329,8 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
 
             var run = baseRun()
             var state = applyPPr(ParaState(ParagraphProps()), styles.docPPr)
+            tbl?.stylePPrs?.forEach { state = applyPPr(state, it) }
+            tbl?.styleRPrs?.forEach { run = applyRPr(run, it) }
             for (s in chain) {
                 state = applyPPr(state, s.el.child("pPr"))
                 run = applyRPr(run, s.el.child("rPr"))
@@ -658,7 +674,12 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                         (m.child("left") ?: m.child("start"))?.intAttr("w")?.let { ml = it / 20f }
                         (m.child("right") ?: m.child("end"))?.intAttr("w")?.let { mr = it / 20f }
                     }
-                    val ctx = TableCtx(conds.mapNotNull { it.child("rPr") }, conds.mapNotNull { it.child("pPr") })
+                    val ctx = TableCtx(
+                        rPrs = conds.mapNotNull { it.child("rPr") },
+                        pPrs = conds.mapNotNull { it.child("pPr") },
+                        styleRPrs = chain.mapNotNull { it.el.child("rPr") },
+                        stylePPrs = chain.mapNotNull { it.el.child("pPr") },
+                    )
                     cells.add(
                         WordTableCell(
                             blocks = blocks(tc.children, ctx),
@@ -687,7 +708,14 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                 "right", "end" -> HAlign.RIGHT
                 else -> HAlign.LEFT
             }
-            val indent = tblPr?.child("tblInd")?.intAttr("w")?.let { it / 20f } ?: 0f
+            var indent = 0f
+            for (s in chain) s.el.path("tblPr", "tblInd")?.intAttr("w")?.let { indent = it / 20f }
+            tblPr?.child("tblInd")?.intAttr("w")?.let { indent = it / 20f }
+            // Before Word 2013 (compatibilityMode < 15) the indent is measured to the text of
+            // the first cell, so the border sits one cell margin left of the text margin.
+            if (compatibilityMode < 15) {
+                indent -= rows.firstOrNull()?.cells?.firstOrNull()?.marginLeftPt ?: cellMarL
+            }
             return WordTable(rows, grid, jc, indent)
         }
     }
