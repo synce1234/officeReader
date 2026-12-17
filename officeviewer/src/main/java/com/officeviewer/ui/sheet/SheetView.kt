@@ -97,7 +97,8 @@ private const val BLACK = 0xFF000000.toInt()
 /** Shows a workbook like Excel: one sheet at a time with tabs at the bottom. */
 @Composable
 internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier) {
-    var index by rememberSaveable(book) { mutableIntStateOf(book.activeSheet.coerceIn(0, max(0, book.sheets.size - 1))) }
+    // Keyed by the sheet names, so the sheet shown stays when a preview is replaced by the full workbook.
+    var index by rememberSaveable(book.sheets.map { it.name }) { mutableIntStateOf(book.activeSheet.coerceIn(0, max(0, book.sheets.size - 1))) }
     Column(modifier.background(Color.White)) {
         if (book.sheets.isNotEmpty()) {
             key(index) { SheetCanvas(book.sheets[index], Modifier.weight(1f).fillMaxWidth()) }
@@ -219,10 +220,11 @@ private fun SheetCanvas(sheet: Sheet, modifier: Modifier) {
     val images = rememberImages(remember(sheet) { sheet.images.map { it.image }.distinct() })
     // Excel draws 1pt as 4/3 px at 100% zoom.
     val base = density * 4f / 3f
-    var zoom by remember(sheet) { mutableFloatStateOf(1f) }
-    var fitted by remember(sheet) { mutableStateOf(false) }
-    var scrollX by remember(sheet) { mutableFloatStateOf(0f) }
-    var scrollY by remember(sheet) { mutableFloatStateOf(0f) }
+    // Keyed by name: the full sheet that replaces a preview keeps the zoom and scroll position.
+    var zoom by remember(sheet.name) { mutableFloatStateOf(1f) }
+    var fitted by remember(sheet.name) { mutableStateOf(false) }
+    var scrollX by remember(sheet.name) { mutableFloatStateOf(0f) }
+    var scrollY by remember(sheet.name) { mutableFloatStateOf(0f) }
     val digits = max(3, (geo.nRows + 30).toString().length)
     val hdrW = digits * 5.6f + 8f
     val hdrH = 15f

@@ -1,6 +1,7 @@
 package com.officeviewer.internal.xlsx
 
 import com.officeviewer.OfficeReadException
+import com.officeviewer.ReadProgress
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.OpcPackage
@@ -9,6 +10,7 @@ import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.model.Chart
+import com.officeviewer.internal.xml.ByteXmlReader
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.BorderLine
@@ -22,9 +24,15 @@ import com.officeviewer.model.SheetCell
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import org.xmlpull.v1.XmlPullParser
+import java.util.concurrent.CancellationException
 
 /** Parses SpreadsheetML (XLSX). Worksheets and shared strings are streamed. */
-internal class XlsxParser(private val pkg: OpcPackage, private val main: String) {
+internal class XlsxParser(
+    private val pkg: OpcPackage,
+    private val main: String,
+    /** Hears how far reading has got, and gets a first look at a large active sheet. */
+    private val progress: ReadProgress? = null,
+) {
     private val theme = Theme.parse(pkg.xml(pkg.relByType(main, "/theme")))
     private var palette = Colors.PALETTE
     private val numFmts = HashMap<Int, String>()
@@ -37,20 +45,62 @@ internal class XlsxParser(private val pkg: OpcPackage, private val main: String)
         val wb = pkg.xml(main) ?: throw OfficeReadException("Missing $main")
         date1904 = wb.child("workbookPr")?.attr("date1904").let { it == "1" || it == "true" }
         readStyles(pkg.xml(pkg.relByType(main, "/styles")))
-        pkg.relByType(main, "/sharedStrings")?.let { readSharedStrings(it) }
+        val stringsPart = pkg.relByType(main, "/sharedStrings")
 
-        val sheets = ArrayList<Sheet>()
+        class Entry(val name: String, val part: String, val active: Boolean)
         val activeTab = wb.path("bookViews", "workbookView")?.intAttr("activeTab") ?: 0
-        var active = 0
+        val entries = ArrayList<Entry>()
         wb.child("sheets")?.children("sheet")?.forEachIndexed { index, s ->
             if (s.attr("state") == "hidden" || s.attr("state") == "veryHidden") return@forEachIndexed
             val rel = pkg.rels(main)[s.relAttr("id")] ?: return@forEachIndexed
             if (!rel.type.endsWith("/worksheet")) return@forEachIndexed
-            if (index == activeTab) active = sheets.size
-            sheets.add(readSheet(s.attr("name") ?: "Sheet${index + 1}", rel.target))
+            entries.add(Entry(s.attr("name") ?: "Sheet${index + 1}", rel.target, index == activeTab))
         }
-        if (sheets.isEmpty()) throw OfficeReadException("The workbook has no worksheets")
-        return Workbook(OfficeFormat.XLSX, sheets, active)
+        // Progress counts the bytes of the shared strings and the worksheets, the parts that take time.
+        totalBytes = (listOfNotNull(stringsPart) + entries.map { it.part }).sumOf { pkg.size(it) }.coerceAtLeast(1)
+        stringsPart?.let { readSharedStrings(it) }
+
+        if (entries.isEmpty()) throw OfficeReadException("The workbook has no worksheets")
+        val active = entries.indexOfFirst { it.active }.coerceAtLeast(0)
+        // The sheet shown first is read first, so a large one can be shown before the others are read.
+        val sheets = arrayOfNulls<Sheet>(entries.size)
+        val order = listOf(active) + entries.indices.filter { it != active }
+        for (i in order) {
+            val e = entries[i]
+            val preview: ((Sheet) -> Unit)? = if (i == active && pkg.size(e.part) >= PREVIEW_MIN_BYTES) {
+                { first ->
+                    val shown = entries.mapIndexed { k, other -> if (k == i) first else SheetBuilder(other.name).build() }
+                    progress?.onPreview(Workbook(OfficeFormat.XLSX, shown, active))
+                }
+            } else {
+                null
+            }
+            sheets[i] = readSheet(e.name, e.part, preview.takeIf { progress != null })
+        }
+        return Workbook(OfficeFormat.XLSX, sheets.map { it!! }, active)
+    }
+
+    // ---------------------------------------------------------------- progress
+
+    private var totalBytes = 1L
+    private var doneBytes = 0L
+    private var reported = -1f
+
+    /** Reports progress while a part is read, from the bytes read of it so far. */
+    private fun partProgress(): ((Long) -> Unit)? {
+        val p = progress ?: return null
+        val base = doneBytes
+        return { read ->
+            val f = ((base + read).toFloat() / totalBytes).coerceIn(0f, 1f)
+            if (f - reported >= 0.01f) {
+                reported = f
+                p.onProgress(f)
+            }
+        }
+    }
+
+    private fun partDone(part: String) {
+        doneBytes += pkg.size(part)
     }
 
     // ---------------------------------------------------------------- styles
@@ -179,6 +229,48 @@ internal class XlsxParser(private val pkg: OpcPackage, private val main: String)
     // ---------------------------------------------------------------- shared strings
 
     private fun readSharedStrings(part: String) {
+        try {
+            readSharedStringsFast(part)
+        } catch (e: OfficeReadException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            sharedStrings.clear()
+            readSharedStringsPull(part)
+        }
+        partDone(part)
+    }
+
+    private fun readSharedStringsFast(part: String) {
+        val input = pkg.open(part) ?: return
+        input.use {
+            val x = ByteXmlReader(it, partProgress())
+            val sb = StringBuilder()
+            var inSi = false
+            var inT = false
+            var skipDepth = 0
+            while (true) {
+                when (x.next()) {
+                    ByteXmlReader.START -> when {
+                        x.isName(SI) -> { inSi = true; sb.setLength(0) }
+                        x.isName(RPH) || x.isName(PHONETIC_PR) -> skipDepth++
+                        x.isName(T) -> inT = inSi && skipDepth == 0
+                    }
+                    ByteXmlReader.TEXT -> if (inT) sb.append(x.text())
+                    ByteXmlReader.END -> when {
+                        x.isName(SI) -> { sharedStrings.add(unescape(sb.toString())); inSi = false }
+                        x.isName(RPH) || x.isName(PHONETIC_PR) -> skipDepth--
+                        x.isName(T) -> inT = false
+                    }
+                    ByteXmlReader.EOF -> return
+                }
+            }
+        }
+    }
+
+    /** The XmlPullParser reader, for parts the fast reader cannot read (UTF-16). */
+    private fun readSharedStringsPull(part: String) {
         pkg.open(part)?.use { input ->
             val p = Xml.newParser(input)
             val sb = StringBuilder()
@@ -207,7 +299,119 @@ internal class XlsxParser(private val pkg: OpcPackage, private val main: String)
 
     // ---------------------------------------------------------------- worksheet
 
-    private fun readSheet(name: String, part: String): Sheet {
+    /** Reads a worksheet; [preview] gets the first [PREVIEW_ROWS] rows as soon as they are read. */
+    private fun readSheet(name: String, part: String, preview: ((Sheet) -> Unit)? = null): Sheet {
+        val sheet = try {
+            readSheetFast(name, part, preview)
+        } catch (e: OfficeReadException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            readSheetPull(name, part)
+        }
+        partDone(part)
+        return sheet
+    }
+
+    private fun readSheetFast(name: String, part: String, preview: ((Sheet) -> Unit)?): Sheet {
+        val b = SheetBuilder(name)
+        var drawingId: String? = null
+        pkg.open(part)?.use { input ->
+            val x = ByteXmlReader(input, partProgress())
+            var row = -1
+            var nextCol = 0
+            var cellRow = -1
+            var cellCol = -1
+            var cellType: String? = null
+            var cellStyle = 0
+            var value: String? = null
+            var inlineText: StringBuilder? = null
+            var inV = false
+            var inIsT = false
+            var rowsRead = 0
+            loop@ while (true) {
+                when (x.next()) {
+                    ByteXmlReader.START -> when {
+                        x.isName(C) -> {
+                            val ref = x.attrCellRef(R)
+                            if (ref >= 0) {
+                                cellRow = (ref ushr 32).toInt()
+                                cellCol = ref.toInt()
+                            } else {
+                                cellRow = row
+                                cellCol = nextCol
+                            }
+                            val ti = x.attrIndex(T, TYPE_BYTES)
+                            cellType = when (ti) {
+                                ByteXmlReader.MISSING -> null
+                                ByteXmlReader.OTHER -> x.attr(T)
+                                else -> TYPES[ti]
+                            }
+                            cellStyle = x.attrInt(S).coerceAtLeast(0)
+                            value = null
+                            inlineText = null
+                        }
+                        x.isName(V) -> inV = true
+                        x.isName(ROW) -> {
+                            val r = x.attrInt(R)
+                            row = if (r > 0) r - 1 else row + 1
+                            nextCol = 0
+                            val hidden = x.attr(HIDDEN).let { it == "1" || it == "true" }
+                            b.setRowHeight(row, x.attr(HT)?.toFloatOrNull(), hidden)
+                        }
+                        x.isName(IS) -> inlineText = StringBuilder()
+                        x.isName(T) -> if (inlineText != null) inIsT = true
+                        x.isName(SHEET_FORMAT_PR) -> {
+                            x.attr(DEFAULT_ROW_HEIGHT)?.toFloatOrNull()?.let { b.defaultRowHeightPt = it }
+                            val dcw = x.attr(DEFAULT_COL_WIDTH)?.toFloatOrNull()
+                            if (dcw != null) {
+                                b.defaultColWidthPt = SheetBuilder.charsToPt(dcw)
+                            } else {
+                                x.attr(BASE_COL_WIDTH)?.toFloatOrNull()?.let {
+                                    b.defaultColWidthPt = SheetBuilder.charsToPt(it + 0.43f + 5f / 7f)
+                                }
+                            }
+                        }
+                        x.isName(SHEET_VIEW) ->
+                            if (x.attr(SHOW_GRID_LINES).let { it == "0" || it == "false" }) b.showGridLines = false
+                        x.isName(COL) -> {
+                            val min = x.attr(MIN)?.toIntOrNull() ?: 1
+                            val max = (x.attr(MAX)?.toIntOrNull() ?: min).coerceAtMost(min + 2000)
+                            val w = x.attr(WIDTH)?.toFloatOrNull()
+                            val hidden = x.attr(HIDDEN).let { it == "1" || it == "true" }
+                            val pt = if (w != null) SheetBuilder.charsToPt(w) else b.defaultColWidthPt
+                            for (c in min..max) b.setColumnWidth(c - 1, pt, hidden)
+                        }
+                        x.isName(MERGE_CELL) -> x.attr(REF)?.let { SheetBuilder.parseRange(it) }?.let { b.addMerge(it) }
+                        x.isName(DRAWING) -> drawingId = x.prefixedAttr(ID)
+                    }
+                    ByteXmlReader.TEXT -> {
+                        if (inV) value = value?.let { it + x.text() } ?: x.text()
+                        if (inIsT) inlineText?.append(x.text())
+                    }
+                    ByteXmlReader.END -> when {
+                        x.isName(V) -> inV = false
+                        x.isName(T) -> inIsT = false
+                        x.isName(ROW) -> if (++rowsRead == PREVIEW_ROWS && preview != null) preview(b.build())
+                        x.isName(C) -> {
+                            if (cellRow >= 0) {
+                                b.addCell(cellRow, cellCol, makeCell(cellType, cellStyle, value, inlineText?.toString()))
+                                nextCol = cellCol + 1
+                            }
+                            cellRow = -1
+                        }
+                    }
+                    ByteXmlReader.EOF -> break@loop
+                }
+            }
+        }
+        drawingId?.let { readDrawing(pkg.relTarget(part, it), b) }
+        return b.build()
+    }
+
+    /** The XmlPullParser reader, for parts the fast reader cannot read (UTF-16). */
+    private fun readSheetPull(name: String, part: String): Sheet {
         val b = SheetBuilder(name)
         var drawingId: String? = null
         pkg.open(part)?.use { input ->
@@ -322,7 +526,7 @@ internal class XlsxParser(private val pkg: OpcPackage, private val main: String)
             "e" -> SheetCell(v ?: "#N/A", CellKind.ERROR, style)
             "d" -> SheetCell(v ?: "", CellKind.TEXT, style)
             else -> {
-                val d = v?.trim()?.toDoubleOrNull()
+                val d = NumberFormatter.parseNumber(v)
                 if (d == null) {
                     SheetCell("", CellKind.EMPTY, style)
                 } else {
@@ -392,6 +596,39 @@ internal class XlsxParser(private val pkg: OpcPackage, private val main: String)
     }
 
     companion object {
+        private val TYPES = arrayOf("s", "n", "inlineStr", "str", "b", "e", "d")
+        private val TYPE_BYTES = Array(TYPES.size) { ByteXmlReader.name(TYPES[it]) }
+        private val C = ByteXmlReader.name("c")
+        private val V = ByteXmlReader.name("v")
+        private val R = ByteXmlReader.name("r")
+        private val S = ByteXmlReader.name("s")
+        private val T = ByteXmlReader.name("t")
+        private val ROW = ByteXmlReader.name("row")
+        private val IS = ByteXmlReader.name("is")
+        private val SI = ByteXmlReader.name("si")
+        private val RPH = ByteXmlReader.name("rPh")
+        private val PHONETIC_PR = ByteXmlReader.name("phoneticPr")
+        private val HT = ByteXmlReader.name("ht")
+        private val HIDDEN = ByteXmlReader.name("hidden")
+        private val SHEET_FORMAT_PR = ByteXmlReader.name("sheetFormatPr")
+        private val DEFAULT_ROW_HEIGHT = ByteXmlReader.name("defaultRowHeight")
+        private val DEFAULT_COL_WIDTH = ByteXmlReader.name("defaultColWidth")
+        private val BASE_COL_WIDTH = ByteXmlReader.name("baseColWidth")
+        private val SHEET_VIEW = ByteXmlReader.name("sheetView")
+        private val SHOW_GRID_LINES = ByteXmlReader.name("showGridLines")
+        private val COL = ByteXmlReader.name("col")
+        private val MIN = ByteXmlReader.name("min")
+        private val MAX = ByteXmlReader.name("max")
+        private val WIDTH = ByteXmlReader.name("width")
+        private val MERGE_CELL = ByteXmlReader.name("mergeCell")
+        private val REF = ByteXmlReader.name("ref")
+        private val DRAWING = ByteXmlReader.name("drawing")
+        private val ID = ByteXmlReader.name("id")
+
+        /** A worksheet part this large is shown after its first [PREVIEW_ROWS] rows are read. */
+        private const val PREVIEW_MIN_BYTES = 2L shl 20
+        private const val PREVIEW_ROWS = 200
+
         private const val EMU_PER_PT = 12700f
         private val ESCAPE = Regex("_x([0-9A-Fa-f]{4})_")
 

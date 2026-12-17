@@ -32,6 +32,9 @@ internal class OpcPackage(file: File) : Closeable {
         return LimitedInputStream(zip.getInputStream(e), MAX_PART_BYTES)
     }
 
+    /** Uncompressed size of a part in bytes, 0 when missing or unknown. */
+    fun size(part: String): Long = entries[part.trimStart('/').lowercase()]?.size?.coerceAtLeast(0) ?: 0
+
     fun bytes(part: String): ByteArray? = open(part)?.use { it.readBytes() }
 
     /** Parsed XML of a part, cached. */

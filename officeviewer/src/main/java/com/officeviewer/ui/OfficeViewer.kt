@@ -8,6 +8,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import com.officeviewer.ReadProgress
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,7 +59,11 @@ import java.io.File
 
 /** What [OfficeViewer] shows while it reads a file. */
 sealed interface OfficeLoadState {
-    data object Loading : OfficeLoadState
+    /** Reading; [progress] is the share read so far, from 0 to 1, or null while not known. */
+    data class Loading(val progress: Float? = null) : OfficeLoadState
+
+    /** The first part of a large document, shown while the rest is read. */
+    data class Preview(val document: OfficeDocument, val progress: Float) : OfficeLoadState
     data class Loaded(val document: OfficeDocument) : OfficeLoadState
     data class Failed(val error: Throwable) : OfficeLoadState
 }
@@ -65,22 +75,24 @@ sealed interface OfficeLoadState {
 class PasswordRequest(val wrongPassword: Boolean, val submit: (String) -> Unit)
 
 /**
- * Reads the Office file at [uri] in the background and shows it. A password-protected file
+ * Reads the Office file at [uri] in the background and shows it. While reading, [loading] gets
+ * the share read so far (null while not known). A large workbook shows its first rows as soon as
+ * they are read, with a thin progress bar on top until the rest is read. A password-protected file
  * shows [passwordPrompt]; the password is kept in memory only while this viewer is shown.
  */
 @Composable
 fun OfficeViewer(
     uri: Uri,
     modifier: Modifier = Modifier,
-    loading: @Composable () -> Unit = { DefaultLoading() },
+    loading: @Composable (progress: Float?) -> Unit = { DefaultLoading(it) },
     error: @Composable (Throwable) -> Unit = { DefaultError(it) },
     passwordPrompt: @Composable (PasswordRequest) -> Unit = { DefaultPasswordPrompt(it) },
 ) {
     val context = LocalContext.current.applicationContext
     var attempt by remember(uri) { mutableStateOf(PasswordAttempt()) }
-    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading, uri, attempt) {
-        value = OfficeLoadState.Loading
-        value = load { OfficeReader.read(context, uri, attempt.password) }
+    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), uri, attempt) {
+        value = OfficeLoadState.Loading()
+        value = load({ value = it }) { OfficeReader.read(context, uri, attempt.password, it) }
     }
     OfficeViewerContent(state, modifier, loading, error, passwordPrompt) { attempt = attempt.next(it) }
 }
@@ -90,14 +102,14 @@ fun OfficeViewer(
 fun OfficeViewer(
     file: File,
     modifier: Modifier = Modifier,
-    loading: @Composable () -> Unit = { DefaultLoading() },
+    loading: @Composable (progress: Float?) -> Unit = { DefaultLoading(it) },
     error: @Composable (Throwable) -> Unit = { DefaultError(it) },
     passwordPrompt: @Composable (PasswordRequest) -> Unit = { DefaultPasswordPrompt(it) },
 ) {
     var attempt by remember(file) { mutableStateOf(PasswordAttempt()) }
-    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading, file, attempt) {
-        value = OfficeLoadState.Loading
-        value = load { OfficeReader.read(file, attempt.password) }
+    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), file, attempt) {
+        value = OfficeLoadState.Loading()
+        value = load({ value = it }) { OfficeReader.read(file, attempt.password, it) }
     }
     OfficeViewerContent(state, modifier, loading, error, passwordPrompt) { attempt = attempt.next(it) }
 }
@@ -107,9 +119,30 @@ private class PasswordAttempt(val password: String? = null, val count: Int = 0) 
     fun next(password: String) = PasswordAttempt(password, count + 1)
 }
 
-private suspend fun load(read: () -> OfficeDocument): OfficeLoadState = withContext(Dispatchers.IO) {
+/**
+ * Reads on the IO dispatcher, passing progress and a preview to [show] on the way. Once the
+ * viewer stops waiting (another file, or it left the screen), the next progress call stops the read.
+ */
+private suspend fun load(
+    show: (OfficeLoadState) -> Unit,
+    read: (ReadProgress) -> OfficeDocument,
+): OfficeLoadState = withContext(Dispatchers.IO) {
+    val job = coroutineContext.job
+    var preview: OfficeDocument? = null
+    val progress = object : ReadProgress {
+        override fun onProgress(fraction: Float) {
+            job.ensureActive()
+            show(preview?.let { OfficeLoadState.Preview(it, fraction) } ?: OfficeLoadState.Loading(fraction))
+        }
+
+        override fun onPreview(document: OfficeDocument) {
+            job.ensureActive()
+            preview = document
+            show(OfficeLoadState.Preview(document, 0f))
+        }
+    }
     try {
-        OfficeLoadState.Loaded(read())
+        OfficeLoadState.Loaded(read(progress))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
@@ -121,13 +154,35 @@ private suspend fun load(read: () -> OfficeDocument): OfficeLoadState = withCont
 private fun OfficeViewerContent(
     state: OfficeLoadState,
     modifier: Modifier,
-    loading: @Composable () -> Unit,
+    loading: @Composable (Float?) -> Unit,
     error: @Composable (Throwable) -> Unit,
     passwordPrompt: @Composable (PasswordRequest) -> Unit,
     onPassword: (String) -> Unit,
 ) {
+    // A preview and the full document are shown from the same place, so the view keeps its
+    // scroll position and zoom when the full document replaces the preview.
+    val document = when (state) {
+        is OfficeLoadState.Preview -> state.document
+        is OfficeLoadState.Loaded -> state.document
+        else -> null
+    }
+    if (document != null) {
+        Box(modifier) {
+            OfficeDocumentView(document, Modifier.fillMaxSize())
+            if (state is OfficeLoadState.Preview) {
+                LinearProgressIndicator(
+                    progress = { state.progress },
+                    modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.TopCenter),
+                    color = Color(0xFF107C41),
+                    trackColor = Color(0x33107C41),
+                    drawStopIndicator = {},
+                )
+            }
+        }
+        return
+    }
     when (state) {
-        OfficeLoadState.Loading -> Box(modifier, contentAlignment = Alignment.Center) { loading() }
+        is OfficeLoadState.Loading -> Box(modifier, contentAlignment = Alignment.Center) { loading(state.progress) }
         is OfficeLoadState.Failed -> Box(modifier, contentAlignment = Alignment.Center) {
             when ((state.error as? OfficeReadException)?.reason) {
                 Reason.PASSWORD_PROTECTED -> passwordPrompt(PasswordRequest(false, onPassword))
@@ -135,7 +190,7 @@ private fun OfficeViewerContent(
                 else -> error(state.error)
             }
         }
-        is OfficeLoadState.Loaded -> OfficeDocumentView(state.document, modifier)
+        else -> Unit
     }
 }
 
@@ -150,8 +205,24 @@ fun OfficeDocumentView(document: OfficeDocument, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun DefaultLoading() {
-    CircularProgressIndicator()
+private fun DefaultLoading(progress: Float?) {
+    if (progress == null) {
+        CircularProgressIndicator()
+        return
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Đang mở tệp…", fontSize = 14.sp, color = Color(0xFF606060))
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.padding(top = 12.dp).width(220.dp),
+        )
+        Text(
+            "${(progress * 100).toInt()}%",
+            fontSize = 13.sp,
+            color = Color(0xFF808080),
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
 }
 
 @Composable

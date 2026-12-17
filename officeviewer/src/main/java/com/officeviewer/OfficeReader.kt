@@ -65,6 +65,23 @@ class OfficeReadException(
 }
 
 /**
+ * Hears how far [OfficeReader] has got, on the reading thread. For now only XLSX workbooks
+ * report; other files are read without calls. Throw from a call to stop reading: the exception
+ * ends the read (a [java.util.concurrent.CancellationException] is thrown as it is).
+ */
+fun interface ReadProgress {
+    /** The share of the file read so far, from 0 to 1. */
+    fun onProgress(fraction: Float)
+
+    /**
+     * A first look at a large document while the rest is read: for a workbook, the first rows of
+     * the sheet shown first, with its other sheets still empty. The full document follows as the
+     * read's result.
+     */
+    fun onPreview(document: OfficeDocument) {}
+}
+
+/**
  * Reads DOCX, XLSX, PPTX and the legacy DOC, XLS and PPT formats into an [OfficeDocument].
  * Reading is blocking: call it off the main thread.
  */
@@ -73,10 +90,11 @@ object OfficeReader {
     /**
      * Reads a local file. The format is detected from the file content, not its name.
      * [password] opens a password-protected DOCX, XLSX or PPTX; it is ignored for other files.
+     * [progress] hears how far reading has got.
      */
     @JvmOverloads
     @Throws(OfficeReadException::class)
-    fun read(file: File, password: String? = null): OfficeDocument {
+    fun read(file: File, password: String? = null, progress: ReadProgress? = null): OfficeDocument {
         val head = ByteArray(HEAD_BYTES)
         val n = try {
             RandomAccessFile(file, "r").use { it.read(head) }
@@ -88,14 +106,16 @@ object OfficeReader {
         if (n < 8) throw OfficeReadException("The file is empty or too short", reason = Reason.EMPTY)
         return try {
             when {
-                head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> readPackage(file)
-                head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(file, password)
+                head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> readPackage(file, progress)
+                head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(file, password, progress)
                 else -> {
                     val actual = FormatSniffer.sniff(head.copyOf(n))
                     throw OfficeReadException("Not an Office file (${actual ?: "unknown"})", null, Reason.NOT_OFFICE, actual)
                 }
             }
         } catch (e: OfficeReadException) {
+            throw e
+        } catch (e: java.util.concurrent.CancellationException) {
             throw e
         } catch (e: OutOfMemoryError) {
             throw OfficeReadException("The file is too large to open", e, Reason.TOO_LARGE)
@@ -107,7 +127,7 @@ object OfficeReader {
     /** Copies the stream to a temporary file in [tempDir], reads it, then deletes the copy. */
     @JvmOverloads
     @Throws(OfficeReadException::class)
-    fun read(input: InputStream, tempDir: File, password: String? = null): OfficeDocument {
+    fun read(input: InputStream, tempDir: File, password: String? = null, progress: ReadProgress? = null): OfficeDocument {
         val tmp = File.createTempFile("office", ".tmp", tempDir)
         try {
             try {
@@ -115,7 +135,7 @@ object OfficeReader {
             } catch (e: IOException) {
                 throw OfficeReadException("Cannot copy the file: ${e.message}", e, Reason.CANNOT_OPEN)
             }
-            return read(tmp, password)
+            return read(tmp, password, progress)
         } finally {
             tmp.delete()
         }
@@ -124,8 +144,8 @@ object OfficeReader {
     /** Reads a content:// or file:// Uri, for example one returned by the system file picker. */
     @JvmOverloads
     @Throws(OfficeReadException::class)
-    fun read(context: Context, uri: Uri, password: String? = null): OfficeDocument {
-        if (uri.scheme == "file") uri.path?.let { return read(File(it), password) }
+    fun read(context: Context, uri: Uri, password: String? = null, progress: ReadProgress? = null): OfficeDocument {
+        if (uri.scheme == "file") uri.path?.let { return read(File(it), password, progress) }
         val input = try {
             context.contentResolver.openInputStream(uri)
         } catch (e: IOException) {
@@ -133,10 +153,10 @@ object OfficeReader {
         } catch (e: SecurityException) {
             throw OfficeReadException("No permission to read $uri", e, Reason.CANNOT_OPEN)
         } ?: throw OfficeReadException("Cannot open $uri", reason = Reason.CANNOT_OPEN)
-        return input.use { read(it, context.cacheDir, password) }
+        return input.use { read(it, context.cacheDir, password, progress) }
     }
 
-    private fun readPackage(file: File): OfficeDocument = OpcPackage(file).use { pkg ->
+    private fun readPackage(file: File, progress: ReadProgress?): OfficeDocument = OpcPackage(file).use { pkg ->
         val main = pkg.mainPart()
         when {
             main == null -> {
@@ -144,16 +164,16 @@ object OfficeReader {
                 throw OfficeReadException("Not an Office document ($actual)", null, Reason.NOT_OFFICE, actual)
             }
             main.startsWith("word/") -> DocxParser(pkg, main).parse()
-            main.startsWith("xl/") -> XlsxParser(pkg, main).parse()
+            main.startsWith("xl/") -> XlsxParser(pkg, main, progress).parse()
             main.startsWith("ppt/") -> PptxParser(pkg, main).parse()
             else -> throw OfficeReadException("Unsupported Office package: $main", reason = Reason.NOT_OFFICE)
         }
     }
 
-    private fun readCompound(file: File, password: String?): OfficeDocument {
+    private fun readCompound(file: File, password: String?, progress: ReadProgress?): OfficeDocument {
         val cf = CompoundFile(file.readBytes())
         return when {
-            cf.has("EncryptedPackage") -> readEncrypted(cf, password)
+            cf.has("EncryptedPackage") -> readEncrypted(cf, password, progress)
             cf.has("WordDocument") -> DocParser(cf).parse()
             cf.has("Workbook") || cf.has("Book") -> XlsParser(cf).parse()
             cf.has("PowerPoint Document") -> PptParser(cf).parse()
@@ -165,7 +185,7 @@ object OfficeReader {
      * A password-protected DOCX, XLSX or PPTX. The decrypted ZIP is written to a temporary file
      * in the app's cache directory (java.io.tmpdir), read, and deleted straight away.
      */
-    private fun readEncrypted(cf: CompoundFile, password: String?): OfficeDocument {
+    private fun readEncrypted(cf: CompoundFile, password: String?, progress: ReadProgress?): OfficeDocument {
         if (password.isNullOrEmpty()) {
             throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
         }
@@ -177,7 +197,7 @@ object OfficeReader {
         val tmp = File.createTempFile("office", ".tmp")
         try {
             tmp.writeBytes(zip)
-            return readPackage(tmp)
+            return readPackage(tmp, progress)
         } finally {
             tmp.delete()
         }

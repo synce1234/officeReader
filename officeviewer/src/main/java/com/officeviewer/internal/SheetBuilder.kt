@@ -14,10 +14,11 @@ import java.util.TreeMap
 
 /** Collects cells and sizes while a sheet is parsed, then builds an immutable [Sheet]. */
 internal class SheetBuilder(private val name: String) {
-    private val rows = TreeMap<Int, TreeMap<Int, SheetCell>>()
+    private val rows = HashMap<Int, RowCells>()
+    private var lastRowIndex = -1
+    private var lastRow: RowCells? = null
     private val colWidths = HashMap<Int, Float>()
     private val rowHeights = HashMap<Int, Float>()
-    private val rowFont = HashMap<Int, Float>()
     private val hiddenCols = HashSet<Int>()
     private val hiddenRows = HashSet<Int>()
     private val merges = ArrayList<CellRange>()
@@ -51,12 +52,48 @@ internal class SheetBuilder(private val name: String) {
         if (row < 0 || col < 0 || row >= MAX_ROWS || col >= MAX_COLS) return
         val visible = cell.kind != CellKind.EMPTY || cell.style.fill != null || hasBorder(cell.style)
         if (!visible) return
-        rows.getOrPut(row) { TreeMap() }[col] = cell
+        val cells = if (row == lastRowIndex) lastRow!! else rows.getOrPut(row) { RowCells() }.also {
+            lastRowIndex = row
+            lastRow = it
+        }
+        cells.put(col, cell)
         if (row > maxRow) maxRow = row
         if (col > maxCol) maxCol = col
-        if (cell.kind != CellKind.EMPTY) {
-            val f = cell.style.fontSizePt
-            if (f > (rowFont[row] ?: 0f)) rowFont[row] = f
+        if (cell.kind != CellKind.EMPTY && cell.style.fontSizePt > cells.maxFont) cells.maxFont = cell.style.fontSizePt
+    }
+
+    /** The cells of one row, kept in the order they come: by column in files Excel writes. */
+    private class RowCells {
+        private var cols = IntArray(8)
+        private var cells = arrayOfNulls<SheetCell>(8)
+        private var size = 0
+        private var sorted = true
+        var maxFont = 0f
+
+        fun put(col: Int, cell: SheetCell) {
+            if (size > 0 && col <= cols[size - 1]) {
+                if (col == cols[size - 1]) {
+                    cells[size - 1] = cell
+                    return
+                }
+                sorted = false
+            }
+            if (size == cols.size) {
+                cols = cols.copyOf(size * 2)
+                cells = cells.copyOf(size * 2)
+            }
+            cols[size] = col
+            cells[size] = cell
+            size++
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun toRow(): SheetRow {
+            if (sorted) return SheetRow(cols.copyOf(size), cells.copyOf(size) as Array<SheetCell>)
+            // Out of order: sort by column; a later cell for the same column wins.
+            val byCol = TreeMap<Int, SheetCell>()
+            for (i in 0 until size) byCol[cols[i]] = cells[i]!!
+            return SheetRow(byCol.keys.toIntArray(), byCol.values.toTypedArray())
         }
     }
 
@@ -92,12 +129,12 @@ internal class SheetBuilder(private val name: String) {
         val colCount = (maxCol + 1).coerceAtLeast(1)
         val widths = FloatArray(colCount) { c -> if (c in hiddenCols) 0f else colWidths[c] ?: defaultColWidthPt }
         val heights = FloatArray(rowCount) { r ->
-            if (r in hiddenRows) 0f else rowHeights[r] ?: maxOf(defaultRowHeightPt, (rowFont[r] ?: 0f) * 1.32f)
+            if (r in hiddenRows) 0f else rowHeights[r] ?: maxOf(defaultRowHeightPt, (rows[r]?.maxFont ?: 0f) * 1.32f)
         }
         val arr = arrayOfNulls<SheetRow>(rowCount)
         for ((r, cells) in rows) {
             if (r >= rowCount) continue
-            arr[r] = SheetRow(cells.keys.toIntArray(), cells.values.toTypedArray())
+            arr[r] = cells.toRow()
         }
         fun x(col: Int): Float {
             var s = 0f

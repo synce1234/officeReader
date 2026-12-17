@@ -53,6 +53,29 @@ Hoặc đọc trực tiếp: `OfficeReader.read(file, password = "...")`. Việc
 Mật khẩu chỉ nằm trong bộ nhớ khi trình xem đang mở. Nội dung giải mã được ghi tạm vào thư mục cache của app
 trong lúc đọc rồi xoá ngay.
 
+### Bảng tính lớn
+
+Trong lúc đọc, `OfficeViewer` hiện thanh tiến trình kèm phần trăm. `loading` nhận tiến độ từ 0 đến 1, hoặc `null`
+khi chưa biết, để tự làm giao diện chờ:
+
+```kotlin
+OfficeViewer(uri, loading = { progress -> /* progress: Float? */ })
+```
+
+Với trang tính lớn (phần XML của trang trên 2 MB), trang đang mở được đọc trước, và 200 dòng đầu hiện ngay khi đọc xong.
+Một thanh tiến trình mảnh nằm ở mép trên cho tới khi đọc hết. Khi bảng đầy đủ thay vào, vị trí cuộn và mức phóng
+được giữ nguyên. Tệp 50.000 dòng × 10 cột hiện trang đầu sau khoảng 0,25 giây và đọc xong sau khoảng 1,6 giây trên
+máy ảo (bản release).
+
+Khi tự đọc, truyền `ReadProgress` để nhận tiến độ và bản xem trước. Ném lỗi trong `onProgress` để dừng đọc giữa chừng:
+
+```kotlin
+OfficeReader.read(file, progress = object : ReadProgress {
+    override fun onProgress(fraction: Float) { /* luồng nền */ }
+    override fun onPreview(document: OfficeDocument) { /* các dòng đầu của trang đang mở */ }
+})
+```
+
 ## Phông chữ
 
 Android không có sẵn Calibri, Cambria, Times New Roman… Thư viện thay bằng phông gần nhất và chỉnh độ rộng chữ

@@ -15,6 +15,56 @@ internal object NumberFormatter {
 
     fun builtin(id: Int): String? = BUILTIN[id]
 
+    /**
+     * Reads a number as stored in a cell ("42", "-0.5", "1.2E-3"), or null. Much faster than
+     * String.toDoubleOrNull, which checks every string with a regular expression first.
+     */
+    fun parseNumber(s0: String?): Double? {
+        val s = s0?.trim() ?: return null
+        val n = s.length
+        if (n == 0) return null
+        var i = 0
+        val neg = s[0] == '-'
+        if (neg || s[0] == '+') i++
+        var mant = 0L
+        var significant = 0
+        var anyDigit = false
+        var scale = 0
+        var seenDot = false
+        while (i < n) {
+            val c = s[i]
+            if (c in '0'..'9') {
+                anyDigit = true
+                if (mant != 0L || c != '0') significant++
+                if (significant > 18) return slowParse(s)
+                mant = mant * 10 + (c - '0')
+                if (seenDot) scale++
+                i++
+            } else if (c == '.' && !seenDot) {
+                seenDot = true
+                i++
+            } else {
+                break
+            }
+        }
+        if (i < n) return slowParse(s) // an exponent, or not a number
+        if (!anyDigit) return null
+        // Exact: the digits fit in a double's 53 bits and the scale in its exact powers of ten.
+        if (mant < (1L shl 53) && scale <= 22) {
+            val v = if (scale == 0) mant.toDouble() else mant.toDouble() / POW10[scale]
+            return if (neg) -v else v
+        }
+        return slowParse(s)
+    }
+
+    private fun slowParse(s: String): Double? = try {
+        java.lang.Double.parseDouble(s)
+    } catch (e: NumberFormatException) {
+        null
+    }
+
+    private val POW10 = DoubleArray(23) { 10.0.pow(it) }
+
     private val BUILTIN = mapOf(
         0 to "General", 1 to "0", 2 to "0.00", 3 to "#,##0", 4 to "#,##0.00",
         5 to "\$#,##0_);(\$#,##0)", 6 to "\$#,##0_);[Red](\$#,##0)",
@@ -40,30 +90,56 @@ internal object NumberFormatter {
     /** Applies the text section (4th, or a lone section containing @) to a string value. */
     fun formatText(text: String, fmt: String?): String {
         if (fmt == null) return text
-        val sections = splitSections(fmt)
+        val sections = compile(fmt).sections
         val sec = when {
             sections.size >= 4 -> sections[3]
-            sections.size == 1 && sections[0].contains('@') -> sections[0]
+            sections.size == 1 && sections[0].raw.contains('@') -> sections[0]
             else -> return text
         }
-        return renderLiteral(stripBrackets(sec).first, text)
+        return renderLiteral(sec.body, text)
+    }
+
+    /** One section of a format code, parsed once. */
+    private class Section(val raw: String, val cond: Cond?, val body: String, val color: Int?, elapsed: Boolean) {
+        val general = body.trim().equals("General", true)
+        val date = !general && (elapsed || isDate(body))
+    }
+
+    private class Compiled(val sections: List<Section>) {
+        val hasConds = sections.any { it.cond != null }
+    }
+
+    /** Format codes already parsed: a sheet uses a few codes for many cells. */
+    private val compiled = java.util.concurrent.ConcurrentHashMap<String, Compiled>()
+
+    private fun compile(fmt: String): Compiled {
+        compiled[fmt]?.let { return it }
+        val c = Compiled(
+            splitSections(fmt).map { sec ->
+                val (body, color, elapsed) = stripBrackets(sec)
+                Section(sec, parseCondition(sec), body, color, elapsed)
+            },
+        )
+        if (compiled.size > 2000) compiled.clear()
+        compiled[fmt] = c
+        return c
     }
 
     fun format(value: Double, fmt0: String?, date1904: Boolean = false): Result {
         val fmt = fmt0?.takeIf { it.isNotBlank() } ?: "General"
         if (value.isNaN() || value.isInfinite()) return Result("#NUM!", null)
-        val sections = splitSections(fmt)
+        val c = compile(fmt)
+        val sections = c.sections
 
         // Pick the section: explicit conditions, else positive;negative;zero.
-        val section: String
+        val section: Section
         var v = value
         var addMinus = false
-        val conds = sections.map { parseCondition(it) }
-        if (conds.any { it != null }) {
-            val idx = sections.indices.firstOrNull { i -> conds[i]?.let { test(it, value) } ?: false }
-                ?: sections.indices.firstOrNull { conds[it] == null } ?: 0
+        if (c.hasConds) {
+            val idx = sections.indices.firstOrNull { i -> sections[i].cond?.let { test(it, value) } ?: false }
+                ?: sections.indices.firstOrNull { sections[it].cond == null } ?: 0
             section = sections[idx]
-            if (value < 0 && conds[idx] == null) addMinus = true
+            if (value < 0 && section.cond == null) addMinus = true
             v = abs(value)
         } else {
             when {
@@ -75,14 +151,13 @@ internal object NumberFormatter {
                 }
             }
         }
-        val (body, color, elapsed) = stripBrackets(section)
         val text = when {
-            body.trim().equals("General", true) -> general(v)
-            isDate(body) || elapsed -> formatDate(v, body, date1904)
-            else -> formatNumber(v, body)
+            section.general -> general(v)
+            section.date -> formatDate(v, section.body, date1904)
+            else -> formatNumber(v, section.body)
         }
         val minus = addMinus && text.any { it in '1'..'9' }
-        return Result(if (minus) "-$text" else text, color)
+        return Result(if (minus) "-$text" else text, section.color)
     }
 
     fun isDateFormat(fmt: String?): Boolean {
@@ -119,8 +194,11 @@ internal object NumberFormatter {
 
     private class Cond(val op: String, val v: Double)
 
+    private val CONDITION = Regex("\\[(<=|>=|<>|<|>|=)(-?[0-9.]+)]")
+    private val ELAPSED = Regex("h+|m+|s+")
+
     private fun parseCondition(sec: String): Cond? {
-        val m = Regex("\\[(<=|>=|<>|<|>|=)(-?[0-9.]+)]").find(sec) ?: return null
+        val m = CONDITION.find(sec) ?: return null
         return Cond(m.groupValues[1], m.groupValues[2].toDoubleOrNull() ?: return null)
     }
 
@@ -152,7 +230,7 @@ internal object NumberFormatter {
                 when {
                     COLORS.containsKey(low) -> color = COLORS[low]
                     low.startsWith("color") -> low.removePrefix("color").toIntOrNull()?.let { color = Colors.indexed(it + 7) }
-                    low.matches(Regex("h+|m+|s+")) -> { elapsed = true; sb.append('[').append(inner).append(']') }
+                    low.matches(ELAPSED) -> { elapsed = true; sb.append('[').append(inner).append(']') }
                     inner.startsWith("$") -> {
                         val sym = inner.substring(1).substringBefore('-')
                         if (sym.isNotEmpty()) sb.append('"').append(sym).append('"')
@@ -189,6 +267,8 @@ internal object NumberFormatter {
     fun general(v: Double): String {
         if (v == 0.0) return "0"
         val a = abs(v)
+        // Whole numbers below 1E+11 show all their digits.
+        if (a < 1e11 && v == floor(v)) return v.toLong().toString()
         if (a >= 1e11 || a < 1e-9) {
             var exp = floor(log10(a)).toInt()
             var mant = BigDecimal(v / 10.0.pow(exp)).setScale(5, RoundingMode.HALF_UP)
@@ -201,6 +281,15 @@ internal object NumberFormatter {
         }
         val intDigits = if (a >= 1) floor(log10(a)).toInt() + 1 else 1
         val scale = (10 - intDigits).coerceAtLeast(0)
+        // Fast and exact when the value has no more decimals than are shown, such as 74998.5.
+        val m = a * POW10[scale]
+        if (m < (1L shl 53) && m == floor(m) && m / POW10[scale] == a) {
+            val digits = m.toLong().toString().padStart(scale + 1, '0')
+            val point = digits.length - scale
+            val frac = digits.substring(point).trimEnd('0')
+            val text = if (frac.isEmpty()) digits.substring(0, point) else digits.substring(0, point) + "." + frac
+            return if (v < 0) "-$text" else text
+        }
         return BigDecimal(v).setScale(scale, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
     }
 
