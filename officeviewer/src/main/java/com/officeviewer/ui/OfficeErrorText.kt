@@ -22,6 +22,15 @@ object OfficeErrorText {
                 "Tệp có mật khẩu",
                 "Tệp này được bảo vệ bằng mật khẩu nên chưa mở được ở đây.",
             )
+            Reason.WRONG_PASSWORD -> Text(
+                "Sai mật khẩu",
+                "Mật khẩu không đúng. Hãy kiểm tra chữ hoa, chữ thường rồi thử lại.",
+            )
+            Reason.ENCRYPTION_UNSUPPORTED -> Text(
+                "Tệp có mật khẩu",
+                "Tệp này được đặt mật khẩu theo kiểu cũ mà ứng dụng chưa mở được. Hãy mở trên máy tính, " +
+                    "lưu lại bằng Office mới hơn, hoặc bỏ mật khẩu rồi gửi lại.",
+            )
             Reason.DAMAGED -> Text(
                 "Tệp bị hỏng",
                 "Nội dung tệp bị hỏng hoặc chưa tải về hết. Hãy thử tải lại tệp.",

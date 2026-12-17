@@ -25,7 +25,9 @@ OfficeDocumentView(doc)
 
 | `reason` | Khi nào |
 |---|---|
-| `PASSWORD_PROTECTED` | Tệp có mật khẩu |
+| `PASSWORD_PROTECTED` | Tệp có mật khẩu mà chưa đưa mật khẩu |
+| `WRONG_PASSWORD` | Mật khẩu không đúng |
+| `ENCRYPTION_UNSUPPORTED` | Tệp có mật khẩu kiểu chưa hỗ trợ: DOC, XLS, PPT cũ, kiểu mã hoá của Office 2007, hoặc khoá bằng chứng thư số |
 | `DAMAGED` | Tệp Office bị hỏng hoặc tải về chưa hết |
 | `NOT_OFFICE` | Tệp không phải Word, Excel hay PowerPoint dù đuôi tên giống. `actualFormat` cho biết tệp thực chất là gì, ví dụ `"PDF"`, `"ODT"`, `"TXT"`, `"PNG"` |
 | `OLD_VERSION` | Tệp lưu bằng Office 95 hoặc cũ hơn |
@@ -35,6 +37,21 @@ OfficeDocumentView(doc)
 
 Giao diện lỗi mặc định hiện thông báo tiếng Việt theo từng lý do. Muốn tự làm giao diện lỗi mà vẫn dùng câu chữ này,
 gọi `OfficeErrorText.describe(error)` để lấy `title` và `detail`.
+
+### Tệp có mật khẩu
+
+`OfficeViewer` tự hiện ô nhập mật khẩu khi gặp tệp DOCX, XLSX, PPTX có mật khẩu (kiểu mã hoá mặc định từ Office 2010,
+AES), rồi mở tệp khi nhập đúng. Muốn tự làm giao diện thì truyền `passwordPrompt`:
+
+```kotlin
+OfficeViewer(uri, passwordPrompt = { request ->
+    // request.wrongPassword: lần trước nhập sai; gọi request.submit(matKhau) để thử lại
+})
+```
+
+Hoặc đọc trực tiếp: `OfficeReader.read(file, password = "...")`. Việc giải mã chạy ngay trên máy, không cần mạng.
+Mật khẩu chỉ nằm trong bộ nhớ khi trình xem đang mở. Nội dung giải mã được ghi tạm vào thư mục cache của app
+trong lúc đọc rồi xoá ngay.
 
 ## Phông chữ
 

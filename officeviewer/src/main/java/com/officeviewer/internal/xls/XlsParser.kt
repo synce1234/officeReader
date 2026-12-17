@@ -66,7 +66,7 @@ internal class XlsParser(cf: CompoundFile) {
             pos = next
             val b = rec.body
             when (rec.type) {
-                0x002F -> throw OfficeReadException("The file is password protected", reason = OfficeReadException.Reason.PASSWORD_PROTECTED)
+                0x002F -> throw OfficeReadException("Legacy binary encryption is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
                 0x0022 -> date1904 = LE.u16(b, 0) == 1
                 0x003D -> activeTab = LE.u16(b, 10)
                 0x0031 -> fonts.add(

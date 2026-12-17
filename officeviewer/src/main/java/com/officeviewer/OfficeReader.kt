@@ -12,6 +12,7 @@ import com.officeviewer.internal.xls.XlsParser
 import com.officeviewer.internal.xlsx.XlsxParser
 import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.internal.FormatSniffer
+import com.officeviewer.internal.crypto.AgileDecryptor
 import com.officeviewer.model.OfficeDocument
 import java.io.File
 import java.io.IOException
@@ -31,8 +32,17 @@ class OfficeReadException(
     val actualFormat: String? = null,
 ) : IOException(message, cause) {
     enum class Reason {
-        /** Encrypted with a password. */
+        /** Encrypted with a password and none was given: ask for one and read again. */
         PASSWORD_PROTECTED,
+
+        /** The password given does not open the file. */
+        WRONG_PASSWORD,
+
+        /**
+         * Encrypted in a way this library cannot decrypt: legacy DOC, XLS or PPT encryption,
+         * Office 2007 "Standard" encryption, or a certificate instead of a password.
+         */
+        ENCRYPTION_UNSUPPORTED,
 
         /** An Office file whose content is broken or cut short. */
         DAMAGED,
@@ -60,9 +70,13 @@ class OfficeReadException(
  */
 object OfficeReader {
 
-    /** Reads a local file. The format is detected from the file content, not its name. */
+    /**
+     * Reads a local file. The format is detected from the file content, not its name.
+     * [password] opens a password-protected DOCX, XLSX or PPTX; it is ignored for other files.
+     */
+    @JvmOverloads
     @Throws(OfficeReadException::class)
-    fun read(file: File): OfficeDocument {
+    fun read(file: File, password: String? = null): OfficeDocument {
         val head = ByteArray(HEAD_BYTES)
         val n = try {
             RandomAccessFile(file, "r").use { it.read(head) }
@@ -75,7 +89,7 @@ object OfficeReader {
         return try {
             when {
                 head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> readPackage(file)
-                head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(file)
+                head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(file, password)
                 else -> {
                     val actual = FormatSniffer.sniff(head.copyOf(n))
                     throw OfficeReadException("Not an Office file (${actual ?: "unknown"})", null, Reason.NOT_OFFICE, actual)
@@ -91,8 +105,9 @@ object OfficeReader {
     }
 
     /** Copies the stream to a temporary file in [tempDir], reads it, then deletes the copy. */
+    @JvmOverloads
     @Throws(OfficeReadException::class)
-    fun read(input: InputStream, tempDir: File): OfficeDocument {
+    fun read(input: InputStream, tempDir: File, password: String? = null): OfficeDocument {
         val tmp = File.createTempFile("office", ".tmp", tempDir)
         try {
             try {
@@ -100,16 +115,17 @@ object OfficeReader {
             } catch (e: IOException) {
                 throw OfficeReadException("Cannot copy the file: ${e.message}", e, Reason.CANNOT_OPEN)
             }
-            return read(tmp)
+            return read(tmp, password)
         } finally {
             tmp.delete()
         }
     }
 
     /** Reads a content:// or file:// Uri, for example one returned by the system file picker. */
+    @JvmOverloads
     @Throws(OfficeReadException::class)
-    fun read(context: Context, uri: Uri): OfficeDocument {
-        if (uri.scheme == "file") uri.path?.let { return read(File(it)) }
+    fun read(context: Context, uri: Uri, password: String? = null): OfficeDocument {
+        if (uri.scheme == "file") uri.path?.let { return read(File(it), password) }
         val input = try {
             context.contentResolver.openInputStream(uri)
         } catch (e: IOException) {
@@ -117,7 +133,7 @@ object OfficeReader {
         } catch (e: SecurityException) {
             throw OfficeReadException("No permission to read $uri", e, Reason.CANNOT_OPEN)
         } ?: throw OfficeReadException("Cannot open $uri", reason = Reason.CANNOT_OPEN)
-        return input.use { read(it, context.cacheDir) }
+        return input.use { read(it, context.cacheDir, password) }
     }
 
     private fun readPackage(file: File): OfficeDocument = OpcPackage(file).use { pkg ->
@@ -134,15 +150,36 @@ object OfficeReader {
         }
     }
 
-    private fun readCompound(file: File): OfficeDocument {
+    private fun readCompound(file: File, password: String?): OfficeDocument {
         val cf = CompoundFile(file.readBytes())
         return when {
-            cf.has("EncryptedPackage") ->
-                throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
+            cf.has("EncryptedPackage") -> readEncrypted(cf, password)
             cf.has("WordDocument") -> DocParser(cf).parse()
             cf.has("Workbook") || cf.has("Book") -> XlsParser(cf).parse()
             cf.has("PowerPoint Document") -> PptParser(cf).parse()
             else -> throw OfficeReadException("Unsupported legacy Office file", reason = Reason.NOT_OFFICE)
+        }
+    }
+
+    /**
+     * A password-protected DOCX, XLSX or PPTX. The decrypted ZIP is written to a temporary file
+     * in the app's cache directory (java.io.tmpdir), read, and deleted straight away.
+     */
+    private fun readEncrypted(cf: CompoundFile, password: String?): OfficeDocument {
+        if (password.isNullOrEmpty()) {
+            throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
+        }
+        val info = cf.stream("EncryptionInfo")
+            ?: throw OfficeReadException("Missing EncryptionInfo stream", reason = Reason.DAMAGED)
+        val data = cf.stream("EncryptedPackage")
+            ?: throw OfficeReadException("Missing EncryptedPackage stream", reason = Reason.DAMAGED)
+        val zip = AgileDecryptor.decrypt(info, data, password)
+        val tmp = File.createTempFile("office", ".tmp")
+        try {
+            tmp.writeBytes(zip)
+            return readPackage(tmp)
+        } finally {
+            tmp.delete()
         }
     }
 
