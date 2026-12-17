@@ -103,6 +103,10 @@ internal data class TextOp(
     val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
     /** Bookmarks that start at the top of this op. */
     val bookmarks: List<String> = emptyList(),
+    /** Offsets of [layout] where a tab is; like pictures, it is an object character in the text. */
+    val tabs: Set<Int> = emptySet(),
+    /** Part of a header or footer, which every page repeats. */
+    val repeated: Boolean = false,
 ) : PageOp {
     override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
 }
@@ -145,6 +149,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val charts: List<Pair<Int, Chart>> = emptyList(),
         val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
         val bookmarks: List<String> = emptyList(),
+        val tabs: Set<Int> = emptySet(),
     ) {
         val lineCount get() = layout.lineCount
         fun lineTop(i: Int) = layout.getLineTop(i) / U
@@ -164,6 +169,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 charts = charts.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { it to c } },
                 links = links,
                 bookmarks = if (fromLine == 0) bookmarks else emptyList(),
+                tabs = tabs,
             )
         }
     }
@@ -222,7 +228,10 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             val footerOps = ArrayList<PageOp>()
             var extra = headerOps
             fun place(s: Stack, top: Float) {
-                s.ops.forEach { extra.add(it.moved(pg.marginLeftPt, top)) }
+                s.ops.forEach { op ->
+                    val moved = op.moved(pg.marginLeftPt, top)
+                    extra.add(if (moved is TextOp) moved.copy(repeated = true) else moved)
+                }
                 s.floats.forEach { f ->
                     val op = resolveFloat(f.f, top + f.paraTop)
                     if (f.f.behindText) extraBehind.add(op) else extra.add(op)
@@ -669,7 +678,8 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             val x = boxLeft + layout.getHorizontalPosition(s.offset, true) / U
             nextStop(x, props).leader?.let { i to it }
         }
-        return Para(layout, boxLeft, images, leaders, floats, props, charts, links, p.bookmarks)
+        val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
+        return Para(layout, boxLeft, images, leaders, floats, props, charts, links, p.bookmarks, tabs)
     }
 
     /** The first tab stop after [x] (points from the content's left edge). */

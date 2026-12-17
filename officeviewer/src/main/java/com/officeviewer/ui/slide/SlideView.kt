@@ -1,5 +1,22 @@
 package com.officeviewer.ui.slide
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.officeviewer.ui.HANDLE_RADIUS
+import com.officeviewer.ui.Handle
+import com.officeviewer.ui.ItemPlaces
+import com.officeviewer.ui.SELECTION
+import com.officeviewer.ui.SelectionToolbar
+import com.officeviewer.ui.ZoomState
+import com.officeviewer.ui.drawSelectionHandle
+import com.officeviewer.ui.rememberCopyText
+import com.officeviewer.ui.selectionGestures
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import com.officeviewer.model.LinkTarget
@@ -102,8 +119,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Text is measured with 1pt = [U] pixels, then drawn scaled. */
-private const val U = 4f
-private const val EMU_PT = 12700f
+internal const val U = 4f
+internal const val EMU_PT = 12700f
 private const val BLACK = 0xFF000000.toInt()
 
 private val MARK = Color(0xCCFFE14D)
@@ -137,7 +154,7 @@ internal fun findInSlides(p: Presentation, folded: String): List<SlideMatch> {
 private const val TAP_SLOP_DP = 6f
 
 /** Left and top edges of a table's columns and rows, in points from its top-left corner. */
-private fun tableGrid(scene: SlideScene, t: TableElement): Pair<FloatArray, FloatArray> {
+internal fun tableGrid(scene: SlideScene, t: TableElement): Pair<FloatArray, FloatArray> {
     val colX = FloatArray(t.columnWidthsEmu.size + 1)
     t.columnWidthsEmu.forEachIndexed { i, wEmu -> colX[i + 1] = colX[i] + wEmu / EMU_PT }
     val heights = scene.rowHeights[t] ?: FloatArray(t.rows.size) { t.rows[it].heightEmu / EMU_PT }
@@ -147,7 +164,7 @@ private fun tableGrid(scene: SlideScene, t: TableElement): Pair<FloatArray, Floa
 }
 
 /** Where the laid-out text of [body] starts, in points from the top of its box of height [h]. */
-private fun textTop(body: TextBody, laid: LaidText, h: Float): Float {
+internal fun textTop(body: TextBody, laid: LaidText, h: Float): Float {
     val top = body.insetTop / EMU_PT
     val bottom = body.insetBottom / EMU_PT
     return when (body.anchor) {
@@ -164,46 +181,12 @@ private fun hasLinks(body: TextBody) = body.paragraphs.any { p -> p.runs.any { i
  * [slop] points of a link counts, as a finger is wider than the text.
  */
 internal fun slideLinkAt(slide: Slide, scene: SlideScene, x: Float, y: Float, slop: Float): LinkTarget? {
-    for (el in slide.elements.asReversed()) {
-        when (el) {
-            is ShapeElement -> {
-                val body = el.text?.takeIf { hasLinks(it) } ?: continue
-                val laid = scene.texts[body] ?: continue
-                val xf = el.xf
-                val w = xf.w / EMU_PT
-                val h = xf.h / EMU_PT
-                // Undo the box's move and turn (see SlidePainter.inBox; a vertical flip turns text upside down).
-                var lx = x - xf.x / EMU_PT
-                var ly = y - xf.y / EMU_PT
-                val turn = xf.rotation + if (xf.flipV) 180f else 0f
-                if (turn % 360f != 0f) {
-                    val a = Math.toRadians(-turn.toDouble())
-                    val dx = lx - w / 2
-                    val dy = ly - h / 2
-                    lx = (dx * cos(a) - dy * sin(a)).toFloat() + w / 2
-                    ly = (dx * sin(a) + dy * cos(a)).toFloat() + h / 2
-                }
-                bodyLinkAt(body, laid, h, lx, ly, slop)?.let { return it }
-            }
-            is TableElement -> {
-                val (colX, rowY) = tableGrid(scene, el)
-                val lx = x - el.xf.x / EMU_PT
-                val ly = y - el.xf.y / EMU_PT
-                el.rows.forEachIndexed { r, row ->
-                    row.cells.forEachIndexed { c, cell ->
-                        if (cell.merged || c >= colX.size - 1 || !hasLinks(cell.text)) return@forEachIndexed
-                        val cx = colX[c]
-                        val cy = rowY[r]
-                        val cw = colX[min(c + cell.gridSpan, colX.size - 1)] - cx
-                        val ch = rowY[min(r + cell.rowSpan, rowY.size - 1)] - cy
-                        if (lx < cx || lx > cx + cw || ly < cy || ly > cy + ch) return@forEachIndexed
-                        val laid = scene.texts[cell.text] ?: return@forEachIndexed
-                        bodyLinkAt(cell.text, laid, ch, lx - cx, ly - cy, slop)?.let { return it }
-                    }
-                }
-            }
-            else -> Unit
-        }
+    for (f in bodyFrames(slide, scene).asReversed()) {
+        if (!hasLinks(f.body)) continue
+        val b = f.toBox(x, y)
+        // A table cell counts only under the finger; a shape's text may stand out of its box.
+        if (f.cell && (b.x < 0f || b.x > f.w || b.y < 0f || b.y > f.h)) continue
+        bodyLinkAt(f.body, f.laid, f.h, b.x, b.y, slop)?.let { return it }
     }
     return null
 }
@@ -267,18 +250,69 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, fi
             else -> Unit
         }
     }
+    // Selection: a long press selects a word in a text box, handles move its ends, the toolbar copies it.
+    val zoom = remember { ZoomState() }
+    val places = remember { ItemPlaces() }
+    val scenes = remember(p) { HashMap<Int, SlideScene>() }
+    var selection by remember(p) { mutableStateOf<SlideSelection?>(null) }
+    var touching by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val handleRadius = with(density) { HANDLE_RADIUS.toPx() }
+    val selector = remember(p, density) {
+        SlideSelector(
+            p.slides,
+            p.widthEmu / EMU_PT,
+            places,
+            scenes,
+            get = { selection },
+            set = { selection = it },
+            onSelected = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+            handleRadius = handleRadius,
+            slop = with(density) { 12.dp.toPx() },
+        )
+    }
+    val copyText = rememberCopyText()
+    SelectionToolbar(
+        visible = selection != null && !touching && !state.isScrollInProgress,
+        key = selection,
+        rect = { selector.toolbarRect() },
+        onCopy = {
+            selector.text()?.let(copyText)
+            selection = null
+        },
+        onSelectAll = { selector.selectAll() },
+    )
     val bySlide = remember(matches, shown) {
         matches.withIndex().groupBy({ it.value.slide }) { (i, m) -> m.body to Mark(m.para, m.range, i == shown) }
             .mapValues { (_, marks) -> marks.groupBy({ it.first }, { it.second }) }
     }
-    Box(modifier.background(Color(0xFFE3E3E3))) {
+    Box(
+        modifier
+            .background(Color(0xFFE3E3E3))
+            .onGloballyPositioned { places.box = it }
+            .selectionGestures(selector, onTouch = { touching = it }),
+    ) {
         ZoomableLazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = state,
+            zoom = zoom,
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(p.slides.size) { i -> SlideCard(p, p.slides[i], bySlide[i].orEmpty(), follow) }
+            items(p.slides.size) { i ->
+                DisposableEffect(i) { onDispose { places.remove(i) } }
+                SlideCard(
+                    p,
+                    p.slides[i],
+                    bySlide[i].orEmpty(),
+                    follow,
+                    selection = selection?.takeIf { it.slide == i },
+                    handleRadius = { handleRadius / zoom.scale },
+                    onScene = { scenes[i] = it },
+                    modifier = Modifier.onGloballyPositioned { places.set(i, it) },
+                )
+            }
         }
         val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
         if (p.slides.isNotEmpty()) {
@@ -296,8 +330,21 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, fi
     }
 }
 
+/**
+ * One slide. [selection] is shown on it; [handleRadius] gives the selection handles' grip radius
+ * in pixels of the unzoomed slide. [onScene] hears the laid-out slide once it is ready.
+ */
 @Composable
-private fun SlideCard(p: Presentation, slide: Slide, marks: Map<TextBody, List<Mark>>, onLink: (LinkTarget) -> Unit) {
+private fun SlideCard(
+    p: Presentation,
+    slide: Slide,
+    marks: Map<TextBody, List<Mark>>,
+    onLink: (LinkTarget) -> Unit,
+    selection: SlideSelection?,
+    handleRadius: () -> Float,
+    onScene: (SlideScene) -> Unit,
+    modifier: Modifier,
+) {
     val follow by rememberUpdatedState(onLink)
     val resolver = LocalFontFamilyResolver.current
     val scene by produceState<SlideScene?>(null, slide, resolver) {
@@ -305,12 +352,13 @@ private fun SlideCard(p: Presentation, slide: Slide, marks: Map<TextBody, List<M
             SlideSceneBuilder(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).build(slide)
         }
     }
+    scene?.let { sc -> SideEffect { onScene(sc) } }
     val images = rememberImages(scene?.images ?: emptyList())
     val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
     val wPt = p.widthEmu / EMU_PT
     val hPt = p.heightEmu / EMU_PT
     Canvas(
-        Modifier
+        modifier
             .fillMaxWidth()
             .aspectRatio(wPt / hPt)
             .shadow(3.dp)
@@ -326,7 +374,9 @@ private fun SlideCard(p: Presentation, slide: Slide, marks: Map<TextBody, List<M
     ) {
         val s = size.width / wPt
         val sc = scene ?: return@Canvas
-        scale(s, s, Offset.Zero) { SlidePainter(sc, images, 1f / s, charts, marks).draw(this, slide, wPt, hPt) }
+        scale(s, s, Offset.Zero) {
+            SlidePainter(sc, images, 1f / s, charts, marks, selection, handleRadius() / s).draw(this, slide, wPt, hPt)
+        }
     }
 }
 
@@ -497,6 +547,9 @@ private class SlidePainter(
     val charts: ChartPainter,
     /** Find matches to highlight, by text body. */
     val marks: Map<TextBody, List<Mark>> = emptyMap(),
+    /** Selected text to tint, with handles of radius [handleRadius] points at its ends. */
+    val selection: SlideSelection? = null,
+    val handleRadius: Float = 0f,
 ) {
     fun draw(scope: DrawScope, slide: Slide, wPt: Float, hPt: Float) {
         slide.background?.let { bg -> scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt) }
@@ -613,6 +666,8 @@ private class SlidePainter(
     private fun DrawScope.drawTextBody(body: TextBody, laid: LaidText, w: Float, h: Float) {
         val dy = textTop(body, laid, h)
         val found = marks[body]
+        val sel = selection?.takeIf { it.body === body }
+        val selected = sel?.let { slideSelectedRanges(laid, it.start, it.end).toMap() }
         translate(body.insetLeft / EMU_PT, dy) {
             laid.paras.forEachIndexed { i, p ->
                 if (!p.visible) return@forEachIndexed
@@ -625,10 +680,17 @@ private class SlidePainter(
                                 drawPath(p.layout.getPathForRange(m.range.first, end), if (m.current) CURRENT_MARK else MARK)
                             }
                         }
+                        selected?.get(i)?.let { r -> if (!r.isEmpty()) drawPath(p.layout.getPathForRange(r.first, r.last + 1), SELECTION) }
                         drawText(p.layout)
                     }
                 }
                 p.bullet?.let { b -> translate(p.bx, p.by) { scale(1f / U, 1f / U, Offset.Zero) { drawText(b) } } }
+            }
+            if (sel != null) {
+                for (hd in Handle.entries) {
+                    val (x, _, bottom) = slideHandleLine(laid, sel.start, sel.end, hd) ?: continue
+                    drawSelectionHandle(hd, x, bottom, handleRadius)
+                }
             }
         }
     }

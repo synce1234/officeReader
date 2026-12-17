@@ -90,6 +90,20 @@ Liên kết hiện màu xanh, gạch chân; chạm vào để mở.
 OfficeViewer(uri, onLinkClick = { url -> /* mở url theo cách của ứng dụng */ })
 ```
 
+### Chọn và chép chữ
+
+Nhấn giữ để chọn, như ô chữ của Android; thanh nổi của hệ thống có Chép (và Chọn tất cả).
+
+- Word (DOCX, DOC): nhấn giữ chọn một từ; kéo tiếp ngón tay hoặc kéo hai tay cầm ở hai đầu để chọn rộng ra, qua nhiều
+  đoạn và nhiều trang. Kéo tới mép trên/dưới màn hình thì tài liệu tự cuộn. Chọn tất cả lấy toàn bộ thân tài liệu,
+  không lấy đầu/chân trang. Chữ chép ra giữ xuống dòng giữa các đoạn và dấu tab; các ô cùng hàng của bảng cách nhau
+  bằng tab, nên dán vào Excel vẫn thành bảng.
+- PowerPoint (PPTX, PPT): như Word, trong một khung chữ hoặc một ô bảng (như PowerPoint, vùng chọn không vượt ra
+  ngoài khung đó). Chọn tất cả lấy cả khung.
+- Excel (XLSX, XLS, CSV): nhấn giữ một ô để chọn, kéo ngón tay để chuyển sang ô khác; Chép lấy giá trị đang hiển
+  thị, đã định dạng (ví dụ `15,220,000 ₫`). Ô gộp được chọn cả vùng.
+- Chạm vào chỗ khác để bỏ chọn; lần chạm đó không mở liên kết.
+
 ### CSV và TSV
 
 Tệp CSV/TSV mở thành bảng tính một sheet, tên sheet là tên tệp, như Excel. Vì đây là văn bản thường, thư viện chỉ đọc
@@ -162,7 +176,8 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 
 Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt, ảnh EMF/WMF (hiện khung giữ chỗ), đầu/chân trang của tệp DOC,
-hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu của tệp DOC/XLS/PPT cũ, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide.
+hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu của tệp DOC/XLS/PPT cũ, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
+chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide.
 
 ## Kiểm thử
 

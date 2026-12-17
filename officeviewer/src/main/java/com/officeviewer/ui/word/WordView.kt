@@ -1,5 +1,19 @@
 package com.officeviewer.ui.word
 
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.officeviewer.ui.HANDLE_RADIUS
+import com.officeviewer.ui.Handle
+import com.officeviewer.ui.ItemPlaces
+import com.officeviewer.ui.SELECTION
+import com.officeviewer.ui.SelectionToolbar
+import com.officeviewer.ui.ZoomState
+import com.officeviewer.ui.drawSelectionHandle
+import com.officeviewer.ui.rememberCopyText
+import com.officeviewer.ui.selectionGestures
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import com.officeviewer.model.LinkTarget
@@ -118,7 +132,51 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
     }
     val byPage = remember(matches) { matches.withIndex().groupBy { it.value.page } }
 
-    Box(modifier.background(Color(0xFFE3E3E3)).onSizeChanged { viewport = it }) {
+    // Selection: a long press selects a word, handles move its ends, the toolbar copies it.
+    val zoom = remember { ZoomState() }
+    val places = remember { ItemPlaces() }
+    var selection by remember(pages) { mutableStateOf<WordSelection?>(null) }
+    var touching by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val handleRadius = with(density) { HANDLE_RADIUS.toPx() }
+    val selector = remember(pages, density) {
+        pages?.let { list ->
+            WordSelector(
+                list,
+                places,
+                get = { selection },
+                set = { selection = it },
+                onSelected = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                handleRadius = handleRadius,
+                slop = with(density) { SELECT_SLOP.toPx() },
+            )
+        }
+    }
+    val copyText = rememberCopyText()
+    SelectionToolbar(
+        visible = selection != null && !touching && !state.isScrollInProgress,
+        key = selection,
+        rect = { selector?.toolbarRect() },
+        onCopy = {
+            val list = pages
+            val sel = selection
+            if (list != null && sel != null) copyText(selectedText(list, sel))
+            selection = null
+        },
+        onSelectAll = { pages?.let { selectAll(it) }?.let { selection = it } },
+    )
+
+    Box(
+        modifier
+            .background(Color(0xFFE3E3E3))
+            .onSizeChanged { viewport = it }
+            .onGloballyPositioned { places.box = it }
+            .then(
+                if (selector == null) Modifier
+                else Modifier.selectionGestures(selector, onTouch = { touching = it }) { d -> state.scrollBy(d / zoom.scale) },
+            ),
+    ) {
         val list = pages
         if (list == null) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -126,17 +184,23 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
             ZoomableLazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 state = state,
+                zoom = zoom,
                 contentPadding = PaddingValues(PAGE_GAP),
                 verticalArrangement = Arrangement.spacedBy(PAGE_GAP),
             ) {
                 items(list.size) { i ->
                     val onPage = byPage[i].orEmpty()
+                    DisposableEffect(i) { onDispose { places.remove(i) } }
                     PageView(
-                        list[i],
+                        list,
+                        i,
                         charts,
                         marks = onPage.filter { it.index != current }.flatMap { it.value.rects },
                         currentMarks = onPage.firstOrNull { it.index == current }?.value?.rects.orEmpty(),
                         onLink = follow,
+                        selection = selection,
+                        handleRadius = { handleRadius / zoom.scale },
+                        modifier = Modifier.onGloballyPositioned { places.set(i, it) },
                     )
                 }
             }
@@ -160,6 +224,9 @@ private val MARK = Color(0x66FFD600)
 private val CURRENT_MARK = Color(0x99FF8C00)
 
 private const val TAP_SLOP_DP = 6f
+
+/** How near a long press must be to text to select it. */
+private val SELECT_SLOP = 12.dp
 
 /**
  * The hyperlink under ([x], [y]), in points on [page], if any. Text within [slop] points of a
@@ -235,12 +302,31 @@ internal fun findInPages(pages: List<Page>, folded: String): List<WordMatch> {
     return out
 }
 
+/**
+ * Page [index] of [pages]. [handleRadius] gives the selection handles' grip radius in pixels of
+ * the unzoomed page, so they keep their size on screen when the pages are zoomed.
+ */
 @Composable
-private fun PageView(page: Page, charts: ChartPainter, marks: List<Rect>, currentMarks: List<Rect>, onLink: (LinkTarget) -> Unit) {
+private fun PageView(
+    pages: List<Page>,
+    index: Int,
+    charts: ChartPainter,
+    marks: List<Rect>,
+    currentMarks: List<Rect>,
+    onLink: (LinkTarget) -> Unit,
+    selection: WordSelection?,
+    handleRadius: () -> Float,
+    modifier: Modifier,
+) {
+    val page = pages[index]
     val images = rememberImages(page.images)
     val follow by rememberUpdatedState(onLink)
+    val selected = remember(pages, index, selection) { selection?.let { selectionPaths(pages, it, index) }.orEmpty() }
+    val handles = remember(pages, index, selection) {
+        selection?.let { sel -> Handle.entries.mapNotNull { h -> handleLine(pages, sel, h)?.takeIf { it.page == index }?.let { h to it } } }.orEmpty()
+    }
     Canvas(
-        Modifier
+        modifier
             .fillMaxWidth()
             .aspectRatio(page.widthPt / page.heightPt)
             .tapWhere(page) { pos ->
@@ -258,6 +344,13 @@ private fun PageView(page: Page, charts: ChartPainter, marks: List<Rect>, curren
             for (op in page.ops) drawOp(op, images, page, s, charts)
             for (r in marks) drawRect(MARK, r.topLeft, r.size)
             for (r in currentMarks) drawRect(CURRENT_MARK, r.topLeft, r.size)
+            for ((op, path) in selected) {
+                clipRect(-page.widthPt, op.y + op.clipTop, page.widthPt * 2, op.y + op.clipBottom) {
+                    translate(op.x, op.y) { scale(1f / U, 1f / U, pivot = Offset.Zero) { drawPath(path, SELECTION) } }
+                }
+            }
+            val r = handleRadius() / s
+            for ((h, line) in handles) drawSelectionHandle(h, line.x, line.bottom, r)
         }
     }
 }

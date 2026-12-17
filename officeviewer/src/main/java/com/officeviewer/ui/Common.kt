@@ -125,21 +125,31 @@ internal fun DrawScope.drawMissingImage(x: Float, y: Float, w: Float, h: Float, 
     drawLine(Color(0xFFD0D0D0), Offset(x + w, y), Offset(x, y + h), strokeWidth)
 }
 
+/** How far a [ZoomableLazyColumn] is zoomed in, and how far its zoomed content is panned. */
+internal class ZoomState {
+    /** 1 shows the list at its width; up to 5. */
+    var scale by mutableFloatStateOf(1f)
+
+    /** Horizontal shift of the zoomed content, in pixels, at most 0. */
+    var offsetX by mutableFloatStateOf(0f)
+}
+
 /**
  * A vertical list that can be pinch-zoomed (1x to 5x) and panned sideways when zoomed;
  * double tap toggles zoom. Items are laid out at the unzoomed width, so zooming never
- * re-flows the content.
+ * re-flows the content. Touches that gestures in front have used up are left alone.
  */
 @Composable
 internal fun ZoomableLazyColumn(
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
+    zoom: ZoomState = remember { ZoomState() },
     contentPadding: PaddingValues = PaddingValues(),
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     content: LazyListScope.() -> Unit,
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
+    var scale by zoom::scale
+    var offsetX by zoom::offsetX
     BoxWithConstraints(modifier.clipToBounds()) {
         val w = constraints.maxWidth
         val h = constraints.maxHeight
@@ -164,7 +174,9 @@ internal fun ZoomableLazyColumn(
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val pressed = event.changes.count { it.pressed }
-                            if (pressed >= 2) {
+                            if (event.changes.any { it.isConsumed }) {
+                                // Used by a gesture in front, such as dragging a selection handle.
+                            } else if (pressed >= 2) {
                                 val pan = event.calculatePan()
                                 val new = (scale * event.calculateZoom()).coerceIn(1f, 5f)
                                 zoomAround(event.calculateCentroid(useCurrent = true), new, pan.x, pan.y)

@@ -1,5 +1,17 @@
 package com.officeviewer.ui.sheet
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.officeviewer.ui.Handle
+import com.officeviewer.ui.SelectionTarget
+import com.officeviewer.ui.SelectionToolbar
+import com.officeviewer.ui.rememberCopyText
+import com.officeviewer.ui.selectionGestures
+import com.officeviewer.ui.visibleInRoot
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.rememberUpdatedState
 import com.officeviewer.internal.Hyperlinks
 import com.officeviewer.model.LinkTarget
@@ -165,6 +177,8 @@ internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: O
             else -> Unit
         }
     }
+    // A long press picks a cell, whose value the toolbar copies.
+    var picked by remember(book, index) { mutableStateOf<CellMatch?>(null) }
     val marks = remember(matches, index) {
         matches.filter { it.sheet == index }.mapTo(HashSet()) { SheetGeometry.key(it.row, it.col) }
     }
@@ -178,8 +192,10 @@ internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: O
                     marks,
                     current = current?.takeIf { it.sheet == index },
                     focus = shownFocus,
-                    selected = shownFocus?.takeIf { it !== current },
+                    selected = picked ?: shownFocus?.takeIf { it !== current },
                     onLink = follow,
+                    picked = picked,
+                    onPick = { cell -> picked = cell?.let { (r, c) -> CellMatch(index, r, c) } },
                 )
             }
             SheetTabs(book.sheets.map { it.name }, index) { index = it }
@@ -268,6 +284,13 @@ private class SheetGeometry(val sheet: Sheet) {
         return null
     }
 
+    /** The first cell of the merged area that cell ([r], [c]) is in, or that cell itself. */
+    fun mergeStart(r: Int, c: Int): Pair<Int, Int> {
+        if (key(r, c) !in covered) return r to c
+        val m = sheet.merges.firstOrNull { it.contains(r, c) } ?: return r to c
+        return m.firstRow to m.firstCol
+    }
+
     fun colLeft(c: Int): Float = if (c <= nCols) colX[c.coerceAtLeast(0)] else colX[nCols] + (c - nCols) * DEFAULT_COL_PT
     fun rowTop(r: Int): Float = if (r <= nRows) rowY[r.coerceAtLeast(0)] else rowY[nRows] + (r - nRows) * DEFAULT_ROW_PT
     fun colWidth(c: Int) = colLeft(c + 1) - colLeft(c)
@@ -311,8 +334,12 @@ private fun SheetCanvas(
     focus: CellMatch?,
     selected: CellMatch?,
     onLink: (LinkTarget) -> Unit,
+    picked: CellMatch?,
+    onPick: (Pair<Int, Int>?) -> Unit,
 ) {
     val follow by rememberUpdatedState(onLink)
+    val pick by rememberUpdatedState(onPick)
+    val pickedNow by rememberUpdatedState(picked)
     val density = LocalDensity.current.density
     val resolver = LocalFontFamilyResolver.current
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0) }
@@ -361,9 +388,72 @@ private fun SheetCanvas(
         clamp(viewW, viewH)
     }
 
+    // Picking a cell: a long press picks the cell under the finger, moving on picks the next.
+    val haptic = LocalHapticFeedback.current
+    var touching by remember { mutableStateOf(false) }
+    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    fun cellAt(p: Offset): Pair<Int, Int>? {
+        val s = base * zoom
+        val x = p.x / s - hdrW
+        val y = p.y / s - hdrH
+        if (x < 0f || y < 0f) return null
+        val (r, c) = geo.mergeStart(geo.rowAt(scrollY + y), geo.colAt(scrollX + x))
+        return if (geo.cell(r, c)?.text.isNullOrEmpty()) null else r to c
+    }
+    val picker = remember(sheet) {
+        object : SelectionTarget {
+            override val hasSelection get() = pickedNow != null
+            override fun handleAt(p: Offset, touch: Float): Handle? = null
+            override fun handlePoint(h: Handle): Offset? = null
+            override fun selectAt(p: Offset): Boolean {
+                val cell = cellAt(p) ?: return false
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                pick(cell)
+                return true
+            }
+            override fun grab(h: Handle) = Unit
+            override fun dragTo(p: Offset) {
+                cellAt(p)?.let { if (pickedNow?.let { m -> m.row to m.col } != it) pick(it) }
+            }
+            override fun clear() = pick(null)
+        }
+    }
+    // The toolbar waits until scrolling and zooming stop.
+    var moving by remember { mutableStateOf(false) }
+    LaunchedEffect(scrollX, scrollY, zoom) {
+        moving = true
+        delay(200)
+        moving = false
+    }
+    val copyText = rememberCopyText()
+    SelectionToolbar(
+        visible = picked != null && !touching && !moving,
+        key = picked,
+        rect = rect@{
+            val m = picked ?: return@rect null
+            val c = coords?.takeIf { it.isAttached } ?: return@rect null
+            val s = base * zoom
+            val merge = geo.mergeAt[SheetGeometry.key(m.row, m.col)]
+            val left = (hdrW + geo.colLeft(m.col) - scrollX) * s
+            val top = (hdrH + geo.rowTop(m.row) - scrollY) * s
+            val right = (hdrW + geo.colLeft((merge?.lastCol ?: m.col) + 1) - scrollX) * s
+            val bottom = (hdrH + geo.rowTop((merge?.lastRow ?: m.row) + 1) - scrollY) * s
+            val body = Rect(hdrW * s, hdrH * s, c.size.width.toFloat(), c.size.height.toFloat())
+            val r = Rect(left, top, right, bottom).intersect(body)
+            if (r.width <= 0f || r.height <= 0f) null else visibleInRoot(c, r)
+        },
+        onCopy = {
+            picked?.let { m -> geo.cell(m.row, m.col)?.text }?.let(copyText)
+            pick(null)
+        },
+        onSelectAll = null,
+    )
+
     Canvas(
         modifier
             .clipToBounds()
+            .onGloballyPositioned { coords = it }
+            .selectionGestures(picker, onTouch = { touching = it })
             .onSizeChanged { sz ->
                 viewSize = sz
                 // Open like a PC screen shows it: fit the used columns, between 50% and 100%.
@@ -385,6 +475,8 @@ private fun SheetCanvas(
                         var multi = false
                         do {
                             val ev = awaitPointerEvent()
+                            // Used up by picking a cell.
+                            if (ev.changes.any { it.isConsumed }) continue
                             if (ev.changes.count { it.pressed } > 1) multi = true
                             val oldS = base * zoom
                             val newZoom = (zoom * ev.calculateZoom()).coerceIn(0.25f, 4f)
