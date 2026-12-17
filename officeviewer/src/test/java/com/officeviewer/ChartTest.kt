@@ -6,9 +6,14 @@ import com.officeviewer.internal.chart.AxisScale
 import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.Chart
+import com.officeviewer.model.ChartElement
 import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.LegendPosition
+import com.officeviewer.model.Presentation
+import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.Workbook
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -141,5 +146,65 @@ class ChartTest {
         assertEquals(ChartType.SCATTER, scatter.type)
         assertEquals(listOf(1.5, 2.5), scatter.series[0].xValues)
         assertEquals(listOf(10.0, 20.0), scatter.series[0].values)
+    }
+
+    @Test
+    fun readsChartsInWordText() {
+        val doc = OfficeReader.read(resource("chart_word.docx")) as WordDocument
+        val charts = doc.blocks.filterIsInstance<WordParagraph>().flatMap { it.inlines }
+            .filterIsInstance<WordInline.ChartObject>()
+        assertEquals(2, charts.size)
+        val column = charts[0]
+        assertEquals(432f, column.widthPt, 0.5f)
+        assertEquals(252f, column.heightPt, 0.5f)
+        val plot = column.chart.plots.single()
+        assertEquals(ChartType.BAR, plot.type)
+        assertEquals(listOf("Q1", "Q2", "Q3", "Q4"), plot.categories)
+        assertEquals(listOf("2025", "2026"), plot.series.map { it.name })
+        // The chart's own text size (c:txPr sz="1800") wins over Word's default.
+        assertEquals(18f, column.chart.textSizePt, 0f)
+        assertNull(column.chart.title)
+
+        val pie = charts[1].chart
+        assertEquals(ChartType.PIE, pie.plots.single().type)
+        // One named series and no title element: Office shows the series name as the title.
+        assertEquals("Thị phần", pie.title?.text)
+        assertTrue(pie.plots.single().series.single().labels!!.showPercent)
+    }
+
+    @Test
+    fun readsChartsOnSlides() {
+        val p = OfficeReader.read(resource("chart_slides.pptx")) as Presentation
+        val first = p.slides[0].elements.filterIsInstance<ChartElement>()
+        assertEquals(listOf(ChartType.BAR, ChartType.PIE), first.map { it.chart.plots.single().type })
+        // 0.7in from the left, 7.5in wide.
+        assertEquals(0.7f * 914400f, first[0].xf.x, 1f)
+        assertEquals(7.5f * 914400f, first[0].xf.w, 1f)
+        assertEquals(LegendPosition.BOTTOM, first[0].chart.legend)
+
+        val line = p.slides[1].elements.filterIsInstance<ChartElement>().single().chart
+        assertEquals(ChartType.LINE, line.plots.single().type)
+        assertEquals(14f, line.textSizePt, 0f)
+        assertTrue(line.plots.single().series.all { it.showMarkers })
+    }
+
+    @Test
+    fun chartTextSizes() {
+        // No sizes in the chart: Excel and Word use 9pt labels and a 14pt title.
+        val plain = parse("<c:barChart>${ser(0, "A", listOf("x"), listOf(1.0))}</c:barChart>", "<c:title/>")
+        assertEquals(9f, plain.textSizePt, 0f)
+        assertEquals(14f, plain.title!!.sizePt, 0f)
+
+        // A size for the whole chart: labels use it, the title is 20% larger.
+        val xml = """<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title/><c:plotArea>
+            <c:barChart>${ser(0, "A", listOf("x"), listOf(1.0))}</c:barChart>
+            <c:valAx><c:axId val="2"/><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1100"/></a:pPr></a:p></c:txPr></c:valAx>
+            </c:plotArea><c:legend><c:legendPos val="r"/></c:legend></c:chart>
+            <c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1500"/></a:pPr></a:p></c:txPr></c:chartSpace>"""
+        val sized = ChartParser(ColorResolver(Theme.DEFAULT)).parse(Xml.parse(xml.byteInputStream()))
+        assertEquals(11f, sized.textSizePt, 0f)
+        assertEquals(15f, sized.legendSizePt, 0f)
+        assertEquals(18f, sized.title!!.sizePt, 0.01f)
     }
 }

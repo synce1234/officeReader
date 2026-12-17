@@ -75,7 +75,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val pie = drawable.firstOrNull { it.type == ChartType.PIE || it.type == ChartType.DOUGHNUT }
             when {
                 drawable.isEmpty() -> drawUnsupported(area, chart)
-                pie != null -> drawPie(pie, area, chart.background)
+                pie != null -> drawPie(chart, pie, area)
                 else -> Cartesian(this, chart, drawable, area, px).draw()
             }
         }
@@ -152,8 +152,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         if (entries.isEmpty()) return area
         val vertical = pos == LegendPosition.LEFT || pos == LegendPosition.RIGHT
         val maxTextW = if (vertical) area.width * 0.3f else area.width * 0.8f
-        val layouts = entries.map { text(it.label, LABEL_SIZE, Chart.TEXT_GRAY, false, maxTextW, 1) }
-        fun swatchW(e: LegendEntry) = if (e.line || e.marker) 14f else 6f
+        val layouts = entries.map { text(it.label, chart.legendSizePt, chart.textColor, false, maxTextW, 1) }
+        val k = chart.legendSizePt / 9f
+        fun swatchW(e: LegendEntry) = (if (e.line || e.marker) 14f else 6f) * k
         val entryW = entries.indices.map { swatchW(entries[it]) + 3f + width(layouts[it]) }
         val lineH = layouts.maxOf { height(it) } + 2f
         return if (vertical) {
@@ -163,7 +164,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             var ly = area.center.y - totalH / 2
             for (i in entries.indices) {
                 if (ly + lineH > area.bottom + 0.5f) break
-                drawLegendEntry(entries[i], layouts[i], lx, ly, lineH)
+                drawLegendEntry(entries[i], layouts[i], lx, ly, lineH, k)
                 ly += lineH
             }
             if (pos == LegendPosition.RIGHT) {
@@ -191,7 +192,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 val w = row.sumOf { (entryW[it] + 10f).toDouble() }.toFloat() - 10f
                 var lx = area.center.x - w / 2
                 for (i in row) {
-                    drawLegendEntry(entries[i], layouts[i], lx, ly, lineH)
+                    drawLegendEntry(entries[i], layouts[i], lx, ly, lineH, k)
                     lx += entryW[i] + 10f
                 }
                 ly += lineH
@@ -204,19 +205,20 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         }
     }
 
-    private fun DrawScope.drawLegendEntry(e: LegendEntry, l: TextLayoutResult, x: Float, y: Float, lineH: Float) {
+    private fun DrawScope.drawLegendEntry(e: LegendEntry, l: TextLayoutResult, x: Float, y: Float, lineH: Float, k: Float) {
         val cy = y + lineH / 2
         val c = Color(e.color)
-        val sw = if (e.line || e.marker) 14f else 6f
-        if (e.line) drawLine(c, Offset(x, cy), Offset(x + sw, cy), 2f, cap = StrokeCap.Round)
-        if (e.marker) drawCircle(c, 2.5f, Offset(x + sw / 2, cy))
+        val sw = (if (e.line || e.marker) 14f else 6f) * k
+        if (e.line) drawLine(c, Offset(x, cy), Offset(x + sw, cy), 2f * k, cap = StrokeCap.Round)
+        if (e.marker) drawCircle(c, 2.5f * k, Offset(x + sw / 2, cy))
         if (!e.line && !e.marker) drawRect(c, Offset(x, cy - sw / 2), Size(sw, sw))
         drawLayout(l, x + sw + 3f, cy - height(l) / 2)
     }
 
     // ---------------------------------------------------------------- pie and doughnut
 
-    private fun DrawScope.drawPie(plot: ChartPlot, area: Rect, background: Int?) {
+    private fun DrawScope.drawPie(chart: Chart, plot: ChartPlot, area: Rect) {
+        val background = chart.background
         val doughnut = plot.type == ChartType.DOUGHNUT
         val series = if (doughnut) plot.series else plot.series.take(1)
         val r = min(area.width, area.height) / 2 * 0.95f
@@ -244,7 +246,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                         if (lb.showValue) format(s.values[i] ?: 0.0, lb.formatCode ?: s.formatCode) else null,
                         if (lb.showPercent) format(values[i] / total, "0%") else null,
                     )
-                    val l = text(parts.joinToString(", "), LABEL_SIZE, LABEL_DARK)
+                    val l = text(parts.joinToString(", "), chart.textSizePt, LABEL_DARK)
                     val mid = Math.toRadians((start + sweep / 2).toDouble())
                     val rr = if (doughnut) (rIn + rOut) / 2 else rOut * 0.65f
                     val lx = center.x + (rr * cos(mid)).toFloat()
@@ -272,7 +274,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     private fun DrawScope.drawUnsupported(area: Rect, chart: Chart) {
         val name = chart.plots.firstOrNull()?.sourceName?.removeSuffix("Chart") ?: ""
-        val l = text("Chưa hiển thị được biểu đồ $name".trim(), 10f, Chart.TEXT_GRAY, false, area.width, 3)
+        val l = text("Chưa hiển thị được biểu đồ $name".trim(), chart.textSizePt + 1f, chart.textColor, false, area.width, 3)
         drawLayout(l, area.center.x - width(l) / 2, area.center.y - height(l) / 2)
     }
 
@@ -368,7 +370,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val ax = if (sec) secValAx else primaryValAx
             val (lo, hi) = extent(sec)
             val pct = plots.any { isSecondary(it) == sec && percent(it) }
-            val labelSpace = if (horizontal) 50f else 22f
+            val labelSpace = (if (horizontal) 50f else 22f) * chart.textSizePt / 9f
             return AxisScale.compute(
                 lo, hi,
                 fixedMin = ax?.min ?: if (pct && lo >= 0) 0.0 else null,
@@ -397,17 +399,17 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             ?: plots.firstNotNullOfOrNull { p -> p.series.firstNotNullOfOrNull { it.formatCode } } ?: "General"
 
         fun draw() = with(scope) {
-            val sampleH = height(text("0", LABEL_SIZE, Chart.TEXT_GRAY))
+            val sampleH = height(text("0", chart.textSizePt, chart.textColor))
             val valAxShown = primaryValAx?.deleted != true
             val catAxShown = catAx?.deleted != true
             val secShown = hasSecondary && secValAx?.deleted != true
             val valFmt = valueFormat(false)
             val secFmt = valueFormat(true)
             fun valueLabelW(s: AxisScale, fmt: String) =
-                s.ticks.maxOfOrNull { width(text(format(it, fmt), LABEL_SIZE, Chart.TEXT_GRAY)) } ?: 0f
+                s.ticks.maxOfOrNull { width(text(format(it, fmt), chart.textSizePt, chart.textColor)) } ?: 0f
 
-            val valTitle = primaryValAx?.title?.let { text(it, 10f, Chart.TEXT_GRAY, true, if (horizontal) outer.width else outer.height, 2) }
-            val catTitle = catAx?.title?.let { text(it, 10f, Chart.TEXT_GRAY, true, if (horizontal) outer.height else outer.width, 2) }
+            val valTitle = primaryValAx?.title?.let { text(it, chart.textSizePt + 1f, chart.textColor, true, if (horizontal) outer.width else outer.height, 2) }
+            val catTitle = catAx?.title?.let { text(it, chart.textSizePt + 1f, chart.textColor, true, if (horizontal) outer.height else outer.width, 2) }
 
             // Guess the plot box, work out the scales and the room their labels take, then once more.
             var plot = outer
@@ -425,7 +427,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     valTitle?.let { bottom -= height(it) + 3f }
                     if (secShown) top += sampleH + 3f
                     if (catAxShown) {
-                        val widest = categories.maxOf { width(text(it, LABEL_SIZE, Chart.TEXT_GRAY)) }
+                        val widest = categories.maxOf { width(text(it, chart.textSizePt, chart.textColor)) }
                         left += min(widest, outer.width * 0.35f) + 4f
                     }
                     catTitle?.let { left += height(it) + 3f }
@@ -488,7 +490,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
             if (valAxShown) {
                 for (t in scale.ticks) {
-                    val l = text(format(t, valFmt), LABEL_SIZE, Chart.TEXT_GRAY)
+                    val l = text(format(t, valFmt), chart.textSizePt, chart.textColor)
                     val p = valuePos(scale, t, plot, primaryValAx)
                     if (horizontal) drawLayout(l, p - width(l) / 2, plot.bottom + 3f)
                     else drawLayout(l, plot.left - 4f - width(l), p - height(l) / 2)
@@ -497,7 +499,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             if (secShown) {
                 val ss = secScale!!
                 for (t in ss.ticks) {
-                    val l = text(format(t, secFmt), LABEL_SIZE, Chart.TEXT_GRAY)
+                    val l = text(format(t, secFmt), chart.textSizePt, chart.textColor)
                     val p = valuePos(ss, t, plot, secValAx)
                     if (horizontal) drawLayout(l, p - width(l) / 2, plot.top - 3f - height(l))
                     else drawLayout(l, plot.right + 4f, p - height(l) / 2)
@@ -507,7 +509,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 if (scatterOnly) {
                     val xs = xScale!!
                     for (t in xs.ticks) {
-                        val l = text(format(t, xFormat()), LABEL_SIZE, Chart.TEXT_GRAY)
+                        val l = text(format(t, xFormat()), chart.textSizePt, chart.textColor)
                         val x = plot.left + (xs.fraction(t) * plot.width).toFloat()
                         drawLayout(l, x - width(l) / 2, plot.bottom + 3f)
                     }
@@ -528,7 +530,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         /** Lines the category labels under columns take: 1, or 2 when they must wrap. */
         fun categoryLines(plotW: Float): Int {
             val band = plotW / nCat
-            val widest = categories.maxOfOrNull { width(text(it, LABEL_SIZE, Chart.TEXT_GRAY)) } ?: 0f
+            val widest = categories.maxOfOrNull { width(text(it, chart.textSizePt, chart.textColor)) } ?: 0f
             return if (widest > band * 0.95f && band >= 24f) 2 else 1
         }
 
@@ -536,8 +538,8 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val len = if (horizontal) plot.height else plot.width
             val band = len / nCat
             val lines = if (horizontal) 1 else categoryLines(plot.width)
-            val widest = categories.maxOfOrNull { width(text(it, LABEL_SIZE, Chart.TEXT_GRAY)) } ?: 0f
-            val lineH = height(text("0", LABEL_SIZE, Chart.TEXT_GRAY))
+            val widest = categories.maxOfOrNull { width(text(it, chart.textSizePt, chart.textColor)) } ?: 0f
+            val lineH = height(text("0", chart.textSizePt, chart.textColor))
             // Skip labels when they cannot all fit, like Excel's automatic interval.
             val need = when {
                 horizontal -> lineH
@@ -549,10 +551,10 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 val label = categories.getOrNull(i) ?: continue
                 val c = categoryCenter(i, plot, false)
                 if (horizontal) {
-                    val l = text(label, LABEL_SIZE, Chart.TEXT_GRAY, false, plot.left - outer.left - 4f, 1)
+                    val l = text(label, chart.textSizePt, chart.textColor, false, plot.left - outer.left - 4f, 1)
                     drawLayout(l, plot.left - 4f - width(l), c - height(l) / 2)
                 } else {
-                    val l = text(label, LABEL_SIZE, Chart.TEXT_GRAY, false, if (lines > 1) band * 0.95f else null, lines)
+                    val l = text(label, chart.textSizePt, chart.textColor, false, if (lines > 1) band * 0.95f else null, lines)
                     drawLayout(l, c - width(l) / 2, plot.bottom + 3f)
                 }
             }
@@ -605,7 +607,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     drawRect(Color(ser.pointColors?.getOrNull(i) ?: ser.color), r.topLeft, r.size)
                     ser.labels?.takeIf { it.showValue }?.let { lb ->
                         val raw = ser.values.getOrNull(i) ?: return@let
-                        val l = text(format(raw, lb.formatCode ?: ser.formatCode), LABEL_SIZE, LABEL_DARK)
+                        val l = text(format(raw, lb.formatCode ?: ser.formatCode), chart.textSizePt, LABEL_DARK)
                         val inside = stacked(p)
                         if (horizontal) {
                             val x = when {
@@ -696,7 +698,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 if (ser.showMarkers) drawCircle(Color(ser.pointColors?.getOrNull(i) ?: ser.color), 2.5f, o)
                 ser.labels?.takeIf { it.showValue }?.let { lb ->
                     val v = ser.values.getOrNull(i) ?: return@let
-                    val l = text(format(v, lb.formatCode ?: ser.formatCode), LABEL_SIZE, LABEL_DARK)
+                    val l = text(format(v, lb.formatCode ?: ser.formatCode), chart.textSizePt, LABEL_DARK)
                     drawLayout(l, o.x + 4f, o.y - height(l) / 2)
                 }
             }
@@ -725,7 +727,6 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     private companion object {
         const val PAD = 7f
-        const val LABEL_SIZE = 9f
         const val GRID = 0xFFD9D9D9.toInt()
         const val AXIS = 0xFFD9D9D9.toInt()
         const val LABEL_DARK = 0xFF404040.toInt()

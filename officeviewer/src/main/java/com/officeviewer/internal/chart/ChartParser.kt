@@ -17,11 +17,20 @@ import com.officeviewer.model.LegendPosition
 
 /**
  * Reads a DrawingML chart part (c:chartSpace) into a [Chart], using the values cached in the
- * part. Colors resolve against the document theme through [colors].
+ * part. Colors resolve against the document theme through [colors]. Text the chart gives no
+ * size for uses [defaultTextPt], titles [defaultTitlePt]: Excel and Word use 9 and 14, while
+ * PowerPoint charts follow the presentation's 18pt text.
  */
-internal class ChartParser(private val colors: ColorResolver) {
+internal class ChartParser(
+    private val colors: ColorResolver,
+    private val defaultTextPt: Float = 9f,
+    private val defaultTitlePt: Float = 14f,
+) {
+    /** Size of text the chart area's c:txPr sets for the whole chart. */
+    private var baseSizePt: Float? = null
 
     fun parse(chartSpace: XElement): Chart {
+        baseSizePt = textSize(chartSpace)
         val chart = chartSpace.child("chart") ?: return Chart(null, emptyList(), emptyList(), null)
         val plotArea = chart.child("plotArea")
         val axes = plotArea?.children?.mapNotNull { axis(it) }.orEmpty()
@@ -32,6 +41,8 @@ internal class ChartParser(private val colors: ColorResolver) {
         val title = when {
             titleEl != null -> text(titleEl)?.let { titleOf(titleEl, it) }
                 ?: if (autoDeleted) null else autoTitle(plots)
+            // Office titles a chart of one named series with that name unless told not to.
+            !autoDeleted && plotArea?.descendants("ser")?.singleOrNull()?.child("tx") != null -> autoTitle(plots)
             else -> null
         }
         val legend = chart.child("legend")?.let { l ->
@@ -50,6 +61,10 @@ internal class ChartParser(private val colors: ColorResolver) {
             legend = legend,
             background = fillOf(spPr, Chart.WHITE),
             border = lineOf(spPr, Chart.BORDER),
+            textSizePt = plotArea?.children?.firstOrNull { it.name.endsWith("Ax") && it.child("delete")?.boolVal() != true }
+                ?.let { textSize(it) } ?: baseSizePt ?: defaultTextPt,
+            legendSizePt = chart.child("legend")?.let { textSize(it) } ?: baseSizePt ?: defaultTextPt,
+            textColor = textColor(plotArea?.children?.firstOrNull { it.name.endsWith("Ax") }) ?: textColor(chartSpace) ?: Chart.TEXT_GRAY,
         )
     }
 
@@ -244,12 +259,21 @@ internal class ChartParser(private val colors: ColorResolver) {
         return tx.descendants("v").firstOrNull()?.text
     }
 
+    /** Size set by an element's c:txPr, in points. */
+    private fun textSize(e: XElement): Float? =
+        e.child("txPr")?.descendants("defRPr")?.firstOrNull()?.floatAttr("sz")?.let { it / 100f }
+
+    private fun textColor(e: XElement?): Int? =
+        e?.child("txPr")?.descendants("defRPr")?.firstOrNull()?.child("solidFill")?.let { colors.resolve(it) }
+
+    private fun titleSize(): Float = baseSizePt?.let { it * 1.2f } ?: defaultTitlePt
+
     private fun titleOf(e: XElement, text: String): ChartTitle {
         val rPr = e.descendants("defRPr").firstOrNull() ?: e.descendants("rPr").firstOrNull()
         val color = rPr?.child("solidFill")?.let { colors.resolve(it) } ?: Chart.TEXT_GRAY
         return ChartTitle(
             text = text,
-            sizePt = rPr?.floatAttr("sz")?.let { it / 100f } ?: 14f,
+            sizePt = rPr?.floatAttr("sz")?.let { it / 100f } ?: titleSize(),
             bold = rPr?.attr("b")?.let { it == "1" || it == "true" } ?: false,
             color = color,
         )
@@ -258,7 +282,7 @@ internal class ChartParser(private val colors: ColorResolver) {
     /** A title element with no text shows the series name for one series, else "Chart Title". */
     private fun autoTitle(plots: List<ChartPlot>): ChartTitle {
         val all = plots.flatMap { it.series }
-        return ChartTitle(if (all.size == 1) all[0].name else "Chart Title")
+        return ChartTitle(if (all.size == 1) all[0].name else "Chart Title", sizePt = titleSize())
     }
 
     // ---------------------------------------------------------------- colors

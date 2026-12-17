@@ -13,6 +13,11 @@ class Chart(
     val background: Int? = WHITE,
     /** Chart area border; null for none. */
     val border: Int? = BORDER,
+    /** Size of axis and data labels. */
+    val textSizePt: Float = 9f,
+    val legendSizePt: Float = 9f,
+    /** Color of axis labels, axis titles and the legend. */
+    val textColor: Int = TEXT_GRAY,
 ) {
     companion object {
         const val WHITE = 0xFFFFFFFF.toInt()

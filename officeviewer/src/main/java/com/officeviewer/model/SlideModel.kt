@@ -47,6 +47,12 @@ class PictureElement(
     val geometry: Geometry = Geometry(),
 ) : SlideElement
 
+/** A chart in a graphic frame. */
+class ChartElement(
+    override val xf: Transform,
+    val chart: Chart,
+) : SlideElement
+
 class TableElement(
     override val xf: Transform,
     val columnWidthsEmu: List<Float>,

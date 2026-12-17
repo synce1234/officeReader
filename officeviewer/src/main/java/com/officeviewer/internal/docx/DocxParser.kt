@@ -1,12 +1,15 @@
 package com.officeviewer.internal.docx
 
 import com.officeviewer.OfficeReadException
+import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
+import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
+import com.officeviewer.model.Chart
 import com.officeviewer.model.FieldType
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
@@ -497,6 +500,16 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             }
         }
 
+        /** A chart part; one that cannot be read is left out rather than failing the document. */
+        private fun chart(id: String): Chart? {
+            val root = pkg.xml(pkg.relTarget(part, id) ?: return null) ?: return null
+            return try {
+                ChartParser(ColorResolver(theme)).parse(root)
+            } catch (e: Exception) {
+                null
+            }
+        }
+
         private fun drawing(d: XElement, out: MutableList<WordInline>, extra: MutableList<WordBlock>) {
             val container = d.child("inline") ?: d.child("anchor") ?: return
             val ext = container.child("extent")
@@ -506,8 +519,15 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             container.descendants("txbxContent").forEach { tx ->
                 extra.addAll(Reader(part).blocks(tx.children, null))
             }
-            val blip = container.descendants("blip").firstOrNull()
-            val img = blip?.let { image(it.relAttr("embed")) } ?: return
+            // A chart (c:chart in the graphic data), else a picture.
+            val chart = container.descendants("graphicData").firstOrNull()?.child("chart")
+                ?.relAttr("id")?.let { chart(it) }
+            val img = if (chart != null) {
+                null
+            } else {
+                val blip = container.descendants("blip").firstOrNull()
+                blip?.let { image(it.relAttr("embed")) } ?: return
+            }
             if (w <= 0f || h <= 0f) return
 
             if (container.name == "anchor" && container.child("wrapNone") != null) {
@@ -525,10 +545,13 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                         hAlign = ph?.child("align")?.text?.trim(),
                         vAlign = pv?.child("align")?.text?.trim(),
                         behindText = container.attr("behindDoc") == "1",
+                        chart = chart,
                     ),
                 )
-            } else {
+            } else if (img != null) {
                 out.add(WordInline.Image(img, w, h))
+            } else if (chart != null) {
+                out.add(WordInline.ChartObject(chart, w, h))
             }
         }
 

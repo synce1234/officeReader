@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.WordDocument
 import com.officeviewer.ui.ZoomableLazyColumn
+import com.officeviewer.ui.chart.ChartPainter
 import com.officeviewer.ui.drawImageRect
 import com.officeviewer.ui.drawMissingImage
 import com.officeviewer.ui.rememberImages
@@ -50,6 +51,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier) {
     val resolver = LocalFontFamilyResolver.current
+    val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
     val pages by produceState<List<Page>?>(null, doc, resolver) {
         value = withContext(Dispatchers.Default) {
             WordLayoutEngine(doc, TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).layout()
@@ -67,7 +69,7 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier) {
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(list.size) { i -> PageView(list[i]) }
+                items(list.size) { i -> PageView(list[i], charts) }
             }
             val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
             Text(
@@ -85,7 +87,7 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun PageView(page: Page) {
+private fun PageView(page: Page, charts: ChartPainter) {
     val images = rememberImages(page.images)
     Canvas(
         Modifier
@@ -96,13 +98,13 @@ private fun PageView(page: Page) {
     ) {
         val s = size.width / page.widthPt
         scale(s, s, pivot = Offset.Zero) {
-            for (op in page.behind) drawOp(op, images, page, s)
-            for (op in page.ops) drawOp(op, images, page, s)
+            for (op in page.behind) drawOp(op, images, page, s, charts)
+            for (op in page.ops) drawOp(op, images, page, s, charts)
         }
     }
 }
 
-private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, page: Page, scale: Float) {
+private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, page: Page, scale: Float, charts: ChartPainter) {
     when (op) {
         is RectOp -> drawRect(Color(op.color), Offset(op.x, op.y), Size(op.w, op.h))
         is LineOp -> drawLine(
@@ -113,7 +115,11 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
             pathEffect = if (op.dashed) PathEffect.dashPathEffect(floatArrayOf(op.width * 3, op.width * 2)) else null,
         )
         is ImageOp -> {
-            val bmp = images[op.image]
+            if (op.chart != null) {
+                charts.draw(this, op.chart, op.x, op.y, op.w, op.h, 1f / scale)
+                return
+            }
+            val bmp = op.image?.let { images[it] }
             if (bmp != null) drawImageRect(bmp, op.x, op.y, op.w, op.h) else drawMissingImage(op.x, op.y, op.w, op.h, 1f / scale)
         }
         is TextOp -> {
@@ -131,6 +137,9 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
                             else drawMissingImage(r.left, r.top, r.width, r.height, U / scale)
                         }
                         for (l in op.leaders) drawLeader(l)
+                    }
+                    for ((r, chart) in op.charts) {
+                        charts.draw(this, chart, r.left / U, r.top / U, r.width / U, r.height / U, 1f / scale)
                     }
                 }
             }

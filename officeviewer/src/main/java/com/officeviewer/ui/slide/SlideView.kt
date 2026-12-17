@@ -60,7 +60,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.officeviewer.OfficeFonts
+import com.officeviewer.ui.chart.ChartPainter
 import com.officeviewer.model.BorderLine
+import com.officeviewer.model.ChartElement
 import com.officeviewer.model.Fill
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
@@ -131,6 +133,7 @@ private fun SlideCard(p: Presentation, slide: Slide) {
         }
     }
     val images = rememberImages(scene?.images ?: emptyList())
+    val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
     val wPt = p.widthEmu / EMU_PT
     val hPt = p.heightEmu / EMU_PT
     Canvas(
@@ -143,7 +146,7 @@ private fun SlideCard(p: Presentation, slide: Slide) {
     ) {
         val s = size.width / wPt
         val sc = scene ?: return@Canvas
-        scale(s, s, Offset.Zero) { SlidePainter(sc, images, 1f / s).draw(this, slide, wPt, hPt) }
+        scale(s, s, Offset.Zero) { SlidePainter(sc, images, 1f / s, charts).draw(this, slide, wPt, hPt) }
     }
 }
 
@@ -181,6 +184,7 @@ internal class SlideSceneBuilder(private val measurer: TextMeasurer) {
                 }
                 is PictureElement -> images.add(el.image)
                 is TableElement -> rows[el] = layoutTable(el, texts)
+                is ChartElement -> Unit
             }
         }
         return SlideScene(texts, rows, images.distinct())
@@ -309,6 +313,7 @@ private class SlidePainter(
     val images: Map<ImageData, ImageBitmap>,
     /** One device pixel, in points. */
     val px: Float,
+    val charts: ChartPainter,
 ) {
     fun draw(scope: DrawScope, slide: Slide, wPt: Float, hPt: Float) {
         slide.background?.let { bg -> scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt) }
@@ -317,6 +322,9 @@ private class SlidePainter(
                 is ShapeElement -> drawShape(scope, el)
                 is PictureElement -> drawPicture(scope, el)
                 is TableElement -> drawTable(scope, el)
+                is ChartElement -> with(scope) {
+                    inBox(el.xf, mirror = false) { w, h -> charts.draw(this, el.chart, 0f, 0f, w, h, px) }
+                }
             }
         }
     }

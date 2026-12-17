@@ -65,16 +65,18 @@ class WordTableCell(
 sealed interface WordInline {
     class Text(val text: String, val props: RunProps) : WordInline
     class Image(val image: ImageData, val widthPt: Float, val heightPt: Float) : WordInline
+    /** A chart in the text flow, sized like a picture. */
+    class ChartObject(val chart: Chart, val widthPt: Float, val heightPt: Float) : WordInline
     /** Page number fields, resolved when the page is laid out. */
     class Field(val type: FieldType, val props: RunProps) : WordInline
 
     /**
-     * A picture placed at a fixed position, not in the text flow. [hRelative] is page, margin
+     * A picture, or a [chart] when [image] is null, placed at a fixed position, not in the text flow. [hRelative] is page, margin
      * or column; [vRelative] is page, margin or paragraph. [hAlign]/[vAlign] (left, center,
      * right / top, center, bottom) win over the offsets when set.
      */
     class Floating(
-        val image: ImageData,
+        val image: ImageData?,
         val widthPt: Float,
         val heightPt: Float,
         val xPt: Float,
@@ -84,6 +86,7 @@ sealed interface WordInline {
         val hAlign: String?,
         val vAlign: String?,
         val behindText: Boolean,
+        val chart: Chart? = null,
     ) : WordInline
 }
 

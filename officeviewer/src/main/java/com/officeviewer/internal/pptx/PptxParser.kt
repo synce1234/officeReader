@@ -5,12 +5,15 @@ import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
+import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.Numbering
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
 import com.officeviewer.model.Bullet
+import com.officeviewer.model.Chart
+import com.officeviewer.model.ChartElement
 import com.officeviewer.model.Fill
 import com.officeviewer.model.GeomPath
 import com.officeviewer.model.Geometry
@@ -273,10 +276,26 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         when {
             uri.endsWith("/table") -> data.child("tbl")?.let { out.add(table(it, t, part, ctx)) }
             uri.endsWith("/diagram") -> smartArt(data, part, ctx, t, out)
+            uri.endsWith("/chart") -> data.child("chart")?.relAttr("id")?.let { id ->
+                chart(pkg.relTarget(part, id), ctx)?.let { out.add(ChartElement(t, it)) }
+            }
             else -> data.descendants("pic").firstOrNull()?.let { pic ->
                 // OLE objects carry a preview picture.
                 image(part, pic.descendants("blip").firstOrNull()?.relAttr("embed"))?.let { out.add(PictureElement(t, it)) }
             }
+        }
+    }
+
+    /**
+     * A chart part, with the slide's colors. Text the chart gives no size for follows the
+     * presentation's 18pt default, as PowerPoint draws it. A chart that cannot be read is left out.
+     */
+    private fun chart(chartPart: String?, ctx: Ctx): Chart? {
+        val root = pkg.xml(chartPart ?: return null) ?: return null
+        return try {
+            ChartParser(ctx.colors, defaultTextPt = 18f, defaultTitlePt = 21.6f).parse(root)
+        } catch (e: Exception) {
+            null
         }
     }
 
