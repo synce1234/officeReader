@@ -141,6 +141,30 @@ object Xml {
         return root ?: XElement("", "empty")
     }
 
+    /** The element whose start tag [p] is on, read whole; [p] is left on its end tag. */
+    fun element(p: XmlPullParser): XElement {
+        val e = XElement(p.namespace ?: "", p.name)
+        val n = p.attributeCount
+        if (n > 0) {
+            e.setAttributes(
+                Array(n) { p.getAttributeNamespace(it) ?: "" },
+                Array(n) { p.getAttributeName(it) },
+                Array(n) { p.getAttributeValue(it) },
+            )
+        }
+        var text: StringBuilder? = null
+        while (true) {
+            when (p.next()) {
+                XmlPullParser.START_TAG -> e.children.add(element(p))
+                XmlPullParser.TEXT -> (text ?: StringBuilder().also { text = it }).append(p.text)
+                XmlPullParser.END_TAG, XmlPullParser.END_DOCUMENT -> {
+                    if (e.children.isEmpty() && text != null) e.text = text.toString()
+                    return e
+                }
+            }
+        }
+    }
+
     private fun resolveAlternate(e: XElement): List<XElement> {
         for (c in e.children) {
             if (c.name == "Choice") {

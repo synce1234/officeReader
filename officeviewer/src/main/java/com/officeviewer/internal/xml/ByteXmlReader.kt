@@ -93,6 +93,75 @@ internal class ByteXmlReader(
         }
     }
 
+    /**
+     * The element whose start tag is current, read whole into a small tree with local names; the
+     * reader is left on its end tag. For the few small elements a fast loop wants to look into.
+     */
+    fun element(): XElement {
+        val stack = ArrayList<XElement>()
+        val texts = ArrayList<StringBuilder?>()
+        var root: XElement? = null
+        while (true) {
+            when (event) {
+                START -> {
+                    val e = XElement("", String(buf, nameStart, nameEnd - nameStart, Charsets.UTF_8))
+                    setAttributes(e)
+                    if (stack.isEmpty()) root = e else stack.last().children.add(e)
+                    stack.add(e)
+                    texts.add(null)
+                }
+                TEXT -> if (stack.isNotEmpty()) {
+                    val i = texts.size - 1
+                    (texts[i] ?: StringBuilder().also { texts[i] = it }).append(text())
+                }
+                END -> {
+                    val e = stack.removeAt(stack.size - 1)
+                    val sb = texts.removeAt(texts.size - 1)
+                    if (e.children.isEmpty() && sb != null) e.text = sb.toString()
+                    if (stack.isEmpty()) return root!!
+                }
+                EOF -> return root ?: XElement("", "empty")
+            }
+            next()
+        }
+    }
+
+    /** Copies the current start tag's attributes to [e]: a prefixed one keeps its prefix as namespace. */
+    private fun setAttributes(e: XElement) {
+        val ns = ArrayList<String>()
+        val names = ArrayList<String>()
+        val values = ArrayList<String>()
+        var i = attrStart
+        val end = attrEnd
+        while (i < end) {
+            val c = buf[i]
+            if (c == SPACE || c == TAB || c == LF || c == CR) {
+                i++
+                continue
+            }
+            val ns0 = i
+            var local = i
+            while (i < end && buf[i] != EQ && buf[i] != SPACE && buf[i] != TAB && buf[i] != LF && buf[i] != CR) {
+                if (buf[i] == COLON) local = i + 1
+                i++
+            }
+            val ne = i
+            while (i < end && buf[i] != QUOT && buf[i] != APOS) i++
+            if (i >= end) break
+            val q = buf[i]
+            val vs = i + 1
+            var ve = vs
+            while (ve < end && buf[ve] != q) ve++
+            i = ve + 1
+            val prefix = if (local > ns0) String(buf, ns0, local - 1 - ns0, Charsets.UTF_8) else ""
+            if (prefix == "xmlns" || (prefix.isEmpty() && ne - ns0 == 5 && startsWith(ns0, XMLNS))) continue
+            ns.add(prefix)
+            names.add(String(buf, local, ne - local, Charsets.UTF_8))
+            values.add(decode(buf, vs, ve - vs))
+        }
+        if (names.isNotEmpty()) e.setAttributes(ns.toTypedArray(), names.toTypedArray(), values.toTypedArray())
+    }
+
     /** Whether the current tag's local name is [name] (see [name]). */
     fun isName(name: ByteArray): Boolean {
         if (nameEnd - nameStart != name.size) return false

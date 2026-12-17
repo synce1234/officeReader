@@ -51,6 +51,27 @@ class SheetCell(
     val style: CellStyle,
     /** Color picked by the number format, e.g. [Red]. */
     val formatColor: Int? = null,
+    /** The value of a [CellKind.NUMBER] cell before formatting (a date's serial number); NaN for others. */
+    val number: Double = Double.NaN,
+    /** A data bar drawn behind the value by conditional formatting. */
+    val bar: DataBar? = null,
+)
+
+/**
+ * A conditional-formatting data bar, from [from] to [to] as fractions of the cell's width. The bar
+ * starts at [from], its axis or the cell's left edge, so a gradient fades toward [to].
+ */
+class DataBar(
+    val from: Float,
+    val to: Float,
+    val color: Int,
+    val gradient: Boolean,
+    val border: Int?,
+    /** Where a dashed axis is drawn, as a fraction of the cell's width; null for none. */
+    val axis: Float?,
+    val axisColor: Int,
+    /** Draw the bar alone, without the cell's value. */
+    val hideValue: Boolean,
 )
 
 data class CellRange(val firstRow: Int, val firstCol: Int, val lastRow: Int, val lastCol: Int) {

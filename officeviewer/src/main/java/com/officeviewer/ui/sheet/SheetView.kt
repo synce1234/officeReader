@@ -13,6 +13,7 @@ import com.officeviewer.ui.selectionGestures
 import com.officeviewer.ui.visibleInRoot
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.rememberUpdatedState
+import com.officeviewer.internal.Colors
 import com.officeviewer.internal.Hyperlinks
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.SheetLink
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -637,10 +639,13 @@ private class SheetPainter(
         val merges = sheet.merges.filter { it.lastRow >= r0 && it.firstRow <= r1 && it.lastCol >= c0 && it.firstCol <= c1 }
         if (sheet.showGridLines) drawGrid(scope)
         drawFills(scope, merges)
+        drawBars(scope)
         // Text, including text overflowing in from cells just outside the view.
         forCells(r0, r1, max(textCols.first, c0 - 30), min(textCols.last, c1 + 30)) { r, c, cell ->
             val k = SheetGeometry.key(r, c)
-            if (cell.kind != CellKind.EMPTY && k !in geo.covered && !geo.mergeAt.containsKey(k)) drawCellText(scope, r, c, cell, null)
+            if (cell.kind != CellKind.EMPTY && cell.bar?.hideValue != true && k !in geo.covered && !geo.mergeAt.containsKey(k)) {
+                drawCellText(scope, r, c, cell, null)
+            }
         }
         for (m in merges) {
             val cell = geo.cell(m.firstRow, m.firstCol) ?: continue
@@ -738,6 +743,42 @@ private class SheetPainter(
                 val x = geo.colLeft(m.firstCol)
                 val y = geo.rowTop(m.firstRow)
                 drawRect(Color(fill), Offset(x + px, y + px), Size(geo.colLeft(m.lastCol + 1) - x - px, geo.rowTop(m.lastRow + 1) - y - px))
+            }
+        }
+    }
+
+    /** Conditional-formatting data bars, inset in their cells, under the values. */
+    private fun drawBars(scope: DrawScope) = with(scope) {
+        forCells(r0, r1, c0, c1) { r, c, cell ->
+            val bar = cell.bar ?: return@forCells
+            val k = SheetGeometry.key(r, c)
+            if (k in geo.covered) return@forCells
+            val w = geo.colWidth(c) - 2 * BAR_INSET
+            val h = geo.rowHeight(r) - 2 * BAR_INSET
+            if (w <= 0f || h <= 0f) return@forCells
+            val left = geo.colLeft(c) + BAR_INSET
+            val top = geo.rowTop(r) + BAR_INSET
+            val a = left + w * bar.from
+            val b = left + w * bar.to
+            val x0 = min(a, b)
+            val x1 = max(a, b)
+            if (x1 - x0 > 0f) {
+                val solid = Color(bar.color)
+                if (bar.gradient) {
+                    // Excel's gradient bar fades from the start of the bar to nearly white.
+                    val faded = Color(Colors.mix(bar.color, Colors.WHITE, 0.12f))
+                    drawRect(Brush.horizontalGradient(listOf(solid, faded), startX = a, endX = b), Offset(x0, top), Size(x1 - x0, h))
+                } else {
+                    drawRect(solid, Offset(x0, top), Size(x1 - x0, h))
+                }
+                bar.border?.let { drawRect(Color(it), Offset(x0, top), Size(x1 - x0, h), style = Stroke(px)) }
+            }
+            bar.axis?.let { f ->
+                val x = left + w * f
+                drawLine(
+                    Color(bar.axisColor), Offset(x, geo.rowTop(r)), Offset(x, geo.rowTop(r) + geo.rowHeight(r)), px,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(2 * px, 2 * px)),
+                )
             }
         }
     }
@@ -967,6 +1008,9 @@ private fun DrawScope.drawHeaders(
 }
 
 private data class Quad(val range: IntRange, val shift: Float, val from: Float, val to: Float)
+
+/** Space between a data bar and its cell's edges, in points. */
+private const val BAR_INSET = 1.5f
 
 /** Excel's line between frozen and scrolling cells. */
 private val FREEZE_LINE = Color(0xFF7A7A7A)

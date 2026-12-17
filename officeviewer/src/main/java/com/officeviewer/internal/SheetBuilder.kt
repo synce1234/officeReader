@@ -30,6 +30,10 @@ internal class SheetBuilder(private val name: String) {
     var showGridLines = true
     var frozenRows = 0
     var frozenCols = 0
+    /** Conditional formatting, applied to the cells when the sheet is built. */
+    val conditionalFormats = ArrayList<CondFormat>()
+    /** Serial dates count from 1904, for TODAY() in conditional formatting. */
+    var date1904 = false
     private val anchors = ArrayList<Anchor>()
     private var maxRow = -1
     private var maxCol = -1
@@ -145,6 +149,7 @@ internal class SheetBuilder(private val name: String) {
             if (r >= rowCount) continue
             arr[r] = cells.toRow()
         }
+        ConditionalFormats.apply(arr, colCount, conditionalFormats, date1904)
         fun x(col: Int): Float {
             var s = 0f
             for (i in 0 until col.coerceAtMost(colCount)) s += widths[i]

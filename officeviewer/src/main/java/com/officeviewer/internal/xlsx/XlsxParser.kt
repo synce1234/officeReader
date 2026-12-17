@@ -3,7 +3,13 @@ package com.officeviewer.internal.xlsx
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.OfficeReadException
 import com.officeviewer.ReadProgress
+import com.officeviewer.internal.CfRule
+import com.officeviewer.internal.CfStyle
+import com.officeviewer.internal.Cfvo
+import com.officeviewer.internal.ColorScaleRule
 import com.officeviewer.internal.Colors
+import com.officeviewer.internal.CondFormat
+import com.officeviewer.internal.DataBarRule
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.SheetBuilder
@@ -39,6 +45,7 @@ internal class XlsxParser(
     private val numFmts = HashMap<Int, String>()
     private val styles = ArrayList<CellStyle>()
     private val xfFormats = ArrayList<String?>()
+    private val dxfs = ArrayList<CfStyle>()
     private var date1904 = false
     private val sharedStrings = ArrayList<String>()
 
@@ -127,6 +134,132 @@ internal class XlsxParser(
         val color: Int?,
     )
 
+    private fun borders(b: XElement): Borders {
+        fun side(vararg names: String): BorderLine? {
+            val e = names.firstNotNullOfOrNull { b.child(it) } ?: return null
+            val style = e.attr("style") ?: return null
+            val w = when (style) {
+                "none" -> return null
+                "hair" -> 0.5f
+                "medium", "mediumDashed", "mediumDashDot", "mediumDashDotDot", "slantDashDot" -> 1.5f
+                "thick", "double" -> 2.25f
+                else -> 0.75f
+            }
+            val dashed = style.contains("ash") || style.contains("otted")
+            return BorderLine(w, color(e.child("color")) ?: Colors.BLACK, dashed)
+        }
+        return Borders(side("top"), side("left", "start"), side("bottom"), side("right", "end"))
+    }
+
+    /** A differential format: what a conditional rule changes. Unset parts stay as the cell has them. */
+    private fun dxf(d: XElement): CfStyle {
+        val f = d.child("font")
+        fun flag(n: String): Boolean? = f?.child(n)?.boolVal()
+        val fill = d.child("fill")?.let { fill ->
+            val pf = fill.child("patternFill")
+            when {
+                pf != null -> when (pf.attr("patternType")) {
+                    "none" -> null
+                    // A differential solid fill keeps its color in bgColor.
+                    null, "solid" -> color(pf.child("bgColor")) ?: color(pf.child("fgColor"))
+                    else -> color(pf.child("fgColor"))?.let { Colors.mix(it, color(pf.child("bgColor")) ?: Colors.WHITE, 0.5f) }
+                }
+                else -> color(fill.child("gradientFill")?.children("stop")?.firstOrNull()?.child("color"))
+            }
+        }
+        return CfStyle(
+            color = color(f?.child("color")),
+            bold = flag("b"),
+            italic = flag("i"),
+            underline = f?.child("u")?.let { it.attr("val") != "none" },
+            strike = flag("strike"),
+            fill = fill,
+            borders = d.child("border")?.let { borders(it) },
+        )
+    }
+
+    // ---------------------------------------------------------------- conditional formatting
+
+    /**
+     * The <conditionalFormatting> elements of a sheet, with the Excel 2010 details of data bars from
+     * the sheet's <extLst> (matched by id). A rule that cannot be read is left out.
+     */
+    private fun conditionalFormats(blocks: List<XElement>, ext: List<XElement>): List<CondFormat> {
+        val x14 = HashMap<String, XElement>()
+        for (e in ext) for (cf in e.descendants("conditionalFormatting")) {
+            for (r in cf.children("cfRule")) r.attr("id")?.let { x14[it] = r }
+        }
+        return blocks.mapNotNull { cf ->
+            val ranges = cf.attr("sqref")?.split(' ')?.mapNotNull { SheetBuilder.parseRange(it) }.orEmpty()
+            val rules = cf.children("cfRule").mapNotNull { r -> runCatching { cfRule(r, x14) }.getOrNull() }
+            if (ranges.isEmpty() || rules.isEmpty()) null else CondFormat(ranges, rules)
+        }
+    }
+
+    private fun cfRule(r: XElement, x14: Map<String, XElement>): CfRule? {
+        val type = r.attr("type") ?: return null
+        fun flag(n: String, default: Boolean) = r.attr(n)?.let { it == "1" || it == "true" } ?: default
+        val style = r.intAttr("dxfId")?.let { dxfs.getOrNull(it) }
+        val scale = r.child("colorScale")?.let { cs ->
+            ColorScaleRule(cs.children("cfvo").map { Cfvo(it.attr("type") ?: "min", it.attr("val")) }, cs.children("color").map { color(it) ?: Colors.WHITE })
+        }
+        val bar = r.child("dataBar")?.let { db -> dataBar(db, r.descendants("id").firstOrNull()?.text?.trim()?.let { x14[it] }?.child("dataBar")) }
+        return CfRule(
+            type = type,
+            priority = r.intAttr("priority") ?: Int.MAX_VALUE,
+            stopIfTrue = flag("stopIfTrue", false),
+            style = style,
+            operator = r.attr("operator"),
+            formulas = r.children("formula").map { it.text },
+            text = r.attr("text"),
+            rank = r.intAttr("rank") ?: 10,
+            percent = flag("percent", false),
+            bottom = flag("bottom", false),
+            aboveAverage = flag("aboveAverage", true),
+            equalAverage = flag("equalAverage", false),
+            stdDev = r.intAttr("stdDev") ?: 0,
+            timePeriod = r.attr("timePeriod"),
+            scale = scale,
+            bar = bar,
+        )
+    }
+
+    /** A data bar from its Excel 2007 element and, when the file has one, its Excel 2010 element. */
+    private fun dataBar(db: XElement, ext: XElement?): DataBarRule? {
+        val color = color(db.child("color")) ?: DEFAULT_BAR
+        val showValue = db.attr("showValue").let { it != "0" && it != "false" }
+        if (ext == null) {
+            val v = db.children("cfvo")
+            if (v.size < 2) return null
+            return DataBarRule(
+                Cfvo(v[0].attr("type") ?: "min", v[0].attr("val")), Cfvo(v[1].attr("type") ?: "max", v[1].attr("val")),
+                color, db.intAttr("minLength") ?: 10, db.intAttr("maxLength") ?: 90, showValue, axis = "none",
+            )
+        }
+        fun flag(n: String, default: Boolean) = ext.attr(n)?.let { it == "1" || it == "true" } ?: default
+        val v = ext.children("cfvo")
+        if (v.size < 2) return null
+        fun cfvo(e: XElement) = Cfvo(e.attr("type") ?: "min", e.child("f")?.text ?: e.attr("val"))
+        val fill = color(ext.child("fillColor")) ?: color
+        val border = if (flag("border", false)) color(ext.child("borderColor")) ?: fill else null
+        val negFill = if (flag("negativeBarColorSameAsPositive", false)) fill else color(ext.child("negativeFillColor")) ?: NEGATIVE_BAR
+        val negBorder = when {
+            border == null -> null
+            flag("negativeBarBorderColorSameAsPositive", true) -> border
+            else -> color(ext.child("negativeBorderColor")) ?: NEGATIVE_BAR
+        }
+        return DataBarRule(
+            cfvo(v[0]), cfvo(v[1]), fill,
+            ext.intAttr("minLength") ?: 10, ext.intAttr("maxLength") ?: 90, showValue,
+            gradient = flag("gradient", true),
+            border = border,
+            negativeColor = negFill,
+            negativeBorder = negBorder,
+            axis = ext.attr("axisPosition") ?: "automatic",
+            axisColor = color(ext.child("axisColor")) ?: Colors.BLACK,
+        )
+    }
+
     private fun readStyles(root: XElement?) {
         if (root != null) {
             root.path("colors", "indexedColors")?.children("rgbColor")?.let { list ->
@@ -168,22 +301,8 @@ internal class XlsxParser(
                     else -> null
                 }
             } ?: emptyList()
-            val borders = root.child("borders")?.children("border")?.map { b ->
-                fun side(vararg names: String): BorderLine? {
-                    val e = names.firstNotNullOfOrNull { b.child(it) } ?: return null
-                    val style = e.attr("style") ?: return null
-                    val w = when (style) {
-                        "none" -> return null
-                        "hair" -> 0.5f
-                        "medium", "mediumDashed", "mediumDashDot", "mediumDashDotDot", "slantDashDot" -> 1.5f
-                        "thick", "double" -> 2.25f
-                        else -> 0.75f
-                    }
-                    val dashed = style.contains("ash") || style.contains("otted")
-                    return BorderLine(w, color(e.child("color")) ?: Colors.BLACK, dashed)
-                }
-                Borders(side("top"), side("left", "start"), side("bottom"), side("right", "end"))
-            } ?: emptyList()
+            val borders = root.child("borders")?.children("border")?.map { borders(it) } ?: emptyList()
+            root.child("dxfs")?.children("dxf")?.forEach { dxfs.add(dxf(it)) }
 
             root.child("cellXfs")?.children("xf")?.forEach { xf ->
                 val font = fonts.getOrNull(xf.intAttr("fontId") ?: 0)
@@ -330,6 +449,8 @@ internal class XlsxParser(
         var views = 0 // sheetView elements so far; only the first window counts
         var drawingId: String? = null
         val links = ArrayList<PendingLink>()
+        val cfs = ArrayList<XElement>()
+        val ext = ArrayList<XElement>()
         pkg.open(part)?.use { input ->
             val x = ByteXmlReader(input, partProgress())
             var row = -1
@@ -402,6 +523,8 @@ internal class XlsxParser(
                         x.isName(MERGE_CELL) -> x.attr(REF)?.let { SheetBuilder.parseRange(it) }?.let { b.addMerge(it) }
                         x.isName(DRAWING) -> drawingId = x.prefixedAttr(ID)
                         x.isName(HYPERLINK) -> x.attr(REF)?.let { links.add(PendingLink(it, x.prefixedAttr(ID), x.attr(LOCATION))) }
+                        x.isName(CONDITIONAL_FORMATTING) -> cfs.add(x.element())
+                        x.isName(EXT_LST) -> ext.add(x.element())
                     }
                     ByteXmlReader.TEXT -> {
                         if (inV) value = value?.let { it + x.text() } ?: x.text()
@@ -425,7 +548,15 @@ internal class XlsxParser(
         }
         drawingId?.let { readDrawing(pkg.relTarget(part, it), b) }
         addLinks(part, links, b)
+        addConditionalFormats(cfs, ext, b)
         return b.build()
+    }
+
+    private fun addConditionalFormats(cfs: List<XElement>, ext: List<XElement>, b: SheetBuilder) {
+        if (cfs.isEmpty()) return
+        b.date1904 = date1904
+        // Formatting that cannot be read leaves the sheet as it is rather than failing it.
+        runCatching { b.conditionalFormats.addAll(conditionalFormats(cfs, ext)) }
     }
 
     /** A <hyperlink> of a sheet: its cells, its relationship (an address) and its place in the workbook. */
@@ -453,6 +584,8 @@ internal class XlsxParser(
         var views = 0 // sheetView elements so far; only the first window counts
         var drawingId: String? = null
         val links = ArrayList<PendingLink>()
+        val cfs = ArrayList<XElement>()
+        val ext = ArrayList<XElement>()
         pkg.open(part)?.use { input ->
             val p = Xml.newParser(input)
             var row = -1
@@ -511,6 +644,8 @@ internal class XlsxParser(
                         "mergeCell" -> p.attr("ref")?.let { SheetBuilder.parseRange(it) }?.let { b.addMerge(it) }
                         "drawing" -> drawingId = p.relAttr("id")
                         "hyperlink" -> p.attr("ref")?.let { links.add(PendingLink(it, p.relAttr("id"), p.attr("location"))) }
+                        "conditionalFormatting" -> cfs.add(Xml.element(p))
+                        "extLst" -> ext.add(Xml.element(p))
                     }
                     XmlPullParser.TEXT -> {
                         if (inV) value?.append(p.text)
@@ -535,6 +670,7 @@ internal class XlsxParser(
         }
         drawingId?.let { readDrawing(pkg.relTarget(part, it), b) }
         addLinks(part, links, b)
+        addConditionalFormats(cfs, ext, b)
         return b.build()
     }
 
@@ -576,7 +712,7 @@ internal class XlsxParser(
                     SheetCell("", CellKind.EMPTY, style)
                 } else {
                     val r = NumberFormatter.format(d, fmt, date1904)
-                    SheetCell(r.text, CellKind.NUMBER, style, r.color)
+                    SheetCell(r.text, CellKind.NUMBER, style, r.color, d)
                 }
             }
         }
@@ -661,6 +797,12 @@ internal class XlsxParser(
         private val BASE_COL_WIDTH = ByteXmlReader.name("baseColWidth")
         private val SHEET_VIEW = ByteXmlReader.name("sheetView")
         private val SHOW_GRID_LINES = ByteXmlReader.name("showGridLines")
+        private val CONDITIONAL_FORMATTING = ByteXmlReader.name("conditionalFormatting")
+        private val EXT_LST = ByteXmlReader.name("extLst")
+
+        /** Excel's default data bar blue, and the red of negative bars. */
+        private const val DEFAULT_BAR = 0xFF638EC6.toInt()
+        private const val NEGATIVE_BAR = 0xFFFF0000.toInt()
         private val PANE = ByteXmlReader.name("pane")
         private val STATE = ByteXmlReader.name("state")
         private val X_SPLIT = ByteXmlReader.name("xSplit")

@@ -327,7 +327,7 @@ internal class XlsParser(cf: CompoundFile) {
 
     private fun number(v: Double, ixfe: Int): SheetCell {
         val r = NumberFormatter.format(v, fmt(ixfe), date1904)
-        return SheetCell(r.text, CellKind.NUMBER, style(ixfe), r.color)
+        return SheetCell(r.text, CellKind.NUMBER, style(ixfe), r.color, v)
     }
 
     private fun text(s: String, ixfe: Int): SheetCell =
@@ -347,6 +347,7 @@ internal class XlsParser(cf: CompoundFile) {
     private fun readSheet(s: BoundSheet): Sheet {
         val b = SheetBuilder(s.name)
         var frozen = false // WINDOW2 says the panes are frozen
+        val cfs = XlsConditionalFormats(::color, ::border, ::unicodeString)
         b.defaultColWidthPt = 48f
         b.defaultRowHeightPt = 12.75f
         var pos = s.pos
@@ -392,6 +393,8 @@ internal class XlsParser(cf: CompoundFile) {
                     b.setRowHeight(LE.u16(d, 0), h, flags and 0x20 != 0)
                 }
                 0x01B8 -> hyperlink(d)?.let { (range, target) -> b.addLink(range, target) }
+                0x01B0 -> cfs.begin(d)
+                0x01B1 -> cfs.rule(d)
                 0x00E5 -> {
                     val n = LE.u16(d, 0)
                     for (i in 0 until n) {
@@ -454,6 +457,8 @@ internal class XlsParser(cf: CompoundFile) {
                 }
             }
         }
+        b.conditionalFormats.addAll(cfs.formats())
+        b.date1904 = date1904
         return b.build()
     }
 
