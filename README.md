@@ -21,7 +21,20 @@ OfficeDocumentView(doc)
 ```
 
 `OfficeViewer` có tham số `loading` và `error` để thay giao diện chờ và giao diện lỗi.
-`OfficeReader.read` ném `OfficeReadException` khi tệp hỏng, có mật khẩu hoặc không được hỗ trợ.
+`OfficeReader.read` ném `OfficeReadException` khi không đọc được tệp. Thuộc tính `reason` cho biết lý do:
+
+| `reason` | Khi nào |
+|---|---|
+| `PASSWORD_PROTECTED` | Tệp có mật khẩu |
+| `DAMAGED` | Tệp Office bị hỏng hoặc tải về chưa hết |
+| `NOT_OFFICE` | Tệp không phải Word, Excel hay PowerPoint dù đuôi tên giống. `actualFormat` cho biết tệp thực chất là gì, ví dụ `"PDF"`, `"ODT"`, `"TXT"`, `"PNG"` |
+| `OLD_VERSION` | Tệp lưu bằng Office 95 hoặc cũ hơn |
+| `TOO_LARGE` | Tệp quá lớn so với bộ nhớ |
+| `EMPTY` | Tệp trống |
+| `CANNOT_OPEN` | Tệp đã bị xoá hoặc di chuyển, hoặc không có quyền đọc |
+
+Giao diện lỗi mặc định hiện thông báo tiếng Việt theo từng lý do. Muốn tự làm giao diện lỗi mà vẫn dùng câu chữ này,
+gọi `OfficeErrorText.describe(error)` để lấy `title` và `detail`.
 
 ## Phông chữ
 

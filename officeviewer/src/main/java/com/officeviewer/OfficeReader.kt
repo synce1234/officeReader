@@ -10,14 +10,49 @@ import com.officeviewer.internal.ppt.PptParser
 import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.internal.xls.XlsParser
 import com.officeviewer.internal.xlsx.XlsxParser
+import com.officeviewer.OfficeReadException.Reason
+import com.officeviewer.internal.FormatSniffer
 import com.officeviewer.model.OfficeDocument
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 
-/** Thrown when a file cannot be read: unknown format, damaged, encrypted or too large. */
-class OfficeReadException(message: String, cause: Throwable? = null) : IOException(message, cause)
+/**
+ * Thrown when a file cannot be read. [reason] says why, for choosing what to tell the user;
+ * [com.officeviewer.ui.OfficeErrorText] turns it into a message. The exception message is
+ * technical English meant for logs.
+ */
+class OfficeReadException(
+    message: String,
+    cause: Throwable? = null,
+    val reason: Reason = Reason.DAMAGED,
+    /** For [Reason.NOT_OFFICE]: what the file really is, such as "PDF", "ODT" or "TXT", if recognised. */
+    val actualFormat: String? = null,
+) : IOException(message, cause) {
+    enum class Reason {
+        /** Encrypted with a password. */
+        PASSWORD_PROTECTED,
+
+        /** An Office file whose content is broken or cut short. */
+        DAMAGED,
+
+        /** Not a Word, Excel or PowerPoint file, whatever its name says. See [actualFormat]. */
+        NOT_OFFICE,
+
+        /** Saved by Office 95 or older. */
+        OLD_VERSION,
+
+        /** Too large to open in the memory available. */
+        TOO_LARGE,
+
+        /** Empty or only a few bytes long. */
+        EMPTY,
+
+        /** Could not be read at all: missing, moved, or no permission. */
+        CANNOT_OPEN,
+    }
+}
 
 /**
  * Reads DOCX, XLSX, PPTX and the legacy DOC, XLS and PPT formats into an [OfficeDocument].
@@ -28,21 +63,30 @@ object OfficeReader {
     /** Reads a local file. The format is detected from the file content, not its name. */
     @Throws(OfficeReadException::class)
     fun read(file: File): OfficeDocument {
-        val magic = ByteArray(8)
-        val n = RandomAccessFile(file, "r").use { it.read(magic) }
-        if (n < 8) throw OfficeReadException("The file is empty or too short")
+        val head = ByteArray(HEAD_BYTES)
+        val n = try {
+            RandomAccessFile(file, "r").use { it.read(head) }
+        } catch (e: IOException) {
+            throw OfficeReadException("Cannot open $file: ${e.message}", e, Reason.CANNOT_OPEN)
+        } catch (e: SecurityException) {
+            throw OfficeReadException("No permission to read $file", e, Reason.CANNOT_OPEN)
+        }
+        if (n < 8) throw OfficeReadException("The file is empty or too short", reason = Reason.EMPTY)
         return try {
             when {
-                magic[0] == 'P'.code.toByte() && magic[1] == 'K'.code.toByte() -> readPackage(file)
-                magic.contentEquals(OLE_MAGIC) -> readCompound(file)
-                else -> throw OfficeReadException("Unsupported file format")
+                head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> readPackage(file)
+                head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(file)
+                else -> {
+                    val actual = FormatSniffer.sniff(head.copyOf(n))
+                    throw OfficeReadException("Not an Office file (${actual ?: "unknown"})", null, Reason.NOT_OFFICE, actual)
+                }
             }
         } catch (e: OfficeReadException) {
             throw e
         } catch (e: OutOfMemoryError) {
-            throw OfficeReadException("The file is too large to open", e)
+            throw OfficeReadException("The file is too large to open", e, Reason.TOO_LARGE)
         } catch (e: Exception) {
-            throw OfficeReadException("The file is damaged or not supported: ${e.message}", e)
+            throw OfficeReadException("The file is damaged or not supported: ${e.message}", e, Reason.DAMAGED)
         }
     }
 
@@ -51,7 +95,11 @@ object OfficeReader {
     fun read(input: InputStream, tempDir: File): OfficeDocument {
         val tmp = File.createTempFile("office", ".tmp", tempDir)
         try {
-            tmp.outputStream().use { out -> input.copyTo(out) }
+            try {
+                tmp.outputStream().use { out -> input.copyTo(out) }
+            } catch (e: IOException) {
+                throw OfficeReadException("Cannot copy the file: ${e.message}", e, Reason.CANNOT_OPEN)
+            }
             return read(tmp)
         } finally {
             tmp.delete()
@@ -62,31 +110,43 @@ object OfficeReader {
     @Throws(OfficeReadException::class)
     fun read(context: Context, uri: Uri): OfficeDocument {
         if (uri.scheme == "file") uri.path?.let { return read(File(it)) }
-        val input = context.contentResolver.openInputStream(uri)
-            ?: throw OfficeReadException("Cannot open $uri")
+        val input = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (e: IOException) {
+            throw OfficeReadException("Cannot open $uri: ${e.message}", e, Reason.CANNOT_OPEN)
+        } catch (e: SecurityException) {
+            throw OfficeReadException("No permission to read $uri", e, Reason.CANNOT_OPEN)
+        } ?: throw OfficeReadException("Cannot open $uri", reason = Reason.CANNOT_OPEN)
         return input.use { read(it, context.cacheDir) }
     }
 
     private fun readPackage(file: File): OfficeDocument = OpcPackage(file).use { pkg ->
-        val main = pkg.mainPart() ?: throw OfficeReadException("Not an Office document")
+        val main = pkg.mainPart()
         when {
+            main == null -> {
+                val actual = FormatSniffer.sniffZip(pkg)
+                throw OfficeReadException("Not an Office document ($actual)", null, Reason.NOT_OFFICE, actual)
+            }
             main.startsWith("word/") -> DocxParser(pkg, main).parse()
             main.startsWith("xl/") -> XlsxParser(pkg, main).parse()
             main.startsWith("ppt/") -> PptxParser(pkg, main).parse()
-            else -> throw OfficeReadException("Unsupported Office package: $main")
+            else -> throw OfficeReadException("Unsupported Office package: $main", reason = Reason.NOT_OFFICE)
         }
     }
 
     private fun readCompound(file: File): OfficeDocument {
         val cf = CompoundFile(file.readBytes())
         return when {
-            cf.has("EncryptedPackage") -> throw OfficeReadException("The file is password protected")
+            cf.has("EncryptedPackage") ->
+                throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
             cf.has("WordDocument") -> DocParser(cf).parse()
             cf.has("Workbook") || cf.has("Book") -> XlsParser(cf).parse()
             cf.has("PowerPoint Document") -> PptParser(cf).parse()
-            else -> throw OfficeReadException("Unsupported legacy Office file")
+            else -> throw OfficeReadException("Unsupported legacy Office file", reason = Reason.NOT_OFFICE)
         }
     }
+
+    private const val HEAD_BYTES = 512
 
     private val OLE_MAGIC = byteArrayOf(
         0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte(),

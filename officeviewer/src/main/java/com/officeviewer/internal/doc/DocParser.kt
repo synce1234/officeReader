@@ -43,9 +43,9 @@ internal class DocParser(private val cf: CompoundFile) {
 
     fun parse(): WordDocument {
         if (LE.u16(wd, 0) != 0xA5EC) throw OfficeReadException("Not a Word document")
-        if (LE.u16(wd, 2) < 0xC0) throw OfficeReadException("Word 95 and older files are not supported")
+        if (LE.u16(wd, 2) < 0xC0) throw OfficeReadException("Word 95 and older files are not supported", reason = OfficeReadException.Reason.OLD_VERSION)
         val flags = LE.u16(wd, 0x0A)
-        if (flags and 0x0100 != 0) throw OfficeReadException("The file is password protected")
+        if (flags and 0x0100 != 0) throw OfficeReadException("The file is password protected", reason = OfficeReadException.Reason.PASSWORD_PROTECTED)
         table = cf.stream(if (flags and 0x0200 != 0) "1Table" else "0Table")
             ?: throw OfficeReadException("Missing table stream")
 

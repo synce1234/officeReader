@@ -133,7 +133,7 @@ internal class CompoundFile(private val data: ByteArray) {
     /** Contents of a stream by name, or null. */
     fun stream(name: String): ByteArray? {
         val e = entries.firstOrNull { it.type == 2 && it.name.equals(name, true) } ?: return null
-        if (e.size > Int.MAX_VALUE) throw OfficeReadException("Stream $name is too large")
+        if (e.size > Int.MAX_VALUE) throw OfficeReadException("Stream $name is too large", reason = OfficeReadException.Reason.TOO_LARGE)
         return if (e.size < miniCutoff) readMini(e.start, e.size) else readChain(e.start, e.size)
     }
 }

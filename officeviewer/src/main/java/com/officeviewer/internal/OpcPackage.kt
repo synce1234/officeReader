@@ -28,7 +28,7 @@ internal class OpcPackage(file: File) : Closeable {
 
     fun open(part: String): InputStream? {
         val e = entries[part.trimStart('/').lowercase()] ?: return null
-        if (e.size > MAX_PART_BYTES) throw OfficeReadException("Part $part is too large")
+        if (e.size > MAX_PART_BYTES) throw OfficeReadException("Part $part is too large", reason = OfficeReadException.Reason.TOO_LARGE)
         return LimitedInputStream(zip.getInputStream(e), MAX_PART_BYTES)
     }
 
@@ -99,7 +99,7 @@ internal class LimitedInputStream(private val inner: InputStream, private val li
     private var count = 0L
     private fun check(n: Long) {
         count += n
-        if (count > limit) throw OfficeReadException("Part is larger than allowed")
+        if (count > limit) throw OfficeReadException("Part is larger than allowed", reason = OfficeReadException.Reason.TOO_LARGE)
     }
 
     override fun read(): Int = inner.read().also { if (it >= 0) check(1) }

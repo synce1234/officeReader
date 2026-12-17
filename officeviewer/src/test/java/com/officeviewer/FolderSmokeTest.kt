@@ -61,7 +61,7 @@ class FolderSmokeTest {
             val line = try {
                 "OK   " + describe(OfficeReader.read(f))
             } catch (e: OfficeReadException) {
-                "ERR  " + e.message
+                "ERR  ${e.reason}${e.actualFormat?.let { " ($it)" } ?: ""}: ${e.message}"
             } catch (e: Throwable) {
                 "CRASH ${e.javaClass.simpleName}: ${e.message}\n" + e.stackTrace.take(6).joinToString("\n") { "        at $it" }
             }

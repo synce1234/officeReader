@@ -117,9 +117,10 @@ private fun DefaultError(e: Throwable) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Không mở được tệp", fontSize = 18.sp, color = Color(0xFF202020))
+        val text = OfficeErrorText.describe(e)
+        Text(text.title, fontSize = 18.sp, color = Color(0xFF202020), textAlign = TextAlign.Center)
         Text(
-            e.message ?: e.javaClass.simpleName,
+            text.detail,
             fontSize = 14.sp,
             color = Color(0xFF606060),
             textAlign = TextAlign.Center,

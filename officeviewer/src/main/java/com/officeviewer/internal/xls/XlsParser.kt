@@ -57,7 +57,7 @@ internal class XlsParser(cf: CompoundFile) {
 
     fun parse(): Workbook {
         if (LE.u16(data, 0) != 0x0809) throw OfficeReadException("Not an Excel workbook")
-        if (LE.u16(data, 4) != 0x0600) throw OfficeReadException("Excel 95 and older files are not supported")
+        if (LE.u16(data, 4) != 0x0600) throw OfficeReadException("Excel 95 and older files are not supported", reason = OfficeReadException.Reason.OLD_VERSION)
 
         val sheets = ArrayList<BoundSheet>()
         var pos = 0
@@ -66,7 +66,7 @@ internal class XlsParser(cf: CompoundFile) {
             pos = next
             val b = rec.body
             when (rec.type) {
-                0x002F -> throw OfficeReadException("The file is password protected")
+                0x002F -> throw OfficeReadException("The file is password protected", reason = OfficeReadException.Reason.PASSWORD_PROTECTED)
                 0x0022 -> date1904 = LE.u16(b, 0) == 1
                 0x003D -> activeTab = LE.u16(b, 10)
                 0x0031 -> fonts.add(

@@ -240,9 +240,9 @@ internal class PptParser(private val cf: CompoundFile) {
     fun parse(): Presentation {
         val cu = cf.stream("Current User")
         if (cu != null && cu.size >= 20 && LE.i32(cu, 12) == 0xF3D1C4DF.toInt()) {
-            throw OfficeReadException("The file is password protected")
+            throw OfficeReadException("The file is password protected", reason = OfficeReadException.Reason.PASSWORD_PROTECTED)
         }
-        if (cf.has("EncryptedSummary")) throw OfficeReadException("The file is password protected")
+        if (cf.has("EncryptedSummary")) throw OfficeReadException("The file is password protected", reason = OfficeReadException.Reason.PASSWORD_PROTECTED)
 
         val docRec = try {
             readPersist(cu)
