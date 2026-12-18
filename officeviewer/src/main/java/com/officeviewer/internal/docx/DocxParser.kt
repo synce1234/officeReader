@@ -28,6 +28,7 @@ import com.officeviewer.model.VertAlign
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
@@ -52,6 +53,8 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
         val page = parsePage(sectPr)
         val defaultTab = settings?.child("defaultTabStop")?.intAttr("val")
             ?.let { it / 20f }?.takeIf { it > 0 } ?: 36f
+        footnotes.numbering(settings?.child("footnotePr"), sectPr?.child("footnotePr"))
+        endnotes.numbering(settings?.child("endnotePr"), sectPr?.child("endnotePr"))
         val blocks = Reader(main).blocks(body.children, null)
         return WordDocument(
             format = OfficeFormat.DOCX,
@@ -60,8 +63,51 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             header = headerFooter(sectPr, "headerReference"),
             footer = headerFooter(sectPr, "footerReference"),
             defaultTabPt = defaultTab,
+            footnotes = footnotes.notes,
+            endnotes = endnotes.notes,
         )
     }
+
+    // ---------------------------------------------------------------- footnotes and endnotes
+
+    /** Footnotes or endnotes: their part, how they are numbered, and those read so far in reference order. */
+    private inner class Notes(relType: String, val endnote: Boolean) {
+        val part: String? = pkg.relByType(main, relType)
+        /** Notes in the part by id; separators and continuation notices are never referred to. */
+        val byId: Map<String, XElement> by lazy {
+            pkg.xml(part)?.children?.filter { it.attr("id") != null }?.associateBy { it.attr("id")!! } ?: emptyMap()
+        }
+        val notes = ArrayList<WordNote>()
+        var format = if (endnote) "lowerRoman" else "decimal"
+        var next = 1
+
+        /** Number format and start: document settings first, then the section's own. */
+        fun numbering(vararg prs: XElement?) {
+            for (pr in prs) {
+                pr ?: continue
+                pr.child("numFmt")?.attr("val")?.let { format = it }
+                pr.child("numStart")?.intAttr("val")?.let { next = it }
+            }
+        }
+
+        fun label(n: Int): String = when (format) {
+            "chicago" -> CHICAGO[(n - 1).mod(CHICAGO.size)].toString().repeat((n - 1) / CHICAGO.size + 1)
+            else -> Numbering.format(n, format)
+        }
+
+        val tag = if (endnote) "Edn" else "Ftn"
+    }
+
+    private val footnotes = Notes("/footnotes", endnote = false)
+    private val endnotes = Notes("/endnotes", endnote = true)
+
+    /** Run properties of a note mark: superscript, as Word's built-in reference style, when the file does not say. */
+    private fun markProps(props: RunProps, rPr: XElement?): RunProps {
+        if (props.vertAlign != VertAlign.BASELINE || rPr?.child("vertAlign") != null) return props
+        val styled = rPr?.child("rStyle")?.attr("val")?.let { styles.chain(it).isNotEmpty() } ?: false
+        return if (styled) props else props.copy(vertAlign = VertAlign.SUPERSCRIPT)
+    }
+
 
     private fun headerFooter(sectPr: XElement?, refName: String): List<WordBlock> {
         val refs = sectPr?.children(refName) ?: return emptyList()
@@ -271,7 +317,12 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
     // ---------------------------------------------------------------- reader
 
     /** Reads block content of one part (body, header, footer); images resolve against [part]. */
-    private inner class Reader(private val part: String) {
+    private inner class Reader(
+        private val part: String,
+        /** Inside a note: its mark, for w:footnoteRef/w:endnoteRef, and the bookmark of the text that refers to it. */
+        private val noteMark: String? = null,
+        private val noteBack: String? = null,
+    ) {
         private val fieldStack = ArrayList<FieldState>()
         private var pendingBreak = false
         /** Bookmarks started in the paragraph being read. */
@@ -499,8 +550,33 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                     "sym" -> c.attr("char")?.toIntOrNull(16)?.let { text(parts, symbolChar(it).toString(), props) }
                     "drawing" -> drawing(c, parts.last(), extra)
                     "pict", "object" -> vml(c, parts.last(), extra)
+                    "footnoteReference" -> noteRef(c, footnotes, markProps(props, rPr), parts.last())
+                    "endnoteReference" -> noteRef(c, endnotes, markProps(props, rPr), parts.last())
+                    "footnoteRef", "endnoteRef" -> if (!noteMark.isNullOrEmpty()) {
+                        val back = noteBack?.let { LinkTarget.Bookmark(it) }
+                        text(parts, noteMark, linked(markProps(props, rPr), back))
+                    }
                 }
             }
+        }
+
+        /**
+         * A reference to a note: reads the note, numbered in reference order, and links mark and note both ways.
+         * With customMarkFollows the author typed the mark in the runs that follow, and no number is used.
+         */
+        private fun noteRef(c: XElement, kind: Notes, props: RunProps, out: MutableList<WordInline>) {
+            val el = kind.byId[c.attr("id") ?: return] ?: return
+            val part = kind.part ?: return
+            val custom = c.attr("customMarkFollows").isTrue()
+            val mark = if (custom) "" else kind.label(kind.next++)
+            val index = kind.notes.size
+            val target = "_Note${kind.tag}$index"
+            val back = "_NoteRef${kind.tag}$index"
+            bookmarks.add(back)
+            val blocks = Reader(part, mark, back).blocks(el.children, null)
+            kind.notes.add(WordNote(withBookmark(blocks, target)))
+            val link = LinkTarget.Bookmark(target)
+            out.add(WordInline.NoteRef(mark, props.copy(link = link), if (kind.endnote) null else index))
         }
 
         private fun text(parts: MutableList<MutableList<WordInline>>, s: String, props: RunProps) {
@@ -781,6 +857,19 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
 
     companion object {
         const val EMU_PER_PT = 12700f
+
+        /** [blocks] with bookmark [name] on their first paragraph, so links can jump there. */
+        fun withBookmark(blocks: List<WordBlock>, name: String): List<WordBlock> {
+            val i = blocks.indexOfFirst { it is WordParagraph }
+            if (i < 0) return blocks
+            val p = blocks[i] as WordParagraph
+            return blocks.toMutableList().also {
+                it[i] = WordParagraph(p.inlines, p.props, p.listLabel, p.listLabelRun, p.bookmarks + name)
+            }
+        }
+
+        /** Word's "chicago" note marks; past the fourth note they double, then triple. */
+        private val CHICAGO = charArrayOf('*', '†', '‡', '§')
 
         val HIGHLIGHT: Map<String?, Int> = mapOf(
             "yellow" to 0xFFFF00, "green" to 0x00FF00, "cyan" to 0x00FFFF, "magenta" to 0xFF00FF,

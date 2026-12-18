@@ -137,7 +137,8 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
 
     private class Floating(val f: WordInline.Floating, val paraTop: Float)
 
-    private class Stack(val ops: List<PageOp>, val floats: List<Floating>, val height: Float)
+    /** Laid-out blocks; [notes] are the footnotes they refer to. */
+    private class Stack(val ops: List<PageOp>, val floats: List<Floating>, val height: Float, val notes: List<Int> = emptyList())
 
     private class Para(
         val layout: TextLayoutResult,
@@ -150,8 +151,14 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
         val bookmarks: List<String> = emptyList(),
         val tabs: Set<Int> = emptySet(),
+        /** Footnotes referred to: the line of each reference and the note's index. */
+        val notes: List<Pair<Int, Int>> = emptyList(),
     ) {
         val lineCount get() = layout.lineCount
+
+        /** Footnotes referred to from lines [from] until [to]. */
+        fun notesIn(from: Int, to: Int): List<Int> =
+            if (notes.isEmpty()) emptyList() else notes.filter { it.first in from until to }.map { it.second }
         fun lineTop(i: Int) = layout.getLineTop(i) / U
         fun lineBottom(i: Int) = layout.getLineBottom(i) / U
         val height get() = if (lineCount == 0) 0f else lineBottom(lineCount - 1)
@@ -185,7 +192,55 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
     private var bodyBottom = 0f
     private var pageHasContent = false
 
+    /** Footnotes on the page being filled, and the height they take with their separator. */
+    private var pageNotes = ArrayList<Int>()
+    private var notesH = 0f
+    private val noteStacks = HashMap<Int, Stack>()
+
+    private fun noteStack(i: Int): Stack = noteStacks.getOrPut(i) { stack(doc.footnotes[i].blocks, contentWidth) }
+
+    /** Height that footnotes [notes] add to the page being filled. */
+    private fun notesHeight(notes: List<Int>): Float {
+        var h = 0f
+        var first = pageNotes.isEmpty()
+        for (i in notes.distinct()) {
+            if (i in pageNotes || i !in doc.footnotes.indices) continue
+            if (first) h += SEPARATOR_H
+            first = false
+            h += noteStack(i).height
+        }
+        return h
+    }
+
+    private fun addNotes(notes: List<Int>) {
+        if (notes.isEmpty()) return
+        notesH += notesHeight(notes)
+        for (i in notes) if (i !in pageNotes && i in doc.footnotes.indices) pageNotes.add(i)
+    }
+
+    /** A short rule above notes, as Word's separator, in a band [SEPARATOR_H] high that starts at [top]. */
+    private fun separator(top: Float): LineOp {
+        val y = top + SEPARATOR_H / 2
+        return LineOp(pg.marginLeftPt, y, pg.marginLeftPt + min(144f, contentWidth), y, 0.5f, BLACK, false)
+    }
+
+    /** Footnotes at the foot of the page, or right under the text when they could not fit. */
+    private fun placeNotes() {
+        if (pageNotes.isEmpty()) return
+        var yy = max(bodyBottom - notesH, y)
+        ops.add(separator(yy))
+        yy += SEPARATOR_H
+        for (i in pageNotes) {
+            val s = noteStack(i)
+            s.ops.forEach { ops.add(it.moved(pg.marginLeftPt, yy)) }
+            yy += s.height
+        }
+        pageNotes = ArrayList()
+        notesH = 0f
+    }
+
     private fun newPage() {
+        placeNotes()
         pages.add(Page(pg.widthPt, pg.heightPt, behind, ops + front))
         behind = ArrayList()
         ops = ArrayList()
@@ -206,11 +261,14 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         }
         y = bodyTop
         pageNumber = 1
-        for (b in doc.blocks) {
-            when (b) {
-                is WordParagraph -> flowParagraph(b)
-                is WordTable -> flowTable(b)
-            }
+        for (b in doc.blocks) flow(b)
+        if (doc.endnotes.isNotEmpty()) {
+            // Endnotes follow the text after a separator, as Word places them at the end of the document.
+            if (pageHasContent && y + SEPARATOR_H > bodyBottom - notesH) newPage()
+            ops.add(separator(y))
+            y += SEPARATOR_H
+            pageHasContent = true
+            for (note in doc.endnotes) note.blocks.forEach { flow(it) }
         }
         newPage()
         numPages = pages.size
@@ -257,6 +315,13 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
 
     // ------------------------------------------------------------------ flow
 
+    private fun flow(b: WordBlock) {
+        when (b) {
+            is WordParagraph -> flowParagraph(b)
+            is WordTable -> flowTable(b)
+        }
+    }
+
     private fun flowParagraph(p: WordParagraph) {
         if (p.props.pageBreakBefore && pageHasContent) newPage()
         val m = measure(p, contentWidth)
@@ -267,9 +332,10 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         var line = 0
         var first = true
         while (line < lines) {
-            val avail = bodyBottom - y
+            // Lines that refer to footnotes must leave room for them at the foot of the page.
+            val avail = bodyBottom - notesH - y
             var k = line
-            while (k < lines && m.lineBottom(k) - m.lineTop(line) <= avail + 0.01f) k++
+            while (k < lines && m.lineBottom(k) - m.lineTop(line) + notesHeight(m.notesIn(line, k + 1)) <= avail + 0.01f) k++
             if (k < lines) {
                 // Widow and orphan control: never leave one line behind or carry one line over.
                 if (line == 0 && k == 1 && lines > 1) {
@@ -305,6 +371,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             )
         }
         ops.add(m.op(pg.marginLeftPt, y, from, to))
+        addNotes(m.notesIn(from, to))
         if (first) {
             for (f in m.floats) {
                 val op = resolveFloat(f, y)
@@ -317,8 +384,9 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
 
     private fun flowTable(t: WordTable) {
         for (row in layoutTable(t, contentWidth)) {
-            if (y + row.height > bodyBottom + 0.01f && pageHasContent) newPage()
+            if (y + row.height + notesHeight(row.notes) > bodyBottom - notesH + 0.01f && pageHasContent) newPage()
             row.ops.forEach { ops.add(it.moved(pg.marginLeftPt, y)) }
+            addNotes(row.notes)
             row.floats.forEach { f ->
                 val op = resolveFloat(f.f, y + f.paraTop)
                 if (f.f.behindText) behind.add(op) else front.add(op)
@@ -363,6 +431,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         var yy = 0f
         val out = ArrayList<PageOp>()
         val floats = ArrayList<Floating>()
+        val notes = ArrayList<Int>()
         for (b in blocks) {
             when (b) {
                 is WordParagraph -> {
@@ -374,23 +443,25 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                     }
                     if (m.lineCount > 0) out.add(m.op(0f, yy, 0, m.lineCount))
                     m.floats.forEach { floats.add(Floating(it, yy)) }
+                    notes.addAll(m.notesIn(0, m.lineCount))
                     yy += h + b.props.spaceAfterPt
                 }
                 is WordTable -> for (row in layoutTable(b, width)) {
                     row.ops.forEach { out.add(it.moved(0f, yy)) }
                     row.floats.forEach { floats.add(Floating(it.f, yy + it.paraTop)) }
+                    notes.addAll(row.notes)
                     yy += row.height
                 }
             }
         }
-        return Stack(out, floats, yy)
+        return Stack(out, floats, yy, notes)
     }
 
     // ------------------------------------------------------------------ tables
 
     private class CellBox(val col: Int, val x: Float, val w: Float, val cell: WordTableCell, val content: Stack?)
 
-    private class RowBox(val height: Float, val ops: List<PageOp>, val floats: List<Floating>)
+    private class RowBox(val height: Float, val ops: List<PageOp>, val floats: List<Floating>, val notes: List<Int> = emptyList())
 
     private class MergeSpan(val lastRow: Int)
 
@@ -482,7 +553,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 content.ops.forEach { out.add(it.moved(x + b.cell.marginLeftPt, dy)) }
                 content.floats.forEach { floats.add(Floating(it.f, dy + it.paraTop)) }
             }
-            RowBox(h, out + borders, floats)
+            RowBox(h, out + borders, floats, rowBoxes.flatMap { it.content?.notes.orEmpty() })
         }
     }
 
@@ -545,6 +616,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         var mainFont: String? = null
         var hasImage = false
         val links = ArrayList<Pair<IntRange, LinkTarget>>()
+        val notes = ArrayList<Pair<Int, Int>>()
 
         fun append(text: String, rp: RunProps) {
             if (rp.hidden || text.isEmpty()) return
@@ -592,6 +664,10 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                     b.append(OBJ)
                 }
                 is WordInline.Floating -> floats.add(inl)
+                is WordInline.NoteRef -> {
+                    inl.footnote?.let { notes.add(b.length to it) }
+                    append(inl.text, inl.props)
+                }
             }
         }
         val text = b.toAnnotatedString()
@@ -679,7 +755,8 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             nextStop(x, props).leader?.let { i to it }
         }
         val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
-        return Para(layout, boxLeft, images, leaders, floats, props, charts, links, p.bookmarks, tabs)
+        val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)) to i }
+        return Para(layout, boxLeft, images, leaders, floats, props, charts, links, p.bookmarks, tabs, noteLines)
     }
 
     /** The first tab stop after [x] (points from the content's left edge). */
@@ -700,5 +777,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         /** Word's hyperlink color, for links whose text has no color of its own. */
         const val LINK_BLUE = 0xFF0563C1.toInt()
         const val OBJ = '￼'
+        /** Height of the band holding the rule above footnotes and endnotes: one line of 11pt text. */
+        const val SEPARATOR_H = 13f
     }
 }

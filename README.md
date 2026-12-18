@@ -60,7 +60,7 @@ Truyền `OfficeFindState` vào `OfficeViewer`, rồi gọi `open()` (ví dụ t
 tìm kiếm. Mọi chỗ khớp được tô vàng, chỗ đang xem tô cam; nút ▲ ▼ hoặc phím Tìm trên bàn phím chuyển giữa các chỗ khớp
 và cuộn tới chỗ đó. Tìm không phân biệt hoa thường và dấu: "tieng viet" tìm thấy "Tiếng Việt".
 
-- Word: đoạn văn, bảng, đầu và chân trang.
+- Word: đoạn văn, bảng, đầu và chân trang, chú thích.
 - Excel: chữ hiển thị của ô (số tìm theo dạng đã định dạng, ví dụ "5,000 ₫"), trên mọi sheet; tự chuyển sang sheet
   có kết quả. Bỏ qua hàng và cột bị ẩn.
 - PowerPoint: chữ trong hình và trong bảng, trên mọi slide.
@@ -82,7 +82,7 @@ Liên kết hiện màu xanh, gạch chân; chạm vào để mở.
 - Liên kết trong tài liệu được xử lý ngay trong trình xem: tới bookmark trong Word, tới ô (và sheet) trong Excel, tới
   slide khác trong PowerPoint.
 - Word: liên kết thường và trường HYPERLINK, trong DOCX và DOC (DOC chưa có bookmark). Liên kết của mục lục giữ màu
-  như Word.
+  như Word. Chạm vào dấu chú thích để tới chú thích, chạm vào số đầu chú thích để quay lại chỗ tham chiếu.
 - Excel: XLSX và XLS. Ô đích được đóng khung xanh lá như ô đang chọn trong Excel.
 - PowerPoint: liên kết trên chữ trong hình và bảng của PPTX.
 
@@ -161,9 +161,20 @@ OfficeFonts.register("Calibri", FontFamily(Font(R.font.carlito_regular), Font(R.
 
 | | |
 |---|---|
-| Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh, biểu đồ, danh sách, tab stop, phóng to bằng hai ngón |
+| Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh, biểu đồ, danh sách, tab stop, chú thích cuối trang và cuối tài liệu, phóng to bằng hai ngón |
 | Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh, biểu đồ, cố định hàng/cột tiêu đề, định dạng có điều kiện |
 | PowerPoint | Vị trí chính xác, theme/master/layout, hình khối, bảng, ảnh, biểu đồ, gradient, xoay/lật |
+
+### Chú thích cuối trang và cuối tài liệu (Word)
+
+Đọc được trong cả DOCX và DOC.
+
+- **Chú thích cuối trang (footnote):** nằm ở chân đúng trang có dấu tham chiếu, dưới một đường kẻ ngắn như Word.
+  Dòng chữ có dấu tham chiếu được chuyển sang trang sau nếu chân trang không còn đủ chỗ cho chú thích của nó, kể cả
+  dấu nằm trong bảng.
+- **Chú thích cuối tài liệu (endnote):** nằm ngay sau đoạn cuối, cũng dưới một đường kẻ ngắn.
+- **Đánh số:** theo thứ tự xuất hiện. Mặc định footnote đánh 1, 2, 3…, endnote đánh i, ii, iii… Với DOCX, kiểu số và số
+  bắt đầu đặt trong tệp được áp dụng. Dấu do tác giả tự gõ (ví dụ `*`, `†`) hiện đúng như gõ và không chiếm số.
 
 ### Cố định hàng/cột tiêu đề
 
@@ -202,7 +213,10 @@ Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt, ảnh EMF/WMF (hiện khung giữ chỗ), đầu/chân trang của tệp DOC,
 hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu của tệp DOC/XLS/PPT cũ, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và
-định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS.
+định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại
+từ đầu mỗi trang hoặc mỗi phần, endnote đặt cuối mỗi phần thay vì cuối tài liệu, kiểu số chú thích tự chọn trong tệp DOC
+(luôn dùng 1, 2… và i, ii…), và tách một chú thích quá dài sang trang sau (chú thích dài gần bằng cả trang được đặt
+trọn ở trang có tham chiếu và có thể tràn xuống lề dưới).
 
 ## Kiểm thử
 

@@ -23,6 +23,7 @@ import com.officeviewer.model.VertAlign
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
@@ -51,17 +52,75 @@ internal class DocParser(private val cf: CompoundFile) {
         table = cf.stream(if (flags and 0x0200 != 0) "1Table" else "0Table")
             ?: throw OfficeReadException("Missing table stream")
 
-        val ccpText = LE.i32(wd, 76).coerceAtLeast(0)
+        // Text of the main document, then of each subdocument: footnotes, headers, macros, comments, endnotes...
+        val ccp = IntArray(8) { LE.i32(wd, 76 + it * 4).coerceAtLeast(0) }
+        val ccpText = ccp[0]
         fonts = readFonts()
         styles = StyleSheet(fcLcb(1))
         chpx = readBte(fcLcb(12), paragraph = false)
         papx = readBte(fcLcb(13), paragraph = true)
         lists = ListTables()
 
-        val (text, fcs) = readText(ccpText)
-        val blocks = Builder(text, fcs).build()
-        return WordDocument(OfficeFormat.DOC, readPage(), blocks)
+        val (text, fcs) = readText(ccp.sum())
+        this.text = text
+        this.fcs = fcs
+        footnotes = Notes(fcLcb(2), fcLcb(3), base = ccpText, end = ccpText + ccp[1], endnote = false)
+        val ednBase = ccpText + ccp[1] + ccp[2] + ccp[3] + ccp[4]
+        endnotes = Notes(fcLcb(46), fcLcb(47), base = ednBase, end = ednBase + ccp[5], endnote = true)
+        val refs = HashMap<Int, Pair<Notes, Int>>()
+        for (kind in listOf(footnotes, endnotes)) kind.refs.forEachIndexed { i, cp -> refs[cp] = kind to i }
+        val blocks = Builder(0, ccpText, refs).build()
+        return WordDocument(
+            OfficeFormat.DOC, readPage(), blocks,
+            footnotes = footnotes.notes, endnotes = endnotes.notes,
+        )
     }
+
+    private var text = CharArray(0)
+    private var fcs = IntArray(0)
+
+    // ---------------------------------------------------------------- footnotes and endnotes
+
+    /**
+     * Footnotes or endnotes. [refPlc] gives the CP of each reference in the main text and whether Word numbers
+     * it; [txtPlc] where each note's text starts in the subdocument at [base]. Numbered 1, 2... for footnotes and
+     * i, ii... for endnotes, Word's defaults; a format chosen in the document is not read.
+     */
+    private inner class Notes(refPlc: Pair<Int, Int>, txtPlc: Pair<Int, Int>, val base: Int, val end: Int, val endnote: Boolean) {
+        val refs: IntArray
+        private val auto: BooleanArray
+        private val starts: IntArray
+        val notes = ArrayList<WordNote>()
+        private var next = 1
+        val tag = if (endnote) "Edn" else "Ftn"
+
+        init {
+            val (fc, lcb) = refPlc
+            val n = if (lcb >= 10 && fc + lcb <= table.size) (lcb - 4) / 6 else 0
+            refs = IntArray(n) { LE.i32(table, fc + it * 4) }
+            auto = BooleanArray(n) { LE.i16(table, fc + (n + 1) * 4 + it * 2) != 0 }
+            val (tfc, tlcb) = txtPlc
+            starts = if (tlcb >= 8 && tfc + tlcb <= table.size) IntArray(tlcb / 4) { LE.i32(table, tfc + it * 4) } else IntArray(0)
+        }
+
+        /** Reads note [i]; returns its mark, empty when the author typed one, and its index in [notes]. */
+        fun read(i: Int, back: String): Pair<String, Int> {
+            val mark = if (auto[i]) {
+                if (endnote) Numbering.format(next++, "lowerRoman") else (next++).toString()
+            } else {
+                ""
+            }
+            val index = notes.size
+            val from = (base + (starts.getOrNull(i) ?: 0)).coerceIn(base, end)
+            val to = (base + (starts.getOrNull(i + 1) ?: 0)).coerceIn(from, end)
+            val blocks = Builder(from, to, emptyMap(), mark, back).build()
+            notes.add(WordNote(DocxParser.withBookmark(blocks, "_Note$tag$index")))
+            return mark to index
+        }
+    }
+
+    private lateinit var footnotes: Notes
+    private lateinit var endnotes: Notes
 
     private fun fcLcb(i: Int): Pair<Int, Int> = LE.i32(wd, 154 + i * 8) to LE.i32(wd, 158 + i * 8)
 
@@ -242,6 +301,8 @@ internal class DocParser(private val cf: CompoundFile) {
                     },
                 )
                 0x4A4F -> fonts.getOrNull(LE.u16(g, o))?.let { r.copy(fontFamily = it) } ?: r
+                // A character style, such as the superscript of footnote reference marks.
+                0x4A30 -> if (::styles.isInitialized) styles.applyCharStyle(r, LE.u16(g, o)) else r
                 else -> r
             }
         }
@@ -362,6 +423,14 @@ internal class DocParser(private val cf: CompoundFile) {
             val r = chpGrp[istd]?.let { applyChp(b, b, it) } ?: b
             chpCache[istd] = r
             r
+        }
+
+        /** [r] with the formatting of character style [istd] over that of the styles it is based on. */
+        fun applyCharStyle(r: RunProps, istd: Int, depth: Int = 0): RunProps {
+            if (depth > 20) return r
+            val parent = base[istd]?.takeIf { it != 0xFFF && it != istd }
+            val b = if (parent != null) applyCharStyle(r, parent, depth + 1) else r
+            return chpGrp[istd]?.let { applyChp(b, b, it) } ?: b
         }
 
         fun pap(istd: Int, depth: Int = 0): PapState = papCache[istd] ?: run {
@@ -531,7 +600,17 @@ internal class DocParser(private val cf: CompoundFile) {
 
     // ---------------------------------------------------------------- blocks
 
-    private inner class Builder(private val text: CharArray, private val fcs: IntArray) {
+    /**
+     * Reads the text from CP [from] to [to]. [noteRefs] maps the CPs of note references to their notes; inside a
+     * note, [noteMark] is its mark (for the 0x02 character) and [noteBack] the bookmark of the text referring to it.
+     */
+    private inner class Builder(
+        private val from: Int,
+        private val to: Int,
+        private val noteRefs: Map<Int, Pair<Notes, Int>>,
+        private val noteMark: String? = null,
+        private val noteBack: String? = null,
+    ) {
         private val out = ArrayList<WordBlock>()
         private val fieldStack = ArrayList<Field>()
 
@@ -548,15 +627,15 @@ internal class DocParser(private val cf: CompoundFile) {
         private inner class PendingRow(val cells: List<List<WordBlock>>, val ttp: ByteArray)
 
         fun build(): List<WordBlock> {
-            var start = 0
-            for (i in text.indices) {
+            var start = from
+            for (i in from until to) {
                 val c = text[i]
                 if (c == '\r' || c == '\u0007') {
                     paragraph(start, i)
                     start = i + 1
                 }
             }
-            if (start < text.size) paragraph(start, text.size)
+            if (start < to) paragraph(start, to)
             flushTable()
             return out
         }
@@ -568,7 +647,7 @@ internal class DocParser(private val cf: CompoundFile) {
             val state = applyPap(styles.pap(run?.istd ?: 0), grpprl)
             val inTable = state.inTable
             val outer = state.depth <= 1
-            val isCellEnd = end < text.size && text[end] == '\u0007' && outer
+            val isCellEnd = end < to && text[end] == '\u0007' && outer
 
             if (inTable && outer && state.ttp) {
                 rows.add(PendingRow(ArrayList(rowCells), grpprl))
@@ -606,6 +685,7 @@ internal class DocParser(private val cf: CompoundFile) {
             parts.add(ArrayList())
             val sb = StringBuilder()
             var cur: RunProps? = null
+            val marks = ArrayList<String>()
             fun flush() {
                 val c = cur
                 if (sb.isNotEmpty() && c != null) parts.last().add(WordInline.Text(sb.toString(), c))
@@ -613,6 +693,18 @@ internal class DocParser(private val cf: CompoundFile) {
             }
             for (i in start until end) {
                 val c = text[i]
+                val ref = noteRefs[i]
+                if (ref != null && fieldStack.none { !it.inResult }) {
+                    flush()
+                    val (kind, n) = ref
+                    val back = "_NoteRef${kind.tag}${kind.notes.size}"
+                    marks.add(back)
+                    val (mark, index) = kind.read(n, back)
+                    val rp = runProps(i, styleRun).copy(link = LinkTarget.Bookmark("_Note${kind.tag}$index"))
+                    parts.last().add(WordInline.NoteRef(mark, rp, if (kind.endnote) null else index))
+                    // A mark the author typed is the text itself: it follows as ordinary text.
+                    if (c == '\u0002') continue
+                }
                 when (c) {
                     '\u0013' -> { flush(); fieldStack.add(Field()); continue }
                     '\u0014' -> {
@@ -641,7 +733,11 @@ internal class DocParser(private val cf: CompoundFile) {
                         if (r != null) sprms(r.grpprl) { s, o, _ -> if (s == 0x6A03) picFc = LE.i32(r.grpprl, o) }
                         if (picFc >= 0) picture(picFc)?.let { parts.last().add(it) }
                     }
-                    '\u0008', '\u0002', '\u0005', '\u0003', '\u0004' -> {}
+                    '\u0002' -> if (!noteMark.isNullOrEmpty()) {
+                        flush()
+                        parts.last().add(WordInline.Text(noteMark, noteBack?.let { rp.copy(link = LinkTarget.Bookmark(it)) } ?: rp))
+                    }
+                    '\u0008', '\u0005', '\u0003', '\u0004' -> {}
                     else -> {
                         if (rp != cur) { flush(); cur = rp }
                         sb.append(
@@ -662,7 +758,7 @@ internal class DocParser(private val cf: CompoundFile) {
                 if (k > 0) p = p.copy(pageBreakBefore = true, spaceBeforePt = 0f)
                 if (k < parts.size - 1) p = p.copy(spaceAfterPt = 0f)
                 val lbl = if (k == 0) label else null
-                WordParagraph(inl, p, lbl, if (lbl != null) markRun.copy(underline = false) else null)
+                WordParagraph(inl, p, lbl, if (lbl != null) markRun.copy(underline = false) else null, if (k == 0) marks else emptyList())
             }
         }
 

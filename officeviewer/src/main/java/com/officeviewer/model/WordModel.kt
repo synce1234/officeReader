@@ -8,7 +8,14 @@ class WordDocument(
     val header: List<WordBlock> = emptyList(),
     val footer: List<WordBlock> = emptyList(),
     val defaultTabPt: Float = 36f,
+    /** Footnotes in the order the text refers to them; each goes at the foot of the page that refers to it. */
+    val footnotes: List<WordNote> = emptyList(),
+    /** Endnotes in the order the text refers to them; they follow the last page of text. */
+    val endnotes: List<WordNote> = emptyList(),
 ) : OfficeDocument
+
+/** The text of one footnote or endnote. Its first paragraph starts with the note's mark. */
+class WordNote(val blocks: List<WordBlock>)
 
 /** Page size and margins in points. Defaults are US Letter with 1 inch margins. */
 data class PageSetup(
@@ -71,6 +78,13 @@ sealed interface WordInline {
     class ChartObject(val chart: Chart, val widthPt: Float, val heightPt: Float) : WordInline
     /** Page number fields, resolved when the page is laid out. */
     class Field(val type: FieldType, val props: RunProps) : WordInline
+
+    /**
+     * Where the text refers to a note: its mark ("1", "iv", or a mark the author typed). [footnote] is
+     * the index in [WordDocument.footnotes], so the note can be laid out on the same page; it is null for
+     * an endnote.
+     */
+    class NoteRef(val text: String, val props: RunProps, val footnote: Int?) : WordInline
 
     /**
      * A picture, or a [chart] when [image] is null, placed at a fixed position, not in the text flow. [hRelative] is page, margin
