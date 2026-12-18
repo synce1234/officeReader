@@ -365,6 +365,7 @@ internal class PptParser(private val cf: CompoundFile) {
     private fun buildFromDocument(d: R): Presentation {
         val (w, h) = readDocumentInfo(d)
         for ((pid, slideId, _) in slideList(d, 1)) persist[pid]?.let { masterRecBySlideId[slideId] = it }
+        for ((pid, notesId, texts) in slideList(d, 2)) persist[pid]?.let { notesById[notesId] = it to texts }
         val refs = slideList(d, 0).mapNotNull { (pid, _, texts) -> persist[pid]?.let { SlideRef(it, texts) } }
         val slides = ArrayList<Slide>()
         for (ref in refs) {
@@ -402,6 +403,32 @@ internal class PptParser(private val cf: CompoundFile) {
     private fun Ctx.masterStyle(type: Int, level: Int): Pair<Pf, Cf> =
         (master as? Master)?.style(type, level) ?: (Pf() to Cf())
 
+    /** Notes pages by their id: the NotesContainer's offset and the text groups listed for it. */
+    private val notesById = HashMap<Int, Pair<Int, List<TextGroup>>>()
+
+    /** Records of [type] anywhere inside container [r]. */
+    private fun descendants(r: R, type: Int, out: MutableList<R> = ArrayList(), depth: Int = 0): List<R> {
+        if (r.ver != 0xF || depth > 32) return out
+        for (c in children(r)) {
+            if (c.type == type) out.add(c) else descendants(c, type, out, depth + 1)
+        }
+        return out
+    }
+
+    /** The notes text (text type 2) of the notes page [notesId], if it holds any. */
+    private fun notes(notesId: Int, number: Int): TextBody? {
+        val (offset, texts) = notesById[notesId] ?: return null
+        val r = rec(offset)?.takeIf { it.type == 0x03F0 } ?: return null
+        val ctx = Ctx(DEFAULT_SCHEME, null, texts, number)
+        val groups = descendants(r, 0xF00D).mapNotNull { tb ->
+            val recs = children(tb)
+            val ref = recs.firstOrNull { it.type == 0x0F9E }
+            if (ref != null) texts.getOrNull(LE.i32(doc, ref.body)) else textGroup(recs)
+        }
+        val paras = groups.filter { it.type == 2 }.flatMap { paragraphs(it, ctx) }
+        return if (paras.any { p -> p.runs.any { it.text.isNotBlank() } }) TextBody(paras) else null
+    }
+
     private fun buildSlide(r: R, texts: List<TextGroup>, number: Int, fallbackMaster: Int? = null): Slide {
         val atom = child(r, 0x03EF)
         val flags = atom?.let { LE.u16(doc, it.body + 20) } ?: 0x7
@@ -433,7 +460,8 @@ internal class PptParser(private val cf: CompoundFile) {
             for (mm in chain) drawing(mm.r, Ctx(scheme, mm, emptyList(), number), elements, skipPlaceholders = true)
         }
         drawing(r, ctx, elements, skipPlaceholders = false)
-        return Slide(bg ?: Fill.Solid(scheme[0]), elements)
+        val notesId = atom?.let { LE.i32(doc, it.body + 16) } ?: 0
+        return Slide(bg ?: Fill.Solid(scheme[0]), elements, if (notesId != 0) notes(notesId, number) else null)
     }
 
     // ---------------------------------------------------------------- drawing

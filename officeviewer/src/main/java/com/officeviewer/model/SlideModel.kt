@@ -11,6 +11,8 @@ class Presentation(
 class Slide(
     val background: Fill?,
     val elements: List<SlideElement>,
+    /** The speaker's notes, or null when the slide has none. */
+    val notes: TextBody? = null,
 )
 
 data class Transform(

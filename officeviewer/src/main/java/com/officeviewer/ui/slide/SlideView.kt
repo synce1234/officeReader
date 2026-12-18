@@ -32,6 +32,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -123,8 +129,8 @@ internal const val U = 4f
 internal const val EMU_PT = 12700f
 private const val BLACK = 0xFF000000.toInt()
 
-private val MARK = Color(0xCCFFE14D)
-private val CURRENT_MARK = Color(0xCCFF9A3C)
+internal val MARK = Color(0xCCFFE14D)
+internal val CURRENT_MARK = Color(0xCCFF9A3C)
 
 /** A find match: characters [range] of paragraph [para] of [body], on slide [slide]. */
 internal class SlideMatch(val slide: Int, val body: TextBody, val para: Int, val range: IntRange)
@@ -133,8 +139,8 @@ internal class SlideMatch(val slide: Int, val body: TextBody, val para: Int, val
 internal fun paragraphText(p: TextParagraph): String =
     p.runs.joinToString("") { it.text.replace('\t', ' ') }
 
-/** Matches of [folded] (see [TextSearch.query]) in the text of shapes and tables, slide by slide. */
-internal fun findInSlides(p: Presentation, folded: String): List<SlideMatch> {
+/** Matches of [folded] (see [TextSearch.query]) in the text of shapes and tables, then the notes, slide by slide. */
+internal fun findInSlides(p: Presentation, folded: String, notes: Boolean = true): List<SlideMatch> {
     val out = ArrayList<SlideMatch>()
     p.slides.forEachIndexed { si, slide ->
         fun body(b: TextBody) = b.paragraphs.forEachIndexed { pi, para ->
@@ -147,6 +153,7 @@ internal fun findInSlides(p: Presentation, folded: String): List<SlideMatch> {
                 else -> Unit
             }
         }
+        if (notes) slide.notes?.let { body(it) }
     }
     return out
 }
@@ -222,23 +229,32 @@ private fun bodyLinkAt(body: TextBody, laid: LaidText, h: Float, x: Float, y: Fl
 }
 
 /** A match to highlight in a laid-out paragraph. */
-private class Mark(val para: Int, val range: IntRange, val current: Boolean)
+internal class Mark(val para: Int, val range: IntRange, val current: Boolean)
 
-/** Shows the slides of a presentation one under another. */
+/** Shows the slides of a presentation one under another, each with its speaker's notes under it when [showNotes]. */
 @Composable
-internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, find: OfficeFindState? = null) {
+internal fun PresentationView(
+    p: Presentation,
+    modifier: Modifier = Modifier,
+    find: OfficeFindState? = null,
+    showNotes: Boolean = true,
+) {
     val state = rememberLazyListState()
     // Find: start at the first match on or after the slide in view, and scroll to the match shown.
     val matches = rememberFindMatches(
         find,
-        p,
+        p to showNotes,
         first = { found -> found.indexOfFirst { it.slide >= state.firstVisibleItemIndex } },
-        search = { folded -> findInSlides(p, folded) },
+        search = { folded -> findInSlides(p, folded, showNotes) },
     )
     val shown = find?.current ?: -1
+    // A match in long notes can be below the screen once its slide is at the top: then the notes
+    // bring its paragraph into view.
+    var reveal by remember { mutableStateOf<Any?>(null) }
     LaunchedEffect(matches, shown) {
         val m = matches.getOrNull(shown) ?: return@LaunchedEffect
         state.animateScrollToItem(m.slide)
+        if (m.body === p.slides[m.slide].notes) reveal = Any()
     }
     // Links: a slide link scrolls to that slide, any other address leaves the presentation.
     val openLink = LocalOpenLink.current
@@ -283,6 +299,10 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, fi
         },
         onSelectAll = { selector.selectAll() },
     )
+    // Notes are selected with their own selection; [notesReset] clears it when the slides are
+    // selected or on a tap anywhere.
+    var notesReset by remember { mutableStateOf(0) }
+    LaunchedEffect(selection != null) { if (selection != null) notesReset++ }
     val bySlide = remember(matches, shown) {
         matches.withIndex().groupBy({ it.value.slide }) { (i, m) -> m.body to Mark(m.para, m.range, i == shown) }
             .mapValues { (_, marks) -> marks.groupBy({ it.first }, { it.second }) }
@@ -291,7 +311,26 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, fi
         modifier
             .background(Color(0xFFE3E3E3))
             .onGloballyPositioned { places.box = it }
-            .selectionGestures(selector, onTouch = { touching = it }),
+            .selectionGestures(selector, onTouch = { touching = it })
+            .pointerInput(Unit) {
+                // Seen before the list, whose double-tap zoom uses up taps.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val tapped = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        var up = false
+                        while (true) {
+                            val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                            if (!c.pressed) {
+                                up = true
+                                break
+                            }
+                            if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                        }
+                        up
+                    } ?: false
+                    if (tapped) notesReset++
+                }
+            },
     ) {
         ZoomableLazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -302,16 +341,31 @@ internal fun PresentationView(p: Presentation, modifier: Modifier = Modifier, fi
         ) {
             items(p.slides.size) { i ->
                 DisposableEffect(i) { onDispose { places.remove(i) } }
-                SlideCard(
-                    p,
-                    p.slides[i],
-                    bySlide[i].orEmpty(),
-                    follow,
-                    selection = selection?.takeIf { it.slide == i },
-                    handleRadius = { handleRadius / zoom.scale },
-                    onScene = { scenes[i] = it },
-                    modifier = Modifier.onGloballyPositioned { places.set(i, it) },
-                )
+                val marks = bySlide[i].orEmpty()
+                val notes = p.slides[i].notes?.takeIf { showNotes }
+                Column {
+                    SlideCard(
+                        p,
+                        p.slides[i],
+                        marks,
+                        follow,
+                        selection = selection?.takeIf { it.slide == i },
+                        handleRadius = { handleRadius / zoom.scale },
+                        onScene = { scenes[i] = it },
+                        modifier = Modifier.onGloballyPositioned { places.set(i, it) },
+                    )
+                    if (notes != null) {
+                        SlideNotes(
+                            notes,
+                            marks[notes].orEmpty(),
+                            follow,
+                            reveal,
+                            notesReset,
+                            onTouch = { selection = null },
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
             }
         }
         val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }

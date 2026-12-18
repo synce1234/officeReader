@@ -134,7 +134,16 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
             ?: layout?.let { background(it.bg, it.part, colors) }
             ?: background(master.tpl.bg, master.tpl.part, colors)
             ?: Fill.Solid(colors.scheme("bg1") ?: Colors.WHITE)
-        return Slide(bg, elements)
+        return Slide(bg, elements, notes(part, ctx))
+    }
+
+    /** The text of the body placeholder on the slide's notes page, if it holds any. */
+    private fun notes(slidePart: String, ctx: Ctx): TextBody? {
+        val part = pkg.relByType(slidePart, "/notesSlide") ?: return null
+        val tree = pkg.xml(part)?.path("cSld", "spTree") ?: return null
+        val sp = tree.descendants("sp").firstOrNull { phOf(it)?.attr("type") == "body" } ?: return null
+        val body = textBody(sp.child("txBody") ?: return null, null, null, null, ctx, null, part = part)
+        return body.takeIf { b -> b.paragraphs.any { p -> p.runs.any { it.text.isNotBlank() } } }
     }
 
     private fun background(bg: XElement?, part: String, colors: ColorResolver): Fill? {

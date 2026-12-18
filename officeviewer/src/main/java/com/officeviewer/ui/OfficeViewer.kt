@@ -86,6 +86,7 @@ class PasswordRequest(val wrongPassword: Boolean, val submit: (String) -> Unit)
  * matches of its query are highlighted.
  * A tapped hyperlink goes to its place in the document, or its address goes to [onLinkClick]
  * (by default it opens in the browser or the app that handles it).
+ * A presentation shows each slide's speaker notes under it unless [showSlideNotes] is false.
  */
 @Composable
 fun OfficeViewer(
@@ -97,6 +98,7 @@ fun OfficeViewer(
     findState: OfficeFindState? = null,
     findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
     onLinkClick: ((url: String) -> Unit)? = null,
+    showSlideNotes: Boolean = true,
 ) {
     val context = LocalContext.current.applicationContext
     var attempt by remember(uri) { mutableStateOf(PasswordAttempt()) }
@@ -104,7 +106,7 @@ fun OfficeViewer(
         value = OfficeLoadState.Loading()
         value = load({ value = it }) { OfficeReader.read(context, uri, attempt.password, it) }
     }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick) { attempt = attempt.next(it) }
+    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes) { attempt = attempt.next(it) }
 }
 
 /** Reads the Office file [file] in the background and shows it. See the Uri overload. */
@@ -118,13 +120,14 @@ fun OfficeViewer(
     findState: OfficeFindState? = null,
     findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
     onLinkClick: ((url: String) -> Unit)? = null,
+    showSlideNotes: Boolean = true,
 ) {
     var attempt by remember(file) { mutableStateOf(PasswordAttempt()) }
     val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), file, attempt) {
         value = OfficeLoadState.Loading()
         value = load({ value = it }) { OfficeReader.read(file, attempt.password, it) }
     }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick) { attempt = attempt.next(it) }
+    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes) { attempt = attempt.next(it) }
 }
 
 /** A password to try; [count] makes retrying the same password read the file again. */
@@ -173,6 +176,7 @@ private fun OfficeViewerContent(
     findState: OfficeFindState?,
     findBar: @Composable (OfficeFindState) -> Unit,
     onLinkClick: ((String) -> Unit)?,
+    showSlideNotes: Boolean,
     onPassword: (String) -> Unit,
 ) {
     // A preview and the full document are shown from the same place, so the view keeps its
@@ -186,7 +190,7 @@ private fun OfficeViewerContent(
         Column(modifier) {
             if (findState?.isOpen == true) findBar(findState)
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                OfficeDocumentView(document, Modifier.fillMaxSize(), findState, onLinkClick)
+                OfficeDocumentView(document, Modifier.fillMaxSize(), findState, onLinkClick, showSlideNotes)
                 if (state is OfficeLoadState.Preview) {
                     LinearProgressIndicator(
                         progress = { state.progress },
@@ -220,6 +224,8 @@ private fun OfficeViewerContent(
  * Tapping a hyperlink to a place in the document (a bookmark, a cell, a slide) goes there. A link
  * to a web page or other address calls [onLinkClick] with it; without one, the address opens in
  * the app that handles it, such as the browser.
+ *
+ * With [showSlideNotes], a presentation shows each slide's speaker notes under it, and find searches them.
  */
 @Composable
 fun OfficeDocumentView(
@@ -227,6 +233,7 @@ fun OfficeDocumentView(
     modifier: Modifier = Modifier,
     findState: OfficeFindState? = null,
     onLinkClick: ((url: String) -> Unit)? = null,
+    showSlideNotes: Boolean = true,
 ) {
     val uriHandler = LocalUriHandler.current
     val open: (String) -> Unit = onLinkClick ?: { url ->
@@ -240,7 +247,7 @@ fun OfficeDocumentView(
         when (document) {
             is WordDocument -> WordView(document, modifier, findState)
             is Workbook -> WorkbookView(document, modifier, findState)
-            is Presentation -> PresentationView(document, modifier, findState)
+            is Presentation -> PresentationView(document, modifier, findState, showSlideNotes)
         }
     }
 }

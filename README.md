@@ -63,7 +63,7 @@ và cuộn tới chỗ đó. Tìm không phân biệt hoa thường và dấu: "
 - Word: đoạn văn, bảng, đầu và chân trang, chú thích.
 - Excel: chữ hiển thị của ô (số tìm theo dạng đã định dạng, ví dụ "5,000 ₫"), trên mọi sheet; tự chuyển sang sheet
   có kết quả. Bỏ qua hàng và cột bị ẩn.
-- PowerPoint: chữ trong hình và trong bảng, trên mọi slide.
+- PowerPoint: chữ trong hình và trong bảng, trên mọi slide, và ghi chú của người thuyết trình (khi đang hiện).
 
 ```kotlin
 val find = rememberOfficeFindState()
@@ -84,7 +84,7 @@ Liên kết hiện màu xanh, gạch chân; chạm vào để mở.
 - Word: liên kết thường và trường HYPERLINK, trong DOCX và DOC (DOC chưa có bookmark). Liên kết của mục lục giữ màu
   như Word. Chạm vào dấu chú thích để tới chú thích, chạm vào số đầu chú thích để quay lại chỗ tham chiếu.
 - Excel: XLSX và XLS. Ô đích được đóng khung xanh lá như ô đang chọn trong Excel.
-- PowerPoint: liên kết trên chữ trong hình và bảng của PPTX.
+- PowerPoint: liên kết trên chữ trong hình và bảng của PPTX, và trong ghi chú.
 
 ```kotlin
 OfficeViewer(uri, onLinkClick = { url -> /* mở url theo cách của ứng dụng */ })
@@ -99,7 +99,8 @@ Nhấn giữ để chọn, như ô chữ của Android; thanh nổi của hệ t
   không lấy đầu/chân trang. Chữ chép ra giữ xuống dòng giữa các đoạn và dấu tab; các ô cùng hàng của bảng cách nhau
   bằng tab, nên dán vào Excel vẫn thành bảng.
 - PowerPoint (PPTX, PPT): như Word, trong một khung chữ hoặc một ô bảng (như PowerPoint, vùng chọn không vượt ra
-  ngoài khung đó). Chọn tất cả lấy cả khung.
+  ngoài khung đó). Chọn tất cả lấy cả khung. Ghi chú dưới slide chọn như chữ thường của Android, mỗi lần một vùng
+  chọn: chọn trên slide thì vùng chọn trong ghi chú mất, và ngược lại.
 - Excel (XLSX, XLS, CSV): nhấn giữ một ô để chọn, kéo ngón tay để chuyển sang ô khác; Chép lấy giá trị đang hiển
   thị, đã định dạng (ví dụ `15,220,000 ₫`). Ô gộp được chọn cả vùng.
 - Chạm vào chỗ khác để bỏ chọn; lần chạm đó không mở liên kết.
@@ -163,7 +164,7 @@ OfficeFonts.register("Calibri", FontFamily(Font(R.font.carlito_regular), Font(R.
 |---|---|
 | Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh, biểu đồ, danh sách, tab stop, chú thích cuối trang và cuối tài liệu, phóng to bằng hai ngón |
 | Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh, biểu đồ, cố định hàng/cột tiêu đề, định dạng có điều kiện |
-| PowerPoint | Vị trí chính xác, theme/master/layout, hình khối, bảng, ảnh, biểu đồ, gradient, xoay/lật |
+| PowerPoint | Vị trí chính xác, theme/master/layout, hình khối, bảng, ảnh, biểu đồ, gradient, xoay/lật, ghi chú của người thuyết trình |
 
 ### Chú thích cuối trang và cuối tài liệu (Word)
 
@@ -175,6 +176,19 @@ OfficeFonts.register("Calibri", FontFamily(Font(R.font.carlito_regular), Font(R.
 - **Chú thích cuối tài liệu (endnote):** nằm ngay sau đoạn cuối, cũng dưới một đường kẻ ngắn.
 - **Đánh số:** theo thứ tự xuất hiện. Mặc định footnote đánh 1, 2, 3…, endnote đánh i, ii, iii… Với DOCX, kiểu số và số
   bắt đầu đặt trong tệp được áp dụng. Dấu do tác giả tự gõ (ví dụ `*`, `†`) hiện đúng như gõ và không chiếm số.
+
+### Ghi chú của người thuyết trình (PowerPoint)
+
+Đọc được trong cả PPTX và PPT. Ghi chú hiện trong một ô có nhãn "Ghi chú" ngay dưới slide của nó, như chế độ Notes
+Page của PowerPoint, nhưng là chữ đọc thường vừa màn hình điện thoại: giữ chữ đậm, nghiêng, gạch chân, gạch ngang, màu
+chữ, tô nền, gạch đầu dòng, số thứ tự và thụt lề theo cấp; không giữ cỡ chữ và phông chữ. Slide không có ghi chú hoặc
+ghi chú rỗng thì không hiện ô. Khi tìm được chữ nằm sâu trong một ghi chú dài, trình xem cuộn tới đúng đoạn đó.
+
+Để chỉ xem slide, tắt ghi chú (tìm kiếm khi đó cũng bỏ qua ghi chú):
+
+```kotlin
+OfficeViewer(uri, showSlideNotes = false)
+```
 
 ### Cố định hàng/cột tiêu đề
 
@@ -216,7 +230,8 @@ chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên 
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại
 từ đầu mỗi trang hoặc mỗi phần, endnote đặt cuối mỗi phần thay vì cuối tài liệu, kiểu số chú thích tự chọn trong tệp DOC
 (luôn dùng 1, 2… và i, ii…), và tách một chú thích quá dài sang trang sau (chú thích dài gần bằng cả trang được đặt
-trọn ở trang có tham chiếu và có thể tràn xuống lề dưới).
+trọn ở trang có tham chiếu và có thể tràn xuống lề dưới). Với ghi chú PowerPoint: hình, ảnh và bảng đặt trên trang ghi
+chú (chỉ lấy chữ), liên kết trong ghi chú của tệp PPT cũ.
 
 ## Kiểm thử
 
