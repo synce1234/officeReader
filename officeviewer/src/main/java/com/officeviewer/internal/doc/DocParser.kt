@@ -4,6 +4,7 @@ import com.officeviewer.internal.Hyperlinks
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
+import com.officeviewer.internal.crypto.LegacyCipher
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.Numbering
 import com.officeviewer.internal.metafile.MetafileUtil
@@ -35,7 +36,7 @@ import com.officeviewer.model.WordTableRow
 import java.nio.charset.Charset
 
 /** Parses the Word 97-2003 binary format (MS-DOC). Headers, footers and floating shapes are not read. */
-internal class DocParser(private val cf: CompoundFile) {
+internal class DocParser(private val cf: CompoundFile, private val password: String? = null) {
     private val wd: ByteArray = cf.stream("WordDocument") ?: throw OfficeReadException("Missing WordDocument stream")
     private var table: ByteArray = ByteArray(0)
     private val dataStream: ByteArray? = cf.stream("Data")
@@ -52,9 +53,18 @@ internal class DocParser(private val cf: CompoundFile) {
         if (LE.u16(wd, 0) != 0xA5EC) throw OfficeReadException("Not a Word document")
         if (LE.u16(wd, 2) < 0xC0) throw OfficeReadException("Word 95 and older files are not supported", reason = OfficeReadException.Reason.OLD_VERSION)
         val flags = LE.u16(wd, 0x0A)
-        if (flags and 0x0100 != 0) throw OfficeReadException("Legacy binary encryption is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
         table = cf.stream(if (flags and 0x0200 != 0) "1Table" else "0Table")
             ?: throw OfficeReadException("Missing table stream")
+        if (flags and 0x0100 != 0) {
+            if (flags and 0x8000 != 0) {
+                throw OfficeReadException("XOR obfuscation is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
+            }
+            val lKey = LE.i32(wd, 0x0E)
+            val cipher = LegacyCipher.open(table, 0, lKey, password)
+            cipher.decryptStream(wd, 68, 512)
+            cipher.decryptStream(table, lKey, 512)
+            dataStream?.let { cipher.decryptStream(it, 0, 512) }
+        }
 
         // Text of the main document, then of each subdocument: footnotes, headers, macros, comments, endnotes...
         val ccp = IntArray(8) { LE.i32(wd, 76 + it * 4).coerceAtLeast(0) }

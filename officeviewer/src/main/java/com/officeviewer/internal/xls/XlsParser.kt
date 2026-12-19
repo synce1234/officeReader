@@ -4,6 +4,7 @@ import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.SheetBuilder
+import com.officeviewer.internal.crypto.LegacyCipher
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
 import com.officeviewer.internal.xlsx.XlsxParser
@@ -23,7 +24,7 @@ import com.officeviewer.model.Workbook
 import java.nio.charset.Charset
 
 /** Parses Excel 97-2003 (BIFF8) workbooks. Drawings and charts are not read. */
-internal class XlsParser(cf: CompoundFile) {
+internal class XlsParser(cf: CompoundFile, private val password: String? = null) {
     private val data: ByteArray = cf.stream("Workbook") ?: cf.stream("Book")
         ?: throw OfficeReadException("Missing Workbook stream")
 
@@ -134,7 +135,13 @@ internal class XlsParser(cf: CompoundFile) {
             pos = next
             val b = rec.body
             when (rec.type) {
-                0x002F -> throw OfficeReadException("Legacy binary encryption is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
+                0x002F -> {
+                    if (b.size < 6 || LE.u16(b, 0) != 1) {
+                        throw OfficeReadException("Legacy XOR encryption is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
+                    }
+                    val cipher = LegacyCipher.open(b, 2, b.size - 2, password)
+                    decryptWorkbook(cipher, pos)
+                }
                 0x0022 -> date1904 = LE.u16(b, 0) == 1
                 0x003D -> activeTab = LE.u16(b, 10)
                 0x0031 -> fonts.add(
@@ -180,6 +187,24 @@ internal class XlsParser(cf: CompoundFile) {
         }
         if (out.isEmpty()) throw OfficeReadException("The workbook has no visible worksheets")
         return Workbook(OfficeFormat.XLS, out, active)
+    }
+
+    /** Decrypts all encrypted BIFF8 record bodies after FILEPASS in-place (1024-byte blocks). */
+    private fun decryptWorkbook(cipher: LegacyCipher, startPos: Int) {
+        var p = startPos
+        while (p + 4 <= data.size) {
+            val type = LE.u16(data, p)
+            val len = LE.u16(data, p + 2)
+            val bodyStart = p + 4
+            val bodyEnd = minOf(bodyStart + len, data.size)
+            when (type) {
+                0x0809, 0x002F, 0x00E1, 0x0194, 0x0195, 0x0196, 0x0138 -> Unit // never encrypted
+                // BOUNDSHEET keeps its 4-byte sheet offset (lbPlyPos) in plaintext.
+                0x0085 -> if (bodyEnd > bodyStart + 4) cipher.decryptRecord(data, bodyStart + 4, bodyEnd - bodyStart - 4, 1024)
+                else -> cipher.decryptRecord(data, bodyStart, bodyEnd - bodyStart, 1024)
+            }
+            p = bodyStart + len
+        }
     }
 
     /** Reads the record at [pos] together with any CONTINUE records that follow it. */

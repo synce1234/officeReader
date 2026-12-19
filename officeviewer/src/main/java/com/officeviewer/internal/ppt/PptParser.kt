@@ -2,6 +2,7 @@ package com.officeviewer.internal.ppt
 
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
+import com.officeviewer.internal.crypto.LegacyCipher
 import com.officeviewer.internal.doc.Blip
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.ole.CompoundFile
@@ -26,7 +27,7 @@ import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
 
 /** Parses PowerPoint 97-2003 (MS-PPT) presentations. Charts, OLE objects and animations are not read. */
-internal class PptParser(private val cf: CompoundFile) {
+internal class PptParser(private val cf: CompoundFile, private val password: String? = null) {
     private val doc: ByteArray = cf.stream("PowerPoint Document")
         ?: throw OfficeReadException("Missing PowerPoint Document stream")
     private val pictures: ByteArray? = cf.stream("Pictures")
@@ -240,9 +241,10 @@ internal class PptParser(private val cf: CompoundFile) {
     fun parse(): Presentation {
         val cu = cf.stream("Current User")
         if (cu != null && cu.size >= 20 && LE.i32(cu, 12) == 0xF3D1C4DF.toInt()) {
+            decryptPresentation(cu)
+        } else if (cf.has("EncryptedSummary")) {
             throw OfficeReadException("Legacy binary encryption is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
         }
-        if (cf.has("EncryptedSummary")) throw OfficeReadException("Legacy binary encryption is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
 
         val docRec = try {
             readPersist(cu)
@@ -250,6 +252,82 @@ internal class PptParser(private val cf: CompoundFile) {
             null
         }
         return if (docRec != null) buildFromDocument(docRec) else buildFromScan()
+    }
+
+    /**
+     * Decrypts a password-protected PPT (MS-OFFCRYPTO 2.3.5.4): UserEditAtom and PersistDirectoryAtom
+     * stay in plaintext; each persist object is encrypted with block = persistId, and each BLIP record
+     * in the Pictures stream resets RC4 with block = 0.
+     */
+    private fun decryptPresentation(cu: ByteArray) {
+        var off = LE.i32(cu, 16)
+        var encRef = -1
+        val objects = HashMap<Int, Int>()
+        val seen = HashSet<Int>()
+        while (off >= 0 && seen.add(off)) {
+            val ue = rec(off) ?: break
+            if (ue.type != 0x0FF5 || ue.len < 28) break
+            if (encRef < 0 && ue.len >= 32) encRef = LE.i32(doc, ue.body + 28)
+            val pdOff = LE.i32(doc, ue.body + 12)
+            val pd = rec(pdOff)
+            if (pd != null && pd.type == 0x1772) {
+                var p = pd.body
+                while (p + 4 <= pd.end) {
+                    val h = LE.i32(doc, p)
+                    p += 4
+                    val id = h and 0xFFFFF
+                    val count = (h ushr 20) and 0xFFF
+                    for (k in 0 until count) {
+                        if (p + 4 > pd.end) break
+                        objects.putIfAbsent(id + k, LE.i32(doc, p))
+                        p += 4
+                    }
+                }
+            }
+            val prev = LE.i32(doc, ue.body + 8)
+            if (prev == 0) break
+            off = prev
+        }
+        val cryptOff = objects[encRef]
+            ?: throw OfficeReadException("Missing CryptSession10Container", reason = OfficeReadException.Reason.DAMAGED)
+        val cryptRec = rec(cryptOff)?.takeIf { it.type == 0x2F14 }
+            ?: throw OfficeReadException("Invalid CryptSession10Container", reason = OfficeReadException.Reason.DAMAGED)
+        val cipher = LegacyCipher.open(doc, cryptRec.body, cryptRec.len, password)
+
+        for ((pid, objOff) in objects) {
+            if (pid == encRef || objOff < 0 || objOff + 8 > doc.size) continue
+            val hdr = doc.copyOfRange(objOff, objOff + 8)
+            cipher.decryptRange(hdr, 0, 8, block = pid)
+            val len = LE.i32(hdr, 4)
+            if (len < 0 || objOff + 8 + len > doc.size) continue
+            cipher.decryptRange(doc, objOff, 8 + len, block = pid)
+        }
+        val pics = pictures ?: return
+        var p = 0
+        while (p + 8 <= pics.size) {
+            cipher.decryptRange(pics, p, 8, block = 0)
+            val inst = LE.u16(pics, p) ushr 4
+            val type = LE.u16(pics, p + 2)
+            val len = LE.i32(pics, p + 4)
+            if (len < 0 || p + 8 + len > pics.size) break
+            val end = p + 8 + len
+            var q = p + 8
+            // MS-PPT Pictures stream resets RC4(block=0) per BLIP field: header, each 16B UID, metafile header/tag, payload.
+            val uids = if (inst in TWO_UID_INSTS) 2 else 1
+            repeat(uids) {
+                if (q + 16 <= end) {
+                    cipher.decryptRange(pics, q, 16, block = 0)
+                    q += 16
+                }
+            }
+            val meta = if (type in 0xF01A..0xF01C) 34 else 1
+            if (q + meta <= end) {
+                cipher.decryptRange(pics, q, meta, block = 0)
+                q += meta
+            }
+            if (q < end) cipher.decryptRange(pics, q, end - q, block = 0)
+            p = end
+        }
     }
 
     /** Follows the user-edit chain to build the persist-object directory; returns the Document record. */
@@ -910,5 +988,7 @@ internal class PptParser(private val cf: CompoundFile) {
             Colors.rgb(0xBB, 0xE0, 0xE3), Colors.rgb(0x33, 0x33, 0x99),
             Colors.rgb(0x00, 0x99, 0x99), Colors.rgb(0x99, 0xCC, 0x00),
         )
+
+        private val TWO_UID_INSTS = setOf(0x217, 0x3D5, 0x46B, 0x543, 0x6E1, 0x6E3, 0x6E5, 0x7A9)
     }
 }

@@ -41,8 +41,8 @@ class OfficeReadException(
         WRONG_PASSWORD,
 
         /**
-         * Encrypted in a way this library cannot decrypt: legacy DOC, XLS or PPT encryption,
-         * Office 2007 "Standard" encryption, or a certificate instead of a password.
+         * Encrypted in a way this library cannot decrypt: Office 2007 "Standard" encryption,
+         * Word 95 XOR obfuscation, or a certificate instead of a password.
          */
         ENCRYPTION_UNSUPPORTED,
 
@@ -94,8 +94,8 @@ object OfficeReader {
 
     /**
      * Reads a local file. The format is detected from the file content, and from the name for CSV
-     * and TSV. [password] opens a password-protected DOCX, XLSX or PPTX; it is ignored for other
-     * files. [progress] hears how far reading has got.
+     * and TSV. [password] opens password-protected DOCX, XLSX, PPTX, DOC, XLS and PPT files; it
+     * is ignored for unencrypted files. [progress] hears how far reading has got.
      */
     @JvmOverloads
     @Throws(OfficeReadException::class)
@@ -222,9 +222,9 @@ object OfficeReader {
         val cf = CompoundFile(file.readBytes())
         return when {
             cf.has("EncryptedPackage") -> readEncrypted(cf, password, progress)
-            cf.has("WordDocument") -> DocParser(cf).parse()
-            cf.has("Workbook") || cf.has("Book") -> XlsParser(cf).parse()
-            cf.has("PowerPoint Document") -> PptParser(cf).parse()
+            cf.has("WordDocument") -> DocParser(cf, password).parse()
+            cf.has("Workbook") || cf.has("Book") -> XlsParser(cf, password).parse()
+            cf.has("PowerPoint Document") -> PptParser(cf, password).parse()
             else -> throw OfficeReadException("Unsupported legacy Office file", reason = Reason.NOT_OFFICE)
         }
     }

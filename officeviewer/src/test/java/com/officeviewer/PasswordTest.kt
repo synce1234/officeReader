@@ -1,9 +1,13 @@
 package com.officeviewer
 
 import com.officeviewer.OfficeReadException.Reason
+import com.officeviewer.model.PictureElement
 import com.officeviewer.model.Presentation
+import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.Workbook
 import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordParagraph
 import com.officeviewer.ui.OfficeErrorText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -64,5 +68,46 @@ class PasswordTest {
     @Test
     fun passwordIsIgnoredForNormalFiles() {
         assertTrue(OfficeReader.read(resource("mau_word.docx"), "anything") is WordDocument)
+    }
+
+    @Test
+    fun opensLegacyDocWithPassword() {
+        assertEquals(Reason.PASSWORD_PROTECTED, readError(resource("password_protected.doc"), null).reason)
+        assertEquals(Reason.WRONG_PASSWORD, readError(resource("password_protected.doc"), "sai").reason)
+        val doc = OfficeReader.read(resource("password_protected.doc"), password) as WordDocument
+        val text = doc.blocks.filterIsInstance<WordParagraph>()
+            .flatMap { it.inlines.filterIsInstance<WordInline.Text>() }
+            .joinToString("") { it.text }
+        assertEquals("Tài liệu Word 97 có mật khẩu.", text)
+    }
+
+    @Test
+    fun opensLegacyXlsWithPassword() {
+        assertEquals(Reason.PASSWORD_PROTECTED, readError(resource("password_protected.xls"), null).reason)
+        assertEquals(Reason.WRONG_PASSWORD, readError(resource("password_protected.xls"), "sai").reason)
+        val wb = OfficeReader.read(resource("password_protected.xls"), password) as Workbook
+        assertEquals("BaoCao", wb.sheets.single().name)
+        assertEquals("Doanh thu", wb.sheets.single().cell(0, 0)?.text)
+        assertEquals("9900", wb.sheets.single().cell(0, 1)?.text)
+    }
+
+    @Test
+    fun opensLegacyPptWithPassword() {
+        assertEquals(Reason.PASSWORD_PROTECTED, readError(resource("password_protected.ppt"), "").reason)
+        assertEquals(Reason.WRONG_PASSWORD, readError(resource("password_protected.ppt"), "sai").reason)
+        val pres = OfficeReader.read(resource("password_protected.ppt"), password) as Presentation
+        assertEquals(1, pres.slides.size)
+        val text = pres.slides.single().elements.filterIsInstance<ShapeElement>()
+            .mapNotNull { it.text }
+            .flatMap { it.paragraphs }
+            .flatMap { it.runs }
+            .joinToString("") { it.text }
+        assertTrue(text, "Slide có mật khẩu" in text)
+        val pic = pres.slides.single().elements.filterIsInstance<PictureElement>().single()
+        assertEquals("png", pic.image.format)
+        assertEquals(0x89.toByte(), pic.image.bytes[0])
+        assertEquals('P'.code.toByte(), pic.image.bytes[1])
+        assertEquals('N'.code.toByte(), pic.image.bytes[2])
+        assertEquals('G'.code.toByte(), pic.image.bytes[3])
     }
 }
