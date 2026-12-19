@@ -188,4 +188,51 @@ class CsvTest {
         assertTrue(seen.size > 5)
         assertFalse(seen.zipWithNext().any { (a, b) -> b < a })
     }
+
+    @Test
+    fun formulasEvaluateWithNumbersDatesAndFallbacks() {
+        val csv = """
+            Hàng,SL,Đơn giá,Thuế,Thành tiền,Ghi chú
+            Bút bi,10,"12,500",10%,=B2*C2*(1+D2),"=IF(E2>100000,""Lớn"",""Nhỏ"")"
+            Vở,4,25000,0%,=B3*C3,=A3&": "&E3
+            Tổng,=SUM(B2:B3),,,=SUM(E2:E3),=== HẾT ===
+            Ngày,01/12/2026,17/12/2026,=C5-B5,=10/0,=UNKNOWN(B2)
+            Vòng,=C6+1,=B6+1,,,00123
+        """.trimIndent() + "\n"
+        val s = read("cong_thuc.csv", csv).sheets[0]
+
+        // Arithmetic, thousands comma in quoted field, percentage, chained SUM, IF and text concat.
+        assertEquals("137500", s.text(1, 4))
+        assertEquals(CellKind.NUMBER, s.cell(1, 4)?.kind)
+        assertEquals("Lớn", s.text(1, 5))
+        assertEquals(CellKind.TEXT, s.cell(1, 5)?.kind)
+        assertEquals("100000", s.text(2, 4))
+        assertEquals("Vở: 100000", s.text(2, 5))
+        assertEquals("14", s.text(3, 1))
+        assertEquals("237500", s.text(3, 4))
+
+        // Fake formula and unsupported function stay as original text.
+        assertEquals("=== HẾT ===", s.text(3, 5))
+        assertEquals("=UNKNOWN(B2)", s.text(4, 5))
+
+        // Date arithmetic (days between 17/12/2026 and 01/12/2026) and error handling (div0 & cycle).
+        assertEquals("16", s.text(4, 3))
+        assertEquals("#VALUE!", s.text(4, 4))
+        assertEquals(CellKind.ERROR, s.cell(4, 4)?.kind)
+        assertEquals("#VALUE!", s.text(5, 1))
+        assertEquals("#VALUE!", s.text(5, 2))
+
+        // Leading zeros are preserved untouched in display text.
+        assertEquals("00123", s.text(5, 5))
+    }
+
+    @Test
+    fun formulasWithSemicolonDecimalComma() {
+        val csv = "Mặt hàng;Đơn giá\nGạo;18,5\nĐường;1.234,50\nTổng;=SUM(B2:B3)\n"
+        val s = read("vn.csv", csv).sheets[0]
+        assertEquals("18,5", s.text(1, 1))
+        assertEquals("1.234,50", s.text(2, 1))
+        assertEquals("1253", s.text(3, 1))
+        assertEquals(CellKind.NUMBER, s.cell(3, 1)?.kind)
+    }
 }

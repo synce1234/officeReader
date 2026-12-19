@@ -1,10 +1,13 @@
 package com.officeviewer.internal.csv
 
 import com.officeviewer.ReadProgress
+import com.officeviewer.internal.CfFormula
+import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
 import com.officeviewer.model.Workbook
 import java.io.File
@@ -16,6 +19,8 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.text.Normalizer
+import java.util.Calendar
+import java.util.TimeZone
 import kotlin.math.max
 import kotlin.math.min
 
@@ -61,6 +66,7 @@ internal class CsvParser(
             }
         }
         val preview = size >= PREVIEW_BYTES && progress != null
+        val formulas = ArrayList<Triple<Int, Int, String>>()
 
         val counting = CountingStream(file.inputStream())
         counting.skip(bom.toLong())
@@ -94,6 +100,7 @@ internal class CsvParser(
                     var text = if (field.length > MAX_CELL_CHARS) field.substring(0, MAX_CELL_CHARS) else field.toString()
                     if (normalize) text = Normalizer.normalize(text, Normalizer.Form.NFC)
                     if ('\r' in text) text = text.replace("\r\n", "\n").replace('\r', '\n')
+                    if (text.length > 1 && text[0] == '=') formulas.add(Triple(row, col, text))
                     b.addCell(row, col, cell(text))
                     // A row grows to show every line of its cells, as Excel does when it opens the file.
                     val lines = 1 + text.count { it == '\n' }
@@ -168,8 +175,77 @@ internal class CsvParser(
             if (field.isNotEmpty() || col > 0 || wasQuoted) endRow()
         }
         if (!widthsDone) applyWidths()
+        val sheet = b.build()
+        if (formulas.isNotEmpty()) evaluateFormulas(sheet, formulas, decimalComma = sep == ';')
         progress?.onProgress(1f)
-        return Workbook(format, listOf(b.build()))
+        return Workbook(format, listOf(sheet))
+    }
+
+    /** Evaluates cells starting with '=' using [CfFormula]; unsupported formulas stay as raw text. */
+    private fun evaluateFormulas(sheet: Sheet, formulas: List<Triple<Int, Int, String>>, decimalComma: Boolean) {
+        val formulaMap = HashMap<Long, String>(formulas.size)
+        for ((r, c, expr) in formulas) formulaMap[cellKey(r, c)] = expr
+        val parsed = HashMap<Long, CfFormula?>(formulas.size)
+        val cache = HashMap<Long, Any?>(formulas.size)
+        val visiting = HashSet<Long>()
+        val today = todaySerial()
+
+        fun parseFormula(key: Long): CfFormula? = parsed.getOrPut(key) {
+            try {
+                CfFormula.parse(formulaMap[key]!!)
+            } catch (_: CfFormula.Unsupported) {
+                null
+            }
+        }
+
+        fun valueOf(r: Int, c: Int): Any? {
+            val key = cellKey(r, c)
+            if (key in formulaMap) {
+                if (key in cache) return cache[key]
+                val f = parseFormula(key) ?: return formulaMap[key]
+                if (!visiting.add(key)) return CfFormula.CfError
+                val v = f.eval(CfFormula.Context(0, 0, r, c, today, ::valueOf))
+                visiting.remove(key)
+                cache[key] = v
+                return v
+            }
+            val cell = sheet.cell(r, c) ?: return null
+            return when (cell.kind) {
+                CellKind.BOOLEAN -> cell.text == "TRUE"
+                CellKind.NUMBER -> parseNumericOrDate(cell.text, decimalComma) ?: cell.text
+                CellKind.ERROR -> CfFormula.CfError
+                CellKind.EMPTY -> null
+                CellKind.TEXT -> cell.text
+            }
+        }
+
+        for ((r, c, _) in formulas) {
+            val key = cellKey(r, c)
+            if (parseFormula(key) == null) continue
+            val out = when (val v = valueOf(r, c)) {
+                null -> SheetCell("0", CellKind.NUMBER, PLAIN, number = 0.0)
+                is Double -> if (v.isNaN() || v.isInfinite()) {
+                    SheetCell("#NUM!", CellKind.ERROR, PLAIN)
+                } else {
+                    SheetCell(NumberFormatter.format(v, "General").text, CellKind.NUMBER, PLAIN, number = v)
+                }
+                is Boolean -> SheetCell(if (v) "TRUE" else "FALSE", CellKind.BOOLEAN, PLAIN)
+                is String -> SheetCell(v, CellKind.TEXT, if ('\n' in v) WRAP else PLAIN)
+                CfFormula.CfError -> SheetCell("#VALUE!", CellKind.ERROR, PLAIN)
+                else -> SheetCell(v.toString(), CellKind.TEXT, PLAIN)
+            }
+            val rowObj = sheet.rows.getOrNull(r) ?: continue
+            val idx = rowObj.columns.binarySearch(c)
+            if (idx >= 0) rowObj.cells[idx] = out
+            if (c < sheet.columnWidthsPt.size) {
+                val need = SheetBuilder.charsToPt(min(MAX_CHARS, max(DEFAULT_CHARS, longestLine(out.text) + PADDING_CHARS + 0.5f)))
+                if (need > sheet.columnWidthsPt[c]) sheet.columnWidthsPt[c] = need
+            }
+            if (r < sheet.rowHeightsPt.size && '\n' in out.text) {
+                val h = min(MAX_ROW_PT, (1 + out.text.count { it == '\n' }) * LINE_PT)
+                if (h > sheet.rowHeightsPt[r]) sheet.rowHeightsPt[r] = h
+            }
+        }
     }
 
     private fun cell(text: String): SheetCell {
@@ -395,6 +471,120 @@ internal class CsvParser(
                 }
             }
             return max(best, cur)
+        }
+
+        private const val DAY_MS = 86_400_000L
+
+        /** 1899-12-30 UTC: day 0 of Excel's 1900 serial calendar. */
+        private val EXCEL_EPOCH: Long = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(1899, Calendar.DECEMBER, 30)
+        }.timeInMillis
+
+        private fun cellKey(r: Int, c: Int): Long = (r.toLong() shl 20) or (c.toLong() and 0xFFFFFL)
+
+        private fun todaySerial(): Double {
+            val now = Calendar.getInstance()
+            val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                clear()
+                set(now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH))
+            }
+            return ((utc.timeInMillis - EXCEL_EPOCH) / DAY_MS).toDouble()
+        }
+
+        /** Parses a CSV number, percentage, date or time into an Excel numeric/serial value, or null. */
+        internal fun parseNumericOrDate(raw: String, decimalComma: Boolean): Double? {
+            val t = raw.trim()
+            if (t.isEmpty()) return null
+            if (isNumber(t)) return parseNumberValue(t, decimalComma)
+            if (isDateTime(t)) return parseDateTimeValue(t)
+            return null
+        }
+
+        private fun parseNumberValue(t: String, decimalComma: Boolean): Double? {
+            val pct = t.endsWith('%')
+            val body = if (pct) t.substring(0, t.length - 1) else t
+            val expIdx = body.indexOfFirst { it == 'e' || it == 'E' }
+            val mantissa = if (expIdx >= 0) body.substring(0, expIdx) else body
+            val expPart = if (expIdx >= 0) body.substring(expIdx) else ""
+            val dots = mantissa.count { it == '.' }
+            val commas = mantissa.count { it == ',' }
+            val normalized = when {
+                dots == 0 && commas == 0 -> mantissa
+                dots > 0 && commas > 0 -> {
+                    val lastDot = mantissa.lastIndexOf('.')
+                    val lastComma = mantissa.lastIndexOf(',')
+                    if (lastComma > lastDot) mantissa.replace(".", "").replace(',', '.')
+                    else mantissa.replace(",", "")
+                }
+                commas > 1 -> mantissa.replace(",", "")
+                dots > 1 -> mantissa.replace(".", "")
+                commas == 1 -> {
+                    val idx = mantissa.indexOf(',')
+                    val left = mantissa.substring(0, idx).trimStart('+', '-')
+                    val right = mantissa.substring(idx + 1)
+                    val isThousands = !decimalComma && right.length == 3 && left.length in 1..3 && left != "0"
+                    if (isThousands) mantissa.replace(",", "") else mantissa.replace(',', '.')
+                }
+                else -> { // dots == 1
+                    val idx = mantissa.indexOf('.')
+                    val left = mantissa.substring(0, idx).trimStart('+', '-')
+                    val right = mantissa.substring(idx + 1)
+                    val isThousands = decimalComma && right.length == 3 && left.length in 1..3 && left != "0"
+                    if (isThousands) mantissa.replace(".", "") else mantissa
+                }
+            }
+            val v = NumberFormatter.parseNumber(normalized + expPart) ?: return null
+            return if (pct) v / 100.0 else v
+        }
+
+        private fun parseDateTimeValue(t: String): Double? {
+            fun parseTime(s: String): Double? {
+                val p = s.split(':')
+                if (p.size !in 2..3) return null
+                val h = p[0].toIntOrNull() ?: return null
+                val m = p[1].toIntOrNull() ?: return null
+                val sec = if (p.size == 3) p[2].toIntOrNull() ?: return null else 0
+                if (h !in 0..23 || m !in 0..59 || sec !in 0..59) return null
+                return (h * 3600 + m * 60 + sec) / 86400.0
+            }
+            if (':' in t && ' ' !in t) return parseTime(t)
+            val space = t.indexOf(' ')
+            val datePart = if (space >= 0) t.substring(0, space) else t
+            val timeFrac = if (space >= 0) parseTime(t.substring(space + 1)) ?: return null else 0.0
+            val sep = datePart.firstOrNull { it in "-/." } ?: return null
+            val parts = datePart.split(sep)
+            if (parts.size != 3) return null
+            val a = parts[0].toIntOrNull() ?: return null
+            val b = parts[1].toIntOrNull() ?: return null
+            val c = parts[2].toIntOrNull() ?: return null
+            val year: Int
+            val month: Int
+            val day: Int
+            if (parts[0].length == 4) {
+                year = a; month = b; day = c
+            } else {
+                year = if (parts[2].length == 2) (if (c < 30) 2000 + c else 1900 + c) else c
+                if (a > 12) {
+                    day = a; month = b
+                } else if (b > 12) {
+                    month = a; day = b
+                } else {
+                    day = a; month = b
+                }
+            }
+            if (year !in 1900..9999 || month !in 1..12 || day !in 1..31) return null
+            val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                isLenient = false
+                clear()
+                set(year, month - 1, day)
+            }
+            val millis = try {
+                utc.timeInMillis
+            } catch (_: Exception) {
+                return null
+            }
+            return ((millis - EXCEL_EPOCH) / DAY_MS).toDouble() + timeFrac
         }
     }
 }

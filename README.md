@@ -114,8 +114,10 @@ tệp `.txt` vẫn báo "tệp văn bản thường". Tệp Excel thật bị đ
 - Dấu phân cách `,` `;` hoặc tab được tự nhận ra (dòng `sep=;` của Excel cũng được hiểu). Tệp `.tsv` luôn tách bằng tab.
 - Bảng mã: UTF-8 (có hoặc không có BOM), UTF-16 có BOM (kiểu "Unicode text" của Excel), còn lại coi là Windows-1258.
 - Ô trong dấu ngoặc kép có thể chứa dấu phân cách, `""` và xuống dòng; hàng có ô nhiều dòng tự cao lên.
-- Số, ngày, giờ căn phải; TRUE/FALSE căn giữa; chữ hiển thị đúng như trong tệp. Độ rộng cột vừa với chữ của
-  2.000 dòng đầu (tối đa 60 ký tự).
+- Số, ngày, giờ căn phải; TRUE/FALSE căn giữa; chữ hiển thị đúng như trong tệp (không cắt số 0 đầu hay tự đổi
+  định dạng làm hỏng mã/SĐT). Ô bắt đầu bằng `=` được tính với cùng bộ hàm như định dạng có điều kiện (SUM, AVERAGE,
+  IF, MIN, MAX, COUNT, ngày…); công thức không hỗ trợ hoặc chuỗi giả công thức như `===` giữ nguyên văn. Độ rộng cột
+  vừa với chữ của 2.000 dòng đầu (tối đa 60 ký tự).
 - Tệp lớn hiện 200 dòng đầu ngay, kèm thanh tiến trình như bảng tính lớn. Tệp 14 MB, 150.000 dòng × 7 cột đọc xong
   sau khoảng 4 giây trên máy ảo (bản release, sau khi ứng dụng mở).
 
