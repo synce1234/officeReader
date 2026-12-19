@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -97,6 +98,7 @@ import com.officeviewer.OfficeFonts
 import com.officeviewer.ui.chart.ChartPainter
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.ChartElement
+import com.officeviewer.model.Diagram
 import com.officeviewer.model.Fill
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
@@ -592,6 +594,41 @@ internal class SlideSceneBuilder(private val measurer: TextMeasurer) {
 }
 
 // ---------------------------------------------------------------------- drawing
+
+/** Draws SmartArt [Diagram]s inside Word pages or Excel sheets using the slide shape painter. */
+internal class DiagramPainter(private val measurer: TextMeasurer, private val charts: ChartPainter) {
+    private val cache = java.util.WeakHashMap<Diagram, Pair<Slide, SlideScene>>()
+
+    fun draw(
+        scope: DrawScope,
+        diagram: Diagram,
+        x: Float,
+        y: Float,
+        wPt: Float,
+        hPt: Float,
+        images: Map<ImageData, ImageBitmap>,
+        px: Float,
+    ) {
+        if (wPt <= 0f || hPt <= 0f || diagram.widthEmu <= 0f || diagram.heightEmu <= 0f) return
+        val (slide, scene) = cache.getOrPut(diagram) {
+            val s = Slide(null, diagram.elements)
+            s to SlideSceneBuilder(measurer).build(s)
+        }
+        val dw = diagram.widthEmu / EMU_PT
+        val dh = diagram.heightEmu / EMU_PT
+        val sx = wPt / dw
+        val sy = hPt / dh
+        with(scope) {
+            clipRect(x, y, x + wPt, y + hPt) {
+                translate(x, y) {
+                    scale(sx, sy, pivot = Offset.Zero) {
+                        SlidePainter(scene, images, px / max(sx, sy), charts).draw(this, slide, dw, dh)
+                    }
+                }
+            }
+        }
+    }
+}
 
 private class SlidePainter(
     val scene: SlideScene,

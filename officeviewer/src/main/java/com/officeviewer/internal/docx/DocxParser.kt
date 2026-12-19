@@ -8,6 +8,7 @@ import com.officeviewer.internal.Colors
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
@@ -696,10 +697,15 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             container.descendants("txbxContent").forEach { tx ->
                 extra.addAll(Reader(part).blocks(tx.children, null))
             }
-            // A chart (c:chart in the graphic data), else a picture.
-            val chart = container.descendants("graphicData").firstOrNull()?.child("chart")
-                ?.relAttr("id")?.let { chart(it) }
-            val img = if (chart != null) {
+            // A chart (c:chart), a SmartArt diagram (dgm:relIds), else a picture.
+            val gd = container.descendants("graphicData").firstOrNull()
+            val chart = gd?.child("chart")?.relAttr("id")?.let { chart(it) }
+            val diagram = if (chart == null) {
+                gd?.child("relIds")?.let { PptxParser.parseDiagram(pkg, part, it, theme, w * EMU_PER_PT, h * EMU_PER_PT) }
+            } else {
+                null
+            }
+            val img = if (chart != null || diagram != null) {
                 null
             } else {
                 val blip = container.descendants("blip").firstOrNull()
@@ -723,12 +729,15 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                         vAlign = pv?.child("align")?.text?.trim(),
                         behindText = container.attr("behindDoc") == "1",
                         chart = chart,
+                        diagram = diagram,
                     ),
                 )
             } else if (img != null) {
                 out.add(WordInline.Image(img, w, h))
             } else if (chart != null) {
                 out.add(WordInline.ChartObject(chart, w, h))
+            } else if (diagram != null) {
+                out.add(WordInline.DiagramObject(diagram, w, h))
             }
         }
 

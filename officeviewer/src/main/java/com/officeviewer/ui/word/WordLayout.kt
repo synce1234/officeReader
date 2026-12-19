@@ -24,6 +24,7 @@ import com.officeviewer.OfficeFonts
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Chart
+import com.officeviewer.model.Diagram
 import com.officeviewer.model.FieldType
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
@@ -70,7 +71,7 @@ internal data class LineOp(
     override fun moved(dx: Float, dy: Float) = copy(x1 = x1 + dx, y1 = y1 + dy, x2 = x2 + dx, y2 = y2 + dy)
 }
 
-/** A picture, or a [chart] when [image] is null. */
+/** A picture, or a [chart] / [diagram] when [image] is null. */
 internal data class ImageOp(
     val x: Float,
     val y: Float,
@@ -78,6 +79,7 @@ internal data class ImageOp(
     val h: Float,
     val image: ImageData?,
     val chart: Chart? = null,
+    val diagram: Diagram? = null,
 ) : PageOp {
     override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
 }
@@ -99,6 +101,8 @@ internal data class TextOp(
     val leaders: List<Leader>,
     /** Charts in the text flow, placed like [images]. */
     val charts: List<Pair<Rect, Chart>> = emptyList(),
+    /** SmartArt diagrams in the text flow, placed like [images]. */
+    val diagrams: List<Pair<Rect, Diagram>> = emptyList(),
     /** Hyperlinks: character ranges of [layout] and where they go. */
     val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
     /** Comments: character ranges of [layout] and the indices into [WordDocument.comments]. */
@@ -122,8 +126,8 @@ internal class Page(
 ) {
     val images: List<ImageData> = (behind + ops).flatMap { op ->
         when (op) {
-            is ImageOp -> listOfNotNull(op.image)
-            is TextOp -> op.images.map { it.second }
+            is ImageOp -> listOfNotNull(op.image) + op.diagram?.images().orEmpty()
+            is TextOp -> op.images.map { it.second } + op.diagrams.flatMap { it.second.images() }
             else -> emptyList()
         }
     }.distinct()
@@ -150,6 +154,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val floats: List<WordInline.Floating>,
         val props: ParagraphProps,
         val charts: List<Pair<Int, Chart>> = emptyList(),
+        val diagrams: List<Pair<Int, Diagram>> = emptyList(),
         val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
         val comments: List<Pair<IntRange, List<Int>>> = emptyList(),
         val bookmarks: List<String> = emptyList(),
@@ -177,6 +182,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 images = images.mapNotNull { (i, img) -> rects.getOrNull(i)?.let { it to img } },
                 leaders = leaders.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { Leader(it, c) } },
                 charts = charts.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { it to c } },
+                diagrams = diagrams.mapNotNull { (i, d) -> rects.getOrNull(i)?.let { it to d } },
                 links = links,
                 comments = comments,
                 bookmarks = if (fromLine == 0) bookmarks else emptyList(),
@@ -426,7 +432,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             "bottom" -> baseY + areaH - f.heightPt
             else -> baseY + f.yPt
         }
-        return ImageOp(x, yy, f.widthPt, f.heightPt, f.image, f.chart)
+        return ImageOp(x, yy, f.widthPt, f.heightPt, f.image, f.chart, f.diagram)
     }
 
     // ------------------------------------------------------------------ unpaginated stacks (cells, headers)
@@ -581,6 +587,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val w: Float,
         val h: Float,
         val chart: Chart? = null,
+        val diagram: Diagram? = null,
     ) : Slot
 
     private fun spanStyle(rp: RunProps): SpanStyle {
@@ -677,6 +684,11 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                     slots.add(ImageSlot(b.length, null, inl.widthPt.coerceAtLeast(1f), inl.heightPt.coerceAtLeast(1f), inl.chart))
                     b.append(OBJ)
                 }
+                is WordInline.DiagramObject -> {
+                    hasImage = true
+                    slots.add(ImageSlot(b.length, null, inl.widthPt.coerceAtLeast(1f), inl.heightPt.coerceAtLeast(1f), diagram = inl.diagram))
+                    b.append(OBJ)
+                }
                 is WordInline.Floating -> floats.add(inl)
                 is WordInline.NoteRef -> {
                     inl.footnote?.let { notes.add(b.length to it) }
@@ -763,6 +775,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
 
         val images = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.image?.let { i to it } }
         val charts = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.chart?.let { i to it } }
+        val diagrams = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.diagram?.let { i to it } }
         val leaders = slots.mapIndexedNotNull { i, s ->
             if (s !is TabSlot || tabWidths[i] < 2f) return@mapIndexedNotNull null
             val x = boxLeft + layout.getHorizontalPosition(s.offset, true) / U
@@ -770,7 +783,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         }
         val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
         val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)) to i }
-        return Para(layout, boxLeft, images, leaders, floats, props, charts, links, comments, p.bookmarks, tabs, noteLines)
+        return Para(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines)
     }
 
     /** The first tab stop after [x] (points from the content's left edge). */

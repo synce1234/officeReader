@@ -55,6 +55,21 @@ class ChartElement(
     val chart: Chart,
 ) : SlideElement
 
+/** A SmartArt diagram laid out from Office's precomputed drawing part (EMU coordinates). */
+class Diagram(
+    val widthEmu: Float,
+    val heightEmu: Float,
+    val elements: List<SlideElement>,
+) {
+    fun images(): List<ImageData> = elements.mapNotNull { el ->
+        when (el) {
+            is PictureElement -> el.image
+            is ShapeElement -> (el.fill as? Fill.Picture)?.image
+            else -> null
+        }
+    }.distinct()
+}
+
 class TableElement(
     override val xf: Transform,
     val columnWidthsEmu: List<Float>,

@@ -21,6 +21,8 @@ class Sheet(
     val images: List<SheetImage> = emptyList(),
     /** Charts anchored to cells, drawn over the grid like pictures. */
     val charts: List<SheetChart> = emptyList(),
+    /** SmartArt diagrams anchored to cells, drawn over the grid like charts. */
+    val diagrams: List<SheetDiagram> = emptyList(),
     /** Hyperlinks on cells. */
     val links: List<SheetLink> = emptyList(),
     /** Comments (notes or threaded comments) attached to cells. */
@@ -100,6 +102,17 @@ class SheetImage(
 /** Chart placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
 class SheetChart(
     val chart: Chart,
+    val row: Int,
+    val col: Int,
+    val offsetXPt: Float,
+    val offsetYPt: Float,
+    val widthPt: Float,
+    val heightPt: Float,
+)
+
+/** SmartArt diagram placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
+class SheetDiagram(
+    val diagram: Diagram,
     val row: Int,
     val col: Int,
     val offsetXPt: Float,

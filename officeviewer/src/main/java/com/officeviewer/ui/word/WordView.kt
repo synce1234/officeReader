@@ -77,6 +77,7 @@ import kotlin.math.roundToInt
 import com.officeviewer.model.WordDocument
 import com.officeviewer.ui.ZoomableLazyColumn
 import com.officeviewer.ui.chart.ChartPainter
+import com.officeviewer.ui.slide.DiagramPainter
 import com.officeviewer.ui.drawImageRect
 import com.officeviewer.ui.drawMissingImage
 import com.officeviewer.ui.rememberImages
@@ -88,6 +89,7 @@ import kotlinx.coroutines.withContext
 internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: OfficeFindState? = null) {
     val resolver = LocalFontFamilyResolver.current
     val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
+    val diagrams = remember(resolver, charts) { DiagramPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), charts) }
     val pages by produceState<List<Page>?>(null, doc, resolver) {
         value = withContext(Dispatchers.Default) {
             WordLayoutEngine(doc, TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).layout()
@@ -202,6 +204,7 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
                             list,
                             i,
                             charts,
+                            diagrams,
                             marks = onPage.filter { it.index != current }.flatMap { it.value.rects },
                             currentMarks = onPage.firstOrNull { it.index == current }?.value?.rects.orEmpty(),
                             activeComments = openComments,
@@ -364,6 +367,7 @@ private fun PageView(
     pages: List<Page>,
     index: Int,
     charts: ChartPainter,
+    diagrams: DiagramPainter,
     marks: List<Rect>,
     currentMarks: List<Rect>,
     activeComments: List<Int>?,
@@ -405,8 +409,8 @@ private fun PageView(
     ) {
         val s = size.width / page.widthPt
         scale(s, s, pivot = Offset.Zero) {
-            for (op in page.behind) drawOp(op, images, page, s, charts)
-            for (op in page.ops) drawOp(op, images, page, s, charts)
+            for (op in page.behind) drawOp(op, images, page, s, charts, diagrams)
+            for (op in page.ops) drawOp(op, images, page, s, charts, diagrams)
             for ((ids, rects) in comments) {
                 val active = activeComments != null && ids.any { it in activeComments }
                 val fill = if (active) COMMENT_ACTIVE else COMMENT_MARK
@@ -428,7 +432,7 @@ private fun PageView(
     }
 }
 
-private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, page: Page, scale: Float, charts: ChartPainter) {
+private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, page: Page, scale: Float, charts: ChartPainter, diagrams: DiagramPainter) {
     when (op) {
         is RectOp -> drawRect(Color(op.color), Offset(op.x, op.y), Size(op.w, op.h))
         is LineOp -> drawLine(
@@ -441,6 +445,10 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
         is ImageOp -> {
             if (op.chart != null) {
                 charts.draw(this, op.chart, op.x, op.y, op.w, op.h, 1f / scale)
+                return
+            }
+            if (op.diagram != null) {
+                diagrams.draw(this, op.diagram, op.x, op.y, op.w, op.h, images, 1f / scale)
                 return
             }
             val bmp = op.image?.let { images[it] }
@@ -464,6 +472,9 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
                     }
                     for ((r, chart) in op.charts) {
                         charts.draw(this, chart, r.left / U, r.top / U, r.width / U, r.height / U, 1f / scale)
+                    }
+                    for ((r, diagram) in op.diagrams) {
+                        diagrams.draw(this, diagram, r.left / U, r.top / U, r.width / U, r.height / U, images, 1f / scale)
                     }
                 }
             }

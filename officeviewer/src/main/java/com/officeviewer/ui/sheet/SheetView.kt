@@ -107,6 +107,7 @@ import com.officeviewer.ui.CommentPanel
 import com.officeviewer.ui.drawImageRect
 import com.officeviewer.ui.drawMissingImage
 import com.officeviewer.ui.chart.ChartPainter
+import com.officeviewer.ui.slide.DiagramPainter
 import com.officeviewer.ui.rememberImages
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -400,7 +401,10 @@ private fun SheetCanvas(
     }
     val headerCache = remember { HashMap<String, TextLayoutResult>() }
     val chartPainter = remember(measurer) { ChartPainter(measurer, U) }
-    val images = rememberImages(remember(sheet) { sheet.images.map { it.image }.distinct() })
+    val diagramPainter = remember(measurer, chartPainter) { DiagramPainter(measurer, chartPainter) }
+    val images = rememberImages(
+        remember(sheet) { (sheet.images.map { it.image } + sheet.diagrams.flatMap { it.diagram.images() }).distinct() },
+    )
     // Excel draws 1pt as 4/3 px at 100% zoom.
     val base = density * 4f / 3f
     // Keyed by name: the full sheet that replaces a preview keeps the zoom and scroll position.
@@ -665,7 +669,7 @@ private fun SheetCanvas(
                 clipRect(hdrW + left, hdrH + top, hdrW + right, hdrH + bottom) {
                     translate(hdrW - dx, hdrH - dy) {
                         SheetPainter(geo, measurer, cache, px, rows.first, rows.last, cols.first, cols.last, if (fc > 0) textCols else 0..Int.MAX_VALUE)
-                            .drawBody(this, images, chartPainter, marks, current, selected)
+                            .drawBody(this, images, chartPainter, diagramPainter, marks, current, selected)
                     }
                 }
             }
@@ -711,6 +715,7 @@ private class SheetPainter(
         scope: DrawScope,
         images: Map<ImageData, ImageBitmap>,
         charts: ChartPainter,
+        diagrams: DiagramPainter,
         marks: Set<Long> = emptySet(),
         focus: CellMatch? = null,
         selected: CellMatch? = null,
@@ -749,6 +754,7 @@ private class SheetPainter(
         selected?.let { drawSelection(scope, it) }
         drawPictures(scope, images)
         drawCharts(scope, charts)
+        drawDiagrams(scope, diagrams, images)
     }
 
     /** Red corner triangle on cells with comments, as in Excel. */
@@ -813,6 +819,19 @@ private class SheetPainter(
             val y = geo.rowTop(c.row) + c.offsetYPt
             if (x > vr || y > vb || x + c.widthPt < vl || y + c.heightPt < vt) continue
             painter.draw(scope, c.chart, x, y, c.widthPt, c.heightPt, px)
+        }
+    }
+
+    private fun drawDiagrams(scope: DrawScope, painter: DiagramPainter, images: Map<ImageData, ImageBitmap>) {
+        val vl = geo.colLeft(c0)
+        val vr = geo.colLeft(c1 + 1)
+        val vt = geo.rowTop(r0)
+        val vb = geo.rowTop(r1 + 1)
+        for (d in sheet.diagrams) {
+            val x = geo.colLeft(d.col) + d.offsetXPt
+            val y = geo.rowTop(d.row) + d.offsetYPt
+            if (x > vr || y > vb || x + d.widthPt < vl || y + d.heightPt < vt) continue
+            painter.draw(scope, d.diagram, x, y, d.widthPt, d.heightPt, images, px)
         }
     }
 

@@ -15,6 +15,7 @@ import com.officeviewer.model.Borders
 import com.officeviewer.model.Bullet
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartElement
+import com.officeviewer.model.Diagram
 import com.officeviewer.model.Fill
 import com.officeviewer.model.GeomPath
 import com.officeviewer.model.Geometry
@@ -39,7 +40,11 @@ import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
 
 /** Parses PresentationML (PPTX), resolving placeholders and text styles through layout and master. */
-internal class PptxParser(private val pkg: OpcPackage, private val main: String) {
+internal class PptxParser(
+    private val pkg: OpcPackage,
+    private val main: String,
+    private val defaultTextPt: Float = 18f,
+) {
     private val imageCache = HashMap<String, ImageData?>()
 
     /** A master or layout: its part, root element and placeholder shapes. */
@@ -186,7 +191,7 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
             if (isHidden(e)) continue
             if (skipPlaceholders && phOf(e) != null) continue
             when (e.name) {
-                "sp", "cxnSp" -> shape(e, part, ctx, xf)?.let { out.add(it) }
+                "sp", "cxnSp" -> addShape(e, part, ctx, xf, out)
                 "pic" -> picture(e, part, ctx, xf)?.let { out.add(it) }
                 "grpSp" -> shapes(e, part, ctx, xf.then(groupXf(e.path("grpSpPr", "xfrm"))), out, skipPlaceholders)
                 "graphicFrame" -> graphicFrame(e, part, ctx, xf, out)
@@ -237,11 +242,11 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
 
     private fun hasFill(spPr: XElement?) = spPr?.children?.any { it.name in FILL_NAMES } == true
 
-    private fun shape(e: XElement, part: String, ctx: Ctx, xf: Xf): SlideElement? {
+    private fun addShape(e: XElement, part: String, ctx: Ctx, xf: Xf, out: MutableList<SlideElement>) {
         val (lay, mas) = inherited(e, ctx)
         val spPr = e.child("spPr")
         val xfrm = spPr?.child("xfrm") ?: lay?.path("spPr", "xfrm") ?: mas?.path("spPr", "xfrm")
-        val t = transform(xfrm, xf) ?: return null
+        val t = transform(xfrm, xf) ?: return
         val style = e.child("style")
         val colors = ctx.colors
         val fill = when {
@@ -253,7 +258,14 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         val line = lineOf(spPr?.child("ln") ?: lay?.path("spPr", "ln") ?: mas?.path("spPr", "ln"), style, colors)
         val geometry = geometry(spPr) ?: geometry(lay?.child("spPr")) ?: Geometry()
         val text = e.child("txBody")?.let { textBody(it, e, lay, mas, ctx, style, part = part) }
-        return ShapeElement(t, geometry, fill, line, text)
+        // SmartArt shapes may place and rotate text independently via dsp:txXfrm.
+        val txT = e.child("txXfrm")?.let { transform(it, xf) }
+        if (txT != null && text != null) {
+            out.add(ShapeElement(t, geometry, fill, line, null))
+            out.add(ShapeElement(txT.copy(rotation = t.rotation + txT.rotation), Geometry(), null, null, text))
+        } else {
+            out.add(ShapeElement(t, geometry, fill, line, text))
+        }
     }
 
     private fun picture(e: XElement, part: String, ctx: Ctx, xf: Xf): SlideElement? {
@@ -318,9 +330,14 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
 
     private fun smartArt(data: XElement, part: String, ctx: Ctx, frame: Transform, out: MutableList<SlideElement>) {
         val relIds = data.child("relIds") ?: return
+        readSmartArt(relIds, part, ctx, frame, out)
+    }
+
+    private fun readSmartArt(relIds: XElement, part: String, ctx: Ctx, frame: Transform, out: MutableList<SlideElement>) {
         val dm = pkg.relTarget(part, relIds.relAttr("dm"))
         val drawingRelId = dm?.let { pkg.xml(it) }?.descendants("dataModelExt")?.firstOrNull()?.attr("relId")
         val drawingPart = pkg.relTarget(part, drawingRelId)
+            ?: dm?.let { pkg.relTarget(it, drawingRelId) }
             ?: pkg.rels(part).values.firstOrNull { it.type.endsWith("/diagramDrawing") }?.target
             ?: return
         val tree = pkg.xml(drawingPart)?.descendants("spTree")?.firstOrNull() ?: return
@@ -706,7 +723,7 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
                 spaceAfter = l.spcAft,
                 lineSpacing = l.lnSpc,
                 bullet = bullet,
-                endSizePt = (endL.sz ?: 18f) * fontScale,
+                endSizePt = (endL.sz ?: defaultTextPt) * fontScale,
             )
         }
         fun ins(a: String, def: Float) = bp(a)?.toFloatOrNull() ?: def
@@ -753,7 +770,7 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
 
     private fun run(text: String, l: Lvl, fontScale: Float, colors: ColorResolver, theme: Theme) = TextRun(
         text = text,
-        sizePt = (l.sz ?: 18f) * fontScale,
+        sizePt = (l.sz ?: defaultTextPt) * fontScale,
         bold = l.b ?: false,
         italic = l.i ?: false,
         underline = l.u ?: false,
@@ -786,5 +803,31 @@ internal class PptxParser(private val pkg: OpcPackage, private val main: String)
         private val FILL_NAMES = setOf("noFill", "solidFill", "gradFill", "blipFill", "pattFill")
         private const val NO_STYLE_GRID = "{5940675A-B579-460E-94D1-54222C63F5DA}"
         private const val NO_STYLE_NO_GRID = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"
+
+        /**
+         * Reads a SmartArt diagram (from Office's precomputed diagrams/drawing*.xml) for Word or Excel.
+         * Returns null when the file carries no drawing part or has no shapes.
+         */
+        fun parseDiagram(
+            pkg: OpcPackage,
+            part: String,
+            relIds: XElement,
+            theme: Theme,
+            widthEmu: Float,
+            heightEmu: Float,
+        ): Diagram? = runCatching {
+            val parser = PptxParser(pkg, part, defaultTextPt = 11f)
+            val colors = ColorResolver(theme)
+            val master = MasterInfo(Template(part, XElement("", "sldMaster"), emptyList()), colors, theme)
+            val ctx = Ctx(master, null, colors, 1, 0)
+            val elements = ArrayList<SlideElement>()
+            parser.readSmartArt(relIds, part, ctx, Transform(0f, 0f, widthEmu, heightEmu), elements)
+            if (elements.isEmpty()) return null
+            val maxX = elements.maxOf { it.xf.x + it.xf.w }
+            val maxY = elements.maxOf { it.xf.y + it.xf.h }
+            val w = if (widthEmu > 0f) widthEmu else maxX.coerceAtLeast(1f)
+            val h = if (heightEmu > 0f) heightEmu else maxY.coerceAtLeast(1f)
+            Diagram(w, h, elements)
+        }.getOrNull()
     }
 }

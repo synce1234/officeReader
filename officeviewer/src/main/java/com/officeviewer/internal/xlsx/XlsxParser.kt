@@ -16,6 +16,7 @@ import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.model.Chart
 import com.officeviewer.internal.xml.ByteXmlReader
 import com.officeviewer.internal.xml.XElement
@@ -767,15 +768,6 @@ internal class XlsxParser(
         val root = pkg.xml(part ?: return) ?: return
         for (anchor in root.children) {
             if (anchor.name !in setOf("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")) continue
-            // A chart (graphicFrame with c:chart), else a picture.
-            val chart = anchor.descendants("graphicFrame").firstOrNull()?.descendants("chart")?.firstOrNull()
-                ?.relAttr("id")?.let { id -> readChart(pkg.relTarget(part, id)) }
-            val img = if (chart != null) {
-                null
-            } else {
-                val blip = anchor.descendants("blip").firstOrNull() ?: continue
-                pkg.image(part, blip.relAttr("embed")) ?: continue
-            }
             val from = anchor.child("from")
             val to = anchor.child("to")
             val ext = anchor.child("ext")
@@ -783,11 +775,28 @@ internal class XlsxParser(
             fun off(e: XElement?, n: String) = (e?.child(n)?.text?.trim()?.toFloatOrNull() ?: 0f) / EMU_PER_PT
             val extW = (ext?.floatAttr("cx") ?: 0f) / EMU_PER_PT
             val extH = (ext?.floatAttr("cy") ?: 0f) / EMU_PER_PT
+            // A chart (c:chart), a SmartArt diagram (dgm:relIds), else a picture.
+            val frame = anchor.descendants("graphicFrame").firstOrNull()
+            val chart = frame?.descendants("chart")?.firstOrNull()
+                ?.relAttr("id")?.let { id -> readChart(pkg.relTarget(part, id)) }
+            val diagram = if (chart == null) {
+                frame?.descendants("relIds")?.firstOrNull()?.let { relIds ->
+                    PptxParser.parseDiagram(pkg, part, relIds, theme, extW * EMU_PER_PT, extH * EMU_PER_PT)
+                }
+            } else {
+                null
+            }
+            val img = if (chart != null || diagram != null) {
+                null
+            } else {
+                val blip = anchor.descendants("blip").firstOrNull() ?: continue
+                pkg.image(part, blip.relAttr("embed")) ?: continue
+            }
             if (anchor.name == "absoluteAnchor") {
                 val pos = anchor.child("pos")
                 val x = (pos?.floatAttr("x") ?: 0f) / EMU_PER_PT
                 val y = (pos?.floatAttr("y") ?: 0f) / EMU_PER_PT
-                b.addImage(SheetBuilder.Anchor(img, 0, 0, x, y, null, null, 0f, 0f, extW, extH, chart))
+                b.addImage(SheetBuilder.Anchor(img, 0, 0, x, y, null, null, 0f, 0f, extW, extH, chart, diagram))
                 continue
             }
             b.addImage(
@@ -804,6 +813,7 @@ internal class XlsxParser(
                     widthPt = if (to == null) extW else null,
                     heightPt = if (to == null) extH else null,
                     chart = chart,
+                    diagram = diagram,
                 ),
             )
         }

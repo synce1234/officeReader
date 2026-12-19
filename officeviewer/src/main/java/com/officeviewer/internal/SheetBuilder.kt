@@ -4,6 +4,7 @@ import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.SheetLink
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.Chart
+import com.officeviewer.model.Diagram
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.ImageData
@@ -11,6 +12,7 @@ import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
 import com.officeviewer.model.SheetChart
 import com.officeviewer.model.SheetComment
+import com.officeviewer.model.SheetDiagram
 import com.officeviewer.model.SheetImage
 import com.officeviewer.model.SheetRow
 import java.util.TreeMap
@@ -57,6 +59,7 @@ internal class SheetBuilder(private val name: String) {
         val widthPt: Float?,
         val heightPt: Float?,
         val chart: Chart? = null,
+        val diagram: Diagram? = null,
     )
 
     fun addCell(row: Int, col: Int, cell: SheetCell) {
@@ -177,8 +180,11 @@ internal class SheetBuilder(private val name: String) {
         val charts = anchors.mapNotNull { a ->
             a.chart?.let { SheetChart(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
         }
+        val diagrams = anchors.mapNotNull { a ->
+            a.diagram?.let { SheetDiagram(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
+        }
         return Sheet(
-            name, arr, widths, heights, merges.toList(), showGridLines, images, charts, links.toList(), comments.toList(),
+            name, arr, widths, heights, merges.toList(), showGridLines, images, charts, diagrams, links.toList(), comments.toList(),
             frozenRows.coerceIn(0, MAX_ROWS), frozenCols.coerceIn(0, MAX_COLS),
         )
     }

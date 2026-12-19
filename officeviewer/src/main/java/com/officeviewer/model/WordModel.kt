@@ -81,6 +81,8 @@ sealed interface WordInline {
     class Image(val image: ImageData, val widthPt: Float, val heightPt: Float) : WordInline
     /** A chart in the text flow, sized like a picture. */
     class ChartObject(val chart: Chart, val widthPt: Float, val heightPt: Float) : WordInline
+    /** A SmartArt diagram in the text flow, sized like a picture. */
+    class DiagramObject(val diagram: Diagram, val widthPt: Float, val heightPt: Float) : WordInline
     /** Page number fields, resolved when the page is laid out. */
     class Field(val type: FieldType, val props: RunProps) : WordInline
 
@@ -108,6 +110,7 @@ sealed interface WordInline {
         val vAlign: String?,
         val behindText: Boolean,
         val chart: Chart? = null,
+        val diagram: Diagram? = null,
     ) : WordInline
 }
 
