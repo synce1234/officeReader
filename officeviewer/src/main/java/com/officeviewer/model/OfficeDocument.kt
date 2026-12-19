@@ -16,10 +16,10 @@ enum class OfficeFormat {
     TSV,
 }
 
-/** Encoded image bytes (PNG, JPEG, GIF, BMP, WEBP). [format] is a hint such as "png" or "emf". */
+/** Encoded image bytes (PNG, JPEG, GIF, BMP, WEBP, EMF, WMF). [format] is a hint such as "png" or "emf". */
 class ImageData(val bytes: ByteArray, val format: String) {
     val isRenderable: Boolean
-        get() = format !in setOf("emf", "wmf", "tif", "tiff", "svg")
+        get() = format !in setOf("tif", "tiff", "svg")
 }
 
 enum class HAlign { LEFT, CENTER, RIGHT, JUSTIFY }

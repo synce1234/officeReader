@@ -6,7 +6,10 @@ import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.Numbering
+import com.officeviewer.internal.metafile.MetafileUtil
 import com.officeviewer.internal.ole.CompoundFile
+import java.io.ByteArrayOutputStream
+import java.util.zip.Inflater
 import com.officeviewer.internal.ole.LE
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
@@ -676,8 +679,12 @@ internal class DocParser(private val cf: CompoundFile) {
         val w = dxaGoal * mx / 1000f / 20f
         val h = dyaGoal * my / 1000f / 20f
         var p = fc + cbHeader
-        if (mm == 0x66) p += 1 + LE.u8(d, p)
         val end = (fc + lcb).coerceAtMost(d.size)
+        // Legacy Word PICF with MM_ISOTROPIC (7) or MM_ANISOTROPIC (8) stores a raw WMF directly.
+        if ((mm == 7 || mm == 8) && p < end) {
+            return WordInline.Image(ImageData(d.copyOfRange(p, end), "wmf"), w, h)
+        }
+        if (mm == 0x66) p += 1 + LE.u8(d, p)
         var guard = 0
         while (p + 8 <= end && guard++ < 64) {
             val type = LE.u16(d, p + 2)
@@ -1020,7 +1027,7 @@ internal class DocParser(private val cf: CompoundFile) {
     }
 }
 
-/** Decodes OfficeArt BLIP records (PNG, JPEG, DIB). Metafiles are skipped. */
+/** Decodes OfficeArt BLIP records (PNG, JPEG, DIB, EMF, WMF). */
 internal object Blip {
     fun decode(d: ByteArray, p: Int): ImageData? {
         if (p + 8 > d.size) return null
@@ -1030,26 +1037,43 @@ internal object Blip {
         val end = (p + 8 + len).coerceAtMost(d.size)
         fun slice(skip: Int) = if (p + 8 + skip < end) d.copyOfRange(p + 8 + skip, end) else null
         return when (type) {
+            0xF01A -> metafile(d, p + 8, end, extraUid = inst == 0x3D5)?.let { ImageData(it, "emf") }
+            0xF01B -> metafile(d, p + 8, end, extraUid = inst == 0x217)?.let { ImageData(it, "wmf") }
             0xF01D, 0xF02A -> slice(if (inst == 0x46B || inst == 0x6E3) 33 else 17)?.let { ImageData(it, "jpeg") }
             0xF01E -> slice(if (inst == 0x6E1) 33 else 17)?.let { ImageData(it, "png") }
-            0xF01F -> slice(if (inst == 0x7A9) 33 else 17)?.let { ImageData(bmpFromDib(it), "bmp") }
+            0xF01F -> slice(if (inst == 0x7A9) 33 else 17)?.let { MetafileUtil.dibToBmp(it)?.let { bmp -> ImageData(bmp, "bmp") } }
             else -> null
         }
     }
 
-    /** Prepends a BITMAPFILEHEADER so the DIB can be decoded as a BMP. */
-    private fun bmpFromDib(dib: ByteArray): ByteArray {
-        val headerSize = LE.i32(dib, 0)
-        val bitCount = LE.u16(dib, 14)
-        var colors = LE.i32(dib, 32)
-        if (colors == 0 && bitCount <= 8) colors = 1 shl bitCount
-        val offset = 14 + headerSize + colors * 4
-        val out = ByteArray(14 + dib.size)
-        out[0] = 'B'.code.toByte()
-        out[1] = 'M'.code.toByte()
-        for (i in 0 until 4) out[2 + i] = (out.size ushr (8 * i)).toByte()
-        for (i in 0 until 4) out[10 + i] = (offset ushr (8 * i)).toByte()
-        System.arraycopy(dib, 0, out, 14, dib.size)
-        return out
+    /** Extracts (and inflates when compressed) an OfficeArtBlipEMF / OfficeArtBlipWMF payload. */
+    private fun metafile(d: ByteArray, body: Int, end: Int, extraUid: Boolean): ByteArray? {
+        val hdr = body + if (extraUid) 32 else 16
+        if (hdr + 34 > end) return null
+        val uncompressedSize = LE.i32(d, hdr)
+        val cbSave = LE.i32(d, hdr + 28)
+        val compression = LE.u8(d, hdr + 32)
+        val dataStart = hdr + 34
+        val dataLen = minOf(cbSave.coerceAtLeast(0), end - dataStart)
+        if (dataLen <= 0) return null
+        if (compression == 0xFE) return d.copyOfRange(dataStart, dataStart + dataLen)
+        if (compression != 0x00) return null
+        val maxOut = uncompressedSize.coerceIn(1, 32 shl 20)
+        val inf = Inflater()
+        return try {
+            inf.setInput(d, dataStart, dataLen)
+            val out = ByteArrayOutputStream(minOf(maxOut, 65536))
+            val buf = ByteArray(8192)
+            while (!inf.finished() && out.size() < maxOut) {
+                val n = inf.inflate(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            inf.end()
+        }
     }
 }

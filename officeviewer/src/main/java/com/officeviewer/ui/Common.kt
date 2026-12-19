@@ -61,18 +61,22 @@ internal object ImageCache {
     fun decode(img: ImageData, maxDim: Int = 2048): ImageBitmap? {
         cached(img)?.let { return it }
         if (!img.isRenderable || img in failed) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, bounds)
-        val bmp = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-            var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2
-            try {
-                BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-            } catch (e: OutOfMemoryError) {
+        val bmp = if (img.format == "emf" || img.format == "wmf") {
+            MetafileRenderer.render(img.bytes, img.format, maxDim)
+        } else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                var sample = 1
+                while (max(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2
+                try {
+                    BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                } catch (e: OutOfMemoryError) {
+                    null
+                }
+            } else {
                 null
             }
-        } else {
-            null
         }
         if (bmp == null) {
             failed.add(img)
@@ -117,7 +121,7 @@ internal fun DrawScope.drawImageRect(
     }
 }
 
-/** Placeholder for pictures Android cannot decode (EMF, WMF, TIFF). */
+/** Placeholder for pictures Android cannot decode (TIFF, SVG). */
 internal fun DrawScope.drawMissingImage(x: Float, y: Float, w: Float, h: Float, strokeWidth: Float) {
     drawRect(Color(0xFFF2F2F2), Offset(x, y), Size(w, h))
     drawRect(Color(0xFFBDBDBD), Offset(x, y), Size(w, h), style = Stroke(strokeWidth))

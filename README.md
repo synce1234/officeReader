@@ -162,9 +162,9 @@ OfficeFonts.register("Calibri", FontFamily(Font(R.font.carlito_regular), Font(R.
 
 | | |
 |---|---|
-| Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh, biểu đồ, danh sách, tab stop, chú thích cuối trang và cuối tài liệu, bình luận, phóng to bằng hai ngón |
-| Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh, biểu đồ, cố định hàng/cột tiêu đề, định dạng có điều kiện, bình luận |
-| PowerPoint | Vị trí chính xác, theme/master/layout, hình khối, bảng, ảnh, biểu đồ, gradient, xoay/lật, ghi chú của người thuyết trình |
+| Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh (kể cả EMF/WMF), biểu đồ, danh sách, tab stop, chú thích cuối trang và cuối tài liệu, bình luận, phóng to bằng hai ngón |
+| Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh (kể cả EMF/WMF), biểu đồ, cố định hàng/cột tiêu đề, định dạng có điều kiện, bình luận |
+| PowerPoint | Vị trí chính xác, theme/master/layout, hình khối, bảng, ảnh (kể cả EMF/WMF), biểu đồ, gradient, xoay/lật, ghi chú của người thuyết trình |
 
 ### Chú thích cuối trang và cuối tài liệu (Word)
 
@@ -231,7 +231,7 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 ## Chưa hỗ trợ
 
 Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
-"Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt, ảnh EMF/WMF (hiện khung giữ chỗ), đầu/chân trang của tệp DOC,
+"Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF, đầu/chân trang của tệp DOC,
 hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu của tệp DOC/XLS/PPT cũ, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại
