@@ -23,6 +23,8 @@ class Sheet(
     val charts: List<SheetChart> = emptyList(),
     /** Hyperlinks on cells. */
     val links: List<SheetLink> = emptyList(),
+    /** Comments (notes or threaded comments) attached to cells. */
+    val comments: List<SheetComment> = emptyList(),
     /** Rows at the top that stay in view while the rest scrolls, as Excel's Freeze Panes. */
     val frozenRows: Int = 0,
     /** Columns at the left that stay in view while the rest scrolls. */
@@ -80,6 +82,9 @@ data class CellRange(val firstRow: Int, val firstCol: Int, val lastRow: Int, val
 
 /** A hyperlink on the cells of [range]. */
 class SheetLink(val range: CellRange, val target: LinkTarget)
+
+/** One comment (note or threaded comment) on cell ([row], [col]). */
+class SheetComment(val row: Int, val col: Int, val author: String, val text: String, val date: String? = null)
 
 /** Picture placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
 class SheetImage(

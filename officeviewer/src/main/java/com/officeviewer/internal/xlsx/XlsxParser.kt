@@ -28,6 +28,7 @@ import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
+import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import org.xmlpull.v1.XmlPullParser
@@ -48,6 +49,11 @@ internal class XlsxParser(
     private val dxfs = ArrayList<CfStyle>()
     private var date1904 = false
     private val sharedStrings = ArrayList<String>()
+    private val persons: Map<String, String> by lazy {
+        pkg.xml(pkg.relByType(main, "/person"))?.children("person")
+            ?.mapNotNull { p -> p.attr("id")?.let { it to (p.attr("displayName") ?: "") } }
+            ?.toMap() ?: emptyMap()
+    }
 
     fun parse(): Workbook {
         val wb = pkg.xml(main) ?: throw OfficeReadException("Missing $main")
@@ -548,6 +554,7 @@ internal class XlsxParser(
         }
         drawingId?.let { readDrawing(pkg.relTarget(part, it), b) }
         addLinks(part, links, b)
+        addComments(part, b)
         addConditionalFormats(cfs, ext, b)
         return b.build()
     }
@@ -557,6 +564,41 @@ internal class XlsxParser(
         b.date1904 = date1904
         // Formatting that cannot be read leaves the sheet as it is rather than failing it.
         runCatching { b.conditionalFormats.addAll(conditionalFormats(cfs, ext)) }
+    }
+
+    /** Threaded comments (Excel 365) and classic cell notes; threaded comments replace Excel's fallback note on the same cell. */
+    private fun addComments(part: String, b: SheetBuilder) {
+        runCatching {
+            val threadedCells = HashSet<Long>()
+            pkg.xml(pkg.relByType(part, "/threadedComment"))?.children("threadedComment")?.forEach { c ->
+                val (row, col) = c.attr("ref")?.let { SheetBuilder.parseRef(it) } ?: return@forEach
+                val author = c.attr("personId")?.let { persons[it] }.orEmpty().trim()
+                val text = unescape(c.child("text")?.text.orEmpty()).trim()
+                val date = c.attr("dT")?.takeIf { it.isNotBlank() }
+                b.addComment(SheetComment(row, col, author, text, date))
+                threadedCells.add((row.toLong() shl 16) or col.toLong())
+            }
+            val root = pkg.xml(pkg.relByType(part, "/comments")) ?: return@runCatching
+            val authors = root.child("authors")?.children("author")?.map { unescape(it.text).trim() } ?: emptyList()
+            root.child("commentList")?.children("comment")?.forEach { c ->
+                val (row, col) = c.attr("ref")?.let { SheetBuilder.parseRef(it) } ?: return@forEach
+                if (((row.toLong() shl 16) or col.toLong()) in threadedCells) return@forEach
+                val author = c.intAttr("authorId")?.let { authors.getOrNull(it) }.orEmpty()
+                val raw = c.child("text")?.let { extractRichText(it) }.orEmpty()
+                b.addComment(SheetComment(row, col, author, stripAuthorPrefix(raw, author)))
+            }
+        }
+    }
+
+    private fun extractRichText(el: XElement): String {
+        val sb = StringBuilder()
+        for (c in el.children) {
+            when (c.name) {
+                "t" -> sb.append(c.text)
+                "r" -> c.child("t")?.let { sb.append(it.text) }
+            }
+        }
+        return unescape(sb.toString())
     }
 
     /** A <hyperlink> of a sheet: its cells, its relationship (an address) and its place in the workbook. */
@@ -670,6 +712,7 @@ internal class XlsxParser(
         }
         drawingId?.let { readDrawing(pkg.relTarget(part, it), b) }
         addLinks(part, links, b)
+        addComments(part, b)
         addConditionalFormats(cfs, ext, b)
         return b.build()
     }
@@ -828,5 +871,17 @@ internal class XlsxParser(
         /** Decodes the _xHHHH_ escapes SpreadsheetML uses for control characters. */
         fun unescape(s: String): String =
             if (!s.contains("_x")) s else ESCAPE.replace(s) { it.groupValues[1].toInt(16).toChar().toString() }
+
+        /** Strips Excel's default "Author:\n" prefix from classic cell notes so the author name is not shown twice. */
+        internal fun stripAuthorPrefix(raw: String, author: String): String {
+            val t = raw.replace("\r\n", "\n").replace('\r', '\n')
+            val stripped = if (author.isNotEmpty() && t.startsWith("$author:")) {
+                val rest = t.substring(author.length + 1)
+                if (rest.startsWith('\n')) rest.substring(1) else t
+            } else {
+                t
+            }
+            return stripped.trim()
+        }
     }
 }

@@ -6,6 +6,7 @@ import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.internal.xlsx.XlsxParser
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
 import com.officeviewer.model.CellHAlign
@@ -16,6 +17,7 @@ import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
+import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import java.nio.charset.Charset
@@ -348,6 +350,10 @@ internal class XlsParser(cf: CompoundFile) {
         val b = SheetBuilder(s.name)
         var frozen = false // WINDOW2 says the panes are frozen
         val cfs = XlsConditionalFormats(::color, ::border, ::unicodeString)
+        var commentObjId: Int? = null
+        val commentTexts = HashMap<Int, String>()
+        class PendingNote(val row: Int, val col: Int, val objId: Int, val author: String)
+        val notes = ArrayList<PendingNote>()
         b.defaultColWidthPt = 48f
         b.defaultRowHeightPt = 12.75f
         var pos = s.pos
@@ -393,6 +399,21 @@ internal class XlsParser(cf: CompoundFile) {
                     b.setRowHeight(LE.u16(d, 0), h, flags and 0x20 != 0)
                 }
                 0x01B8 -> hyperlink(d)?.let { (range, target) -> b.addLink(range, target) }
+                // OBJ: ftCmo subrecord (0x0015), object type 0x19 is a cell comment.
+                0x005D -> commentObjId = if (d.size >= 10 && LE.u16(d, 0) == 0x0015 && LE.u16(d, 4) == 0x19) LE.u16(d, 6) else null
+                // TXO: text of the preceding OBJ (stored in its first CONTINUE record).
+                0x01B6 -> commentObjId?.let { id ->
+                    commentTexts[id] = readTxoText(rec)
+                    commentObjId = null
+                }
+                // NOTE: cell (row, col), object id matching OBJ/TXO, and author name.
+                0x001C -> if (d.size >= 11) {
+                    val row = LE.u16(d, 0)
+                    val col = LE.u16(d, 2)
+                    val objId = LE.u16(d, 6)
+                    val author = unicodeString(d, LE.u16(d, 8), 11).trim()
+                    notes.add(PendingNote(row, col, objId, author))
+                }
                 0x01B0 -> cfs.begin(d)
                 0x01B1 -> cfs.rule(d)
                 0x00E5 -> {
@@ -457,9 +478,42 @@ internal class XlsParser(cf: CompoundFile) {
                 }
             }
         }
+        for (n in notes) {
+            val text = XlsxParser.stripAuthorPrefix(commentTexts[n.objId].orEmpty(), n.author)
+            b.addComment(SheetComment(n.row, n.col, n.author, text))
+        }
         b.conditionalFormats.addAll(cfs.formats())
         b.date1904 = date1904
         return b.build()
+    }
+
+    /** Text of a TXO record: cchText characters in the CONTINUE records after the 18-byte header. */
+    private fun readTxoText(rec: Record): String {
+        val b = rec.body
+        if (b.size < 18 || rec.bounds.isEmpty()) return ""
+        val cch = LE.u16(b, 10)
+        if (cch == 0) return ""
+        val bounds = rec.bounds.toHashSet()
+        var p = rec.bounds[0]
+        if (p >= b.size) return ""
+        var wide = LE.u8(b, p++) and 0x01 != 0
+        val sb = StringBuilder(cch)
+        var left = cch
+        while (left > 0 && p < b.size) {
+            if (p in bounds) {
+                wide = LE.u8(b, p++) and 0x01 != 0
+            }
+            if (wide) {
+                if (p + 2 > b.size) break
+                sb.append(LE.u16(b, p).toChar())
+                p += 2
+            } else {
+                sb.append(String(b, p, 1, cp1252))
+                p += 1
+            }
+            left--
+        }
+        return sb.toString()
     }
 
     private fun errorText(code: Int) = when (code) {

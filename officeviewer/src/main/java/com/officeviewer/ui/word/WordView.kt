@@ -5,6 +5,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.officeviewer.ui.CommentItem
+import com.officeviewer.ui.CommentPanel
 import com.officeviewer.ui.HANDLE_RADIUS
 import com.officeviewer.ui.Handle
 import com.officeviewer.ui.ItemPlaces
@@ -118,10 +120,14 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
         scrollTo(m.page, m.rects[0].top)
     }
 
+    // Comments: tapping highlighted text opens a card with its comments.
+    var openComments by remember(doc) { mutableStateOf<List<Int>?>(null) }
+
     // Links: a bookmark scrolls to its paragraph, any other address leaves the document.
     val openLink = LocalOpenLink.current
     val scope = rememberCoroutineScope()
     val follow: (LinkTarget) -> Unit = { link ->
+        openComments = null
         when (link) {
             is LinkTarget.Url -> openLink(link.url)
             is LinkTarget.Bookmark -> pages?.let { bookmarkAt(it, link.name) }?.let { (page, y) ->
@@ -167,53 +173,69 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
         onSelectAll = { pages?.let { selectAll(it) }?.let { selection = it } },
     )
 
-    Box(
-        modifier
-            .background(Color(0xFFE3E3E3))
-            .onSizeChanged { viewport = it }
-            .onGloballyPositioned { places.box = it }
-            .then(
-                if (selector == null) Modifier
-                else Modifier.selectionGestures(selector, onTouch = { touching = it }) { d -> state.scrollBy(d / zoom.scale) },
-            ),
-    ) {
-        val list = pages
-        if (list == null) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center))
-        } else {
-            ZoomableLazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                state = state,
-                zoom = zoom,
-                contentPadding = PaddingValues(PAGE_GAP),
-                verticalArrangement = Arrangement.spacedBy(PAGE_GAP),
-            ) {
-                items(list.size) { i ->
-                    val onPage = byPage[i].orEmpty()
-                    DisposableEffect(i) { onDispose { places.remove(i) } }
-                    PageView(
-                        list,
-                        i,
-                        charts,
-                        marks = onPage.filter { it.index != current }.flatMap { it.value.rects },
-                        currentMarks = onPage.firstOrNull { it.index == current }?.value?.rects.orEmpty(),
-                        onLink = follow,
-                        selection = selection,
-                        handleRadius = { handleRadius / zoom.scale },
-                        modifier = Modifier.onGloballyPositioned { places.set(i, it) },
+    Box(modifier.background(Color(0xFFE3E3E3))) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { viewport = it }
+                .onGloballyPositioned { places.box = it }
+                .then(
+                    if (selector == null) Modifier
+                    else Modifier.selectionGestures(selector, onTouch = { touching = it }) { d -> state.scrollBy(d / zoom.scale) },
+                ),
+        ) {
+            val list = pages
+            if (list == null) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
+            } else {
+                ZoomableLazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = state,
+                    zoom = zoom,
+                    contentPadding = PaddingValues(PAGE_GAP),
+                    verticalArrangement = Arrangement.spacedBy(PAGE_GAP),
+                ) {
+                    items(list.size) { i ->
+                        val onPage = byPage[i].orEmpty()
+                        DisposableEffect(i) { onDispose { places.remove(i) } }
+                        PageView(
+                            list,
+                            i,
+                            charts,
+                            marks = onPage.filter { it.index != current }.flatMap { it.value.rects },
+                            currentMarks = onPage.firstOrNull { it.index == current }?.value?.rects.orEmpty(),
+                            activeComments = openComments,
+                            onLink = follow,
+                            onComment = { ids -> openComments = ids },
+                            selection = selection,
+                            handleRadius = { handleRadius / zoom.scale },
+                            modifier = Modifier.onGloballyPositioned { places.set(i, it) },
+                        )
+                    }
+                }
+                if (openComments == null) {
+                    val pageNum by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
+                    Text(
+                        text = "$pageNum / ${list.size}",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(12.dp)
+                            .background(Color(0x99000000), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
             }
-            val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
-            Text(
-                text = "$current / ${list.size}",
-                color = Color.White,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(12.dp)
-                    .background(Color(0x99000000), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+        }
+        val items = openComments?.mapNotNull { doc.comments.getOrNull(it) }.orEmpty()
+        if (items.isNotEmpty()) {
+            CommentPanel(
+                title = if (items.size == 1) "Bình luận" else "Bình luận (${items.size})",
+                comments = items.map { CommentItem(it.author, it.date, it.text) },
+                accent = COMMENT_LINE,
+                onDismiss = { openComments = null },
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
     }
@@ -222,6 +244,9 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
 private val PAGE_GAP = 12.dp
 private val MARK = Color(0x66FFD600)
 private val CURRENT_MARK = Color(0x99FF8C00)
+private val COMMENT_MARK = Color(0x38FFB300)
+private val COMMENT_ACTIVE = Color(0x66FFB300)
+private val COMMENT_LINE = Color(0xFFE69500)
 
 private const val TAP_SLOP_DP = 6f
 
@@ -232,20 +257,29 @@ private val SELECT_SLOP = 12.dp
  * The hyperlink under ([x], [y]), in points on [page], if any. Text within [slop] points of a
  * link counts, as a finger is wider than the text.
  */
-internal fun linkAt(page: Page, x: Float, y: Float, slop: Float): LinkTarget? {
+internal fun linkAt(page: Page, x: Float, y: Float, slop: Float): LinkTarget? =
+    spanAt(page, x, y, slop) { it.links }
+
+/** Comment indices under ([x], [y]), in points on [page], if any. */
+internal fun commentsAt(page: Page, x: Float, y: Float, slop: Float): List<Int>? =
+    spanAt(page, x, y, slop) { it.comments }
+
+private inline fun <T> spanAt(page: Page, x: Float, y: Float, slop: Float, spans: (TextOp) -> List<Pair<IntRange, T>>): T? {
     for (op in page.ops) {
-        if (op !is TextOp || op.links.isEmpty()) continue
+        if (op !is TextOp) continue
+        val list = spans(op)
+        if (list.isEmpty()) continue
         val ly = y - op.y
         if (ly < op.clipTop - slop || ly > op.clipBottom + slop) continue
         val layout = op.layout
         val line = layout.getLineForVerticalPosition(ly * U)
         if (ly < layout.getLineTop(line) / U - slop || ly > layout.getLineBottom(line) / U + slop) continue
         val lx = (x - op.x) * U
-        for ((range, target) in op.links) {
+        for ((range, value) in list) {
             for (i in range) {
                 if (i >= layout.layoutInput.text.length || layout.getLineForOffset(i) != line) continue
                 val b = layout.getBoundingBox(i)
-                if (lx >= b.left - slop * U && lx <= b.right + slop * U) return target
+                if (lx >= b.left - slop * U && lx <= b.right + slop * U) return value
             }
         }
     }
@@ -265,38 +299,57 @@ internal fun bookmarkAt(pages: List<Page>, name: String): Pair<Int, Float>? {
 /** One match of a find: its page and the boxes to highlight, in points on that page. */
 internal class WordMatch(val page: Int, val rects: List<Rect>)
 
+/** One box per visible line covered by character [range] of [op], in points on its page. */
+private fun rangeBoxes(op: TextOp, range: IntRange): List<Rect> {
+    val layout = op.layout
+    val len = layout.layoutInput.text.length
+    val boxes = ArrayList<Rect>()
+    var line = -1
+    var box: Rect? = null
+    for (i in range) {
+        if (i >= len) break
+        val l = layout.getLineForOffset(i)
+        val top = layout.getLineTop(l)
+        val bottom = layout.getLineBottom(l)
+        val middle = (top + bottom) / 2f / U
+        if (middle < op.clipTop || middle >= op.clipBottom) continue
+        val b = layout.getBoundingBox(i)
+        val cur = box
+        if (l != line || cur == null) {
+            cur?.let { boxes.add(it) }
+            line = l
+            box = Rect(b.left, top, b.right, bottom)
+        } else {
+            box = Rect(min(cur.left, b.left), top, max(cur.right, b.right), bottom)
+        }
+    }
+    box?.let { boxes.add(it) }
+    return boxes.map { Rect(op.x + it.left / U, op.y + it.top / U, op.x + it.right / U, op.y + it.bottom / U) }
+}
+
 /** Matches of [folded] (see [TextSearch.query]) in the text of [pages], in reading order. */
 internal fun findInPages(pages: List<Page>, folded: String): List<WordMatch> {
     val out = ArrayList<WordMatch>()
     pages.forEachIndexed { pi, page ->
         for (op in page.ops) {
             if (op !is TextOp) continue
-            val layout = op.layout
-            for (range in TextSearch.findAll(layout.layoutInput.text.text, folded)) {
-                // One box per line the match covers, only for lines shown on this page.
-                val boxes = ArrayList<Rect>()
-                var line = -1
-                var box: Rect? = null
-                for (i in range) {
-                    val l = layout.getLineForOffset(i)
-                    val top = layout.getLineTop(l)
-                    val bottom = layout.getLineBottom(l)
-                    val middle = (top + bottom) / 2f / U
-                    if (middle < op.clipTop || middle >= op.clipBottom) continue
-                    val b = layout.getBoundingBox(i)
-                    val cur = box
-                    if (l != line || cur == null) {
-                        cur?.let { boxes.add(it) }
-                        line = l
-                        box = Rect(b.left, top, b.right, bottom)
-                    } else {
-                        box = Rect(min(cur.left, b.left), top, max(cur.right, b.right), bottom)
-                    }
-                }
-                box?.let { boxes.add(it) }
-                if (boxes.isEmpty()) continue
-                out.add(WordMatch(pi, boxes.map { Rect(op.x + it.left / U, op.y + it.top / U, op.x + it.right / U, op.y + it.bottom / U) }))
+            for (range in TextSearch.findAll(op.layout.layoutInput.text.text, folded)) {
+                val rects = rangeBoxes(op, range)
+                if (rects.isNotEmpty()) out.add(WordMatch(pi, rects))
             }
+        }
+    }
+    return out
+}
+
+/** Commented ranges on [page]: each pair holds the comment indices and their highlight boxes in points. */
+private fun commentBoxes(page: Page): List<Pair<List<Int>, List<Rect>>> {
+    val out = ArrayList<Pair<List<Int>, List<Rect>>>()
+    for (op in page.ops) {
+        if (op !is TextOp || op.comments.isEmpty()) continue
+        for ((range, ids) in op.comments) {
+            val rects = rangeBoxes(op, range)
+            if (rects.isNotEmpty()) out.add(ids to rects)
         }
     }
     return out
@@ -313,7 +366,9 @@ private fun PageView(
     charts: ChartPainter,
     marks: List<Rect>,
     currentMarks: List<Rect>,
+    activeComments: List<Int>?,
     onLink: (LinkTarget) -> Unit,
+    onComment: (List<Int>?) -> Unit,
     selection: WordSelection?,
     handleRadius: () -> Float,
     modifier: Modifier,
@@ -321,6 +376,9 @@ private fun PageView(
     val page = pages[index]
     val images = rememberImages(page.images)
     val follow by rememberUpdatedState(onLink)
+    val showComment by rememberUpdatedState(onComment)
+    val activeNow by rememberUpdatedState(activeComments)
+    val comments = remember(page) { commentBoxes(page) }
     val selected = remember(pages, index, selection) { selection?.let { selectionPaths(pages, it, index) }.orEmpty() }
     val handles = remember(pages, index, selection) {
         selection?.let { sel -> Handle.entries.mapNotNull { h -> handleLine(pages, sel, h)?.takeIf { it.page == index }?.let { h to it } } }.orEmpty()
@@ -331,9 +389,16 @@ private fun PageView(
             .aspectRatio(page.widthPt / page.heightPt)
             .tapWhere(page) { pos ->
                 val s = size.width / page.widthPt
-                val link = linkAt(page, pos.x / s, pos.y / s, TAP_SLOP_DP * density / s) ?: return@tapWhere false
-                follow(link)
-                true
+                val px = pos.x / s
+                val py = pos.y / s
+                val slop = TAP_SLOP_DP * density / s
+                linkAt(page, px, py, slop)?.let { follow(it); return@tapWhere true }
+                commentsAt(page, px, py, slop)?.let { showComment(it); return@tapWhere true }
+                if (activeNow != null) {
+                    showComment(null)
+                    return@tapWhere true
+                }
+                false
             }
             .shadow(3.dp)
             .background(Color.White),
@@ -342,6 +407,14 @@ private fun PageView(
         scale(s, s, pivot = Offset.Zero) {
             for (op in page.behind) drawOp(op, images, page, s, charts)
             for (op in page.ops) drawOp(op, images, page, s, charts)
+            for ((ids, rects) in comments) {
+                val active = activeComments != null && ids.any { it in activeComments }
+                val fill = if (active) COMMENT_ACTIVE else COMMENT_MARK
+                for (r in rects) {
+                    drawRect(fill, r.topLeft, r.size)
+                    drawLine(COMMENT_LINE, Offset(r.left, r.bottom), Offset(r.right, r.bottom), if (active) 1.5f else 0.9f)
+                }
+            }
             for (r in marks) drawRect(MARK, r.topLeft, r.size)
             for (r in currentMarks) drawRect(CURRENT_MARK, r.topLeft, r.size)
             for ((op, path) in selected) {

@@ -21,6 +21,7 @@ import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordComment
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordNote
@@ -65,14 +66,16 @@ internal class DocParser(private val cf: CompoundFile) {
         this.text = text
         this.fcs = fcs
         footnotes = Notes(fcLcb(2), fcLcb(3), base = ccpText, end = ccpText + ccp[1], endnote = false)
-        val ednBase = ccpText + ccp[1] + ccp[2] + ccp[3] + ccp[4]
+        val atnBase = ccpText + ccp[1] + ccp[2] + ccp[3]
+        val ednBase = atnBase + ccp[4]
         endnotes = Notes(fcLcb(46), fcLcb(47), base = ednBase, end = ednBase + ccp[5], endnote = true)
+        val comments = readComments(atnBase, atnBase + ccp[4])
         val refs = HashMap<Int, Pair<Notes, Int>>()
         for (kind in listOf(footnotes, endnotes)) kind.refs.forEachIndexed { i, cp -> refs[cp] = kind to i }
-        val blocks = Builder(0, ccpText, refs).build()
+        val blocks = Builder(0, ccpText, refs, comments = comments).build()
         return WordDocument(
             OfficeFormat.DOC, readPage(), blocks,
-            footnotes = footnotes.notes, endnotes = endnotes.notes,
+            footnotes = footnotes.notes, endnotes = endnotes.notes, comments = comments.list,
         )
     }
 
@@ -121,6 +124,101 @@ internal class DocParser(private val cf: CompoundFile) {
 
     private lateinit var footnotes: Notes
     private lateinit var endnotes: Notes
+
+    /** Parsed comments (annotations) and the main-text ranges or reference CPs they attach to. */
+    private class DocComments(
+        val list: List<WordComment> = emptyList(),
+        val ranges: List<Triple<Int, Int, Int>> = emptyList(),
+        val points: Map<Int, List<Int>> = emptyMap(),
+    )
+
+    private fun readComments(base: Int, end: Int): DocComments {
+        if (end <= base) return DocComments()
+        val (refFc, refLcb) = fcLcb(4)
+        val (txtFc, txtLcb) = fcLcb(5)
+        if (refLcb < 34 || refFc + refLcb > table.size || txtLcb < 8 || txtFc + txtLcb > table.size) return DocComments()
+        val n = (refLcb - 4) / 34
+        val starts = IntArray(txtLcb / 4) { LE.i32(table, txtFc + it * 4) }
+
+        // Author names (GrpXstAtnOwners): packed Pascal UTF-16 strings.
+        val owners = ArrayList<String>()
+        val (ownFc, ownLcb) = fcLcb(36)
+        if (ownLcb > 0 && ownFc + ownLcb <= table.size) {
+            var p = ownFc
+            val stop = ownFc + ownLcb
+            while (p + 2 <= stop) {
+                val cch = LE.u16(table, p)
+                p += 2
+                if (p + cch * 2 > stop) break
+                owners.add(LE.utf16(table, p, cch))
+                p += cch * 2
+            }
+        }
+
+        // Comment text ranges: SttbfAtnBkmk tags map to PlcfAtnBkf/PlcfAtnBkl CP intervals.
+        val bkmkRange = HashMap<Int, IntRange>()
+        val (stFc, stLcb) = fcLcb(37)
+        val (bkfFc, bkfLcb) = fcLcb(42)
+        val (bklFc, bklLcb) = fcLcb(43)
+        if (stLcb >= 6 && stFc + stLcb <= table.size && bkfLcb >= 12 && bkfFc + bkfLcb <= table.size && bklLcb >= 4 && bklFc + bklLcb <= table.size) {
+            val m = (bkfLcb - 4) / 8
+            val bklCount = bklLcb / 4
+            if (LE.u16(table, stFc) == 0xFFFF) {
+                val cData = LE.u16(table, stFc + 2)
+                val cbExtra = LE.u16(table, stFc + 4)
+                var p = stFc + 6
+                val stop = stFc + stLcb
+                for (j in 0 until minOf(cData, m)) {
+                    if (p + 2 > stop) break
+                    val cch = LE.u16(table, p)
+                    p += 2 + cch * 2
+                    if (p + cbExtra > stop) break
+                    if (cbExtra >= 6) {
+                        val tag = LE.i32(table, p + 2)
+                        val cpStart = LE.i32(table, bkfFc + j * 4)
+                        val ibkl = LE.u16(table, bkfFc + (m + 1) * 4 + j * 4)
+                        if (ibkl < bklCount) {
+                            val cpEnd = LE.i32(table, bklFc + ibkl * 4)
+                            if (cpEnd > cpStart) bkmkRange[tag] = cpStart until cpEnd
+                        }
+                    }
+                    p += cbExtra
+                }
+            }
+        }
+
+        val list = ArrayList<WordComment>(n)
+        val ranges = ArrayList<Triple<Int, Int, Int>>()
+        val points = HashMap<Int, MutableList<Int>>()
+        for (i in 0 until n) {
+            val cpRef = LE.i32(table, refFc + i * 4)
+            val atrd = refFc + (n + 1) * 4 + i * 30
+            val initLen = LE.u16(table, atrd).coerceIn(0, 9)
+            val initials = LE.utf16(table, atrd + 2, initLen)
+            val ibst = LE.i16(table, atrd + 20)
+            val tag = LE.i32(table, atrd + 26)
+            val author = (owners.getOrNull(ibst)?.takeIf { it.isNotBlank() } ?: initials).trim()
+            val from = (base + (starts.getOrNull(i) ?: 0)).coerceIn(base, end)
+            val to = (base + (starts.getOrNull(i + 1) ?: 0)).coerceIn(from, end)
+            val sb = StringBuilder()
+            for (k in from until to) {
+                when (val ch = text[k]) {
+                    '\r', '\u000B' -> sb.append('\n')
+                    '\t' -> sb.append('\t')
+                    else -> if (ch.code >= 0x20) sb.append(ch)
+                }
+            }
+            val idx = list.size
+            list.add(WordComment(author, null, sb.toString().trim()))
+            val span = if (tag != -1) bkmkRange[tag] else null
+            if (span != null && !span.isEmpty()) {
+                ranges.add(Triple(span.first, span.last + 1, idx))
+            } else {
+                points.getOrPut(cpRef) { ArrayList() }.add(idx)
+            }
+        }
+        return DocComments(list, ranges, points)
+    }
 
     private fun fcLcb(i: Int): Pair<Int, Int> = LE.i32(wd, 154 + i * 8) to LE.i32(wd, 158 + i * 8)
 
@@ -610,6 +708,7 @@ internal class DocParser(private val cf: CompoundFile) {
         private val noteRefs: Map<Int, Pair<Notes, Int>>,
         private val noteMark: String? = null,
         private val noteBack: String? = null,
+        private val comments: DocComments = DocComments(),
     ) {
         private val out = ArrayList<WordBlock>()
         private val fieldStack = ArrayList<Field>()
@@ -722,7 +821,14 @@ internal class DocParser(private val cf: CompoundFile) {
                     continue
                 }
                 val link = fieldStack.lastOrNull { it.link != null }?.link
-                val rp = runProps(i, styleRun).let { if (link != null) it.copy(link = link) else it }
+                val activeComments = if (comments.ranges.isEmpty()) emptyList() else {
+                    comments.ranges.mapNotNull { (s, e, idx) -> if (i in s until e) idx else null }
+                }
+                val rp = runProps(i, styleRun).let {
+                    var r = if (link != null) it.copy(link = link) else it
+                    if (activeComments.isNotEmpty()) r = r.copy(comments = activeComments)
+                    r
+                }
                 if (rp.hidden) continue
                 when (c) {
                     '\u000C' -> { flush(); parts.add(ArrayList()) }
@@ -737,7 +843,11 @@ internal class DocParser(private val cf: CompoundFile) {
                         flush()
                         parts.last().add(WordInline.Text(noteMark, noteBack?.let { rp.copy(link = LinkTarget.Bookmark(it)) } ?: rp))
                     }
-                    '\u0008', '\u0005', '\u0003', '\u0004' -> {}
+                    '\u0005' -> comments.points[i]?.let { ids ->
+                        flush()
+                        parts.last().add(WordInline.Text("\u00A0", rp.copy(comments = ids)))
+                    }
+                    '\u0008', '\u0003', '\u0004' -> {}
                     else -> {
                         if (rp != cur) { flush(); cur = rp }
                         sb.append(
@@ -752,6 +862,9 @@ internal class DocParser(private val cf: CompoundFile) {
                 }
             }
             flush()
+            comments.points[end]?.let { ids ->
+                parts.last().add(WordInline.Text("\u00A0", styleRun.copy(comments = ids)))
+            }
             val markRun = if (end < fcs.size) runProps(end, styleRun) else styleRun
             return parts.mapIndexed { k, inl ->
                 var p = props0.copy(markRun = markRun)

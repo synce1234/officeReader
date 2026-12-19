@@ -26,6 +26,7 @@ import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordComment
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordNote
@@ -55,7 +56,7 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             ?.let { it / 20f }?.takeIf { it > 0 } ?: 36f
         footnotes.numbering(settings?.child("footnotePr"), sectPr?.child("footnotePr"))
         endnotes.numbering(settings?.child("endnotePr"), sectPr?.child("endnotePr"))
-        val blocks = Reader(main).blocks(body.children, null)
+        val blocks = Reader(main, trackComments = true).blocks(body.children, null)
         return WordDocument(
             format = OfficeFormat.DOCX,
             page = page,
@@ -65,6 +66,7 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             defaultTabPt = defaultTab,
             footnotes = footnotes.notes,
             endnotes = endnotes.notes,
+            comments = comments.list,
         )
     }
 
@@ -100,6 +102,62 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
 
     private val footnotes = Notes("/footnotes", endnote = false)
     private val endnotes = Notes("/endnotes", endnote = true)
+
+    /** Comments from comments.xml, indexed in the order the body refers to them. */
+    private inner class Comments {
+        private val byId: Map<String, XElement> by lazy {
+            pkg.xml(pkg.relByType(main, "/comments"))?.children("comment")
+                ?.mapNotNull { c -> c.attr("id")?.let { it to c } }?.toMap() ?: emptyMap()
+        }
+        val list = ArrayList<WordComment>()
+        private val indexById = HashMap<String, Int>()
+        val active = LinkedHashSet<Int>()
+        val anchored = HashSet<Int>()
+
+        fun register(id: String?): Int? {
+            if (id == null) return null
+            indexById[id]?.let { return it }
+            val el = byId[id] ?: return null
+            val author = (el.attr("author")?.takeIf { it.isNotBlank() } ?: el.attr("initials").orEmpty()).trim()
+            val date = el.attr("date")?.takeIf { it.isNotBlank() }
+            val idx = list.size
+            list.add(WordComment(author, date, extractText(el)))
+            indexById[id] = idx
+            return idx
+        }
+
+        fun start(id: String?) { register(id)?.let { active.add(it) } }
+        fun end(id: String?) { indexById[id]?.let { active.remove(it) } }
+
+        private fun extractText(comment: XElement): String {
+            val paras = ArrayList<String>()
+            fun collectInlines(els: List<XElement>, sb: StringBuilder) {
+                for (e in els) {
+                    when (e.name) {
+                        "r" -> for (c in e.children) when (c.name) {
+                            "t" -> sb.append(c.text)
+                            "tab", "ptab" -> sb.append('\t')
+                            "br", "cr" -> sb.append('\n')
+                            "noBreakHyphen" -> sb.append('‑')
+                            "sym" -> c.attr("char")?.toIntOrNull(16)?.let { sb.append(symbolChar(it)) }
+                        }
+                        "hyperlink", "ins", "moveTo", "smartTag", "customXml", "fldSimple" -> collectInlines(e.children, sb)
+                        "sdt" -> e.child("sdtContent")?.let { collectInlines(it.children, sb) }
+                    }
+                }
+            }
+            for (e in comment.children) {
+                if (e.name == "p") {
+                    val sb = StringBuilder()
+                    collectInlines(e.children, sb)
+                    paras.add(sb.toString())
+                }
+            }
+            return paras.joinToString("\n").trim()
+        }
+    }
+
+    private val comments = Comments()
 
     /** Run properties of a note mark: superscript, as Word's built-in reference style, when the file does not say. */
     private fun markProps(props: RunProps, rPr: XElement?): RunProps {
@@ -322,6 +380,7 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
         /** Inside a note: its mark, for w:footnoteRef/w:endnoteRef, and the bookmark of the text that refers to it. */
         private val noteMark: String? = null,
         private val noteBack: String? = null,
+        private val trackComments: Boolean = false,
     ) {
         private val fieldStack = ArrayList<FieldState>()
         private var pendingBreak = false
@@ -372,6 +431,8 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                     "tbl" -> addAll(listOf(table(e)))
                     "sdt" -> e.child("sdtContent")?.let { addAll(blocks(it.children, tbl)) }
                     "customXml", "ins", "moveTo" -> addAll(blocks(e.children, tbl))
+                    "commentRangeStart" -> if (trackComments) comments.start(e.attr("id"))
+                    "commentRangeEnd" -> if (trackComments) comments.end(e.attr("id"))
                 }
             }
             // contextualSpacing: no space between paragraphs of the same style.
@@ -471,6 +532,8 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                     "r" -> run(e, paraRun, parts, extra)
                     "hyperlink" -> inlines(e.children, linked(paraRun, hyperlinkTarget(e)), parts, extra)
                     "bookmarkStart" -> e.attr("name")?.takeIf { it.isNotEmpty() }?.let { bookmarks.add(it) }
+                    "commentRangeStart" -> if (trackComments) comments.start(e.attr("id"))
+                    "commentRangeEnd" -> if (trackComments) comments.end(e.attr("id"))
                     "smartTag", "customXml", "ins", "moveTo", "bdo", "dir" ->
                         inlines(e.children, paraRun, parts, extra)
                     "sdt" -> e.child("sdtContent")?.let { inlines(it.children, paraRun, parts, extra) }
@@ -540,7 +603,8 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                     }
                 }
                 if (suppressed() || props.hidden) continue
-                val props = linked(props, fieldStack.lastOrNull { it.link != null }?.link)
+                val base = linked(props, fieldStack.lastOrNull { it.link != null }?.link)
+                val props = if (trackComments && comments.active.isNotEmpty()) base.copy(comments = comments.active.toList()) else base
                 when (c.name) {
                     "t" -> text(parts, c.text, props)
                     "tab", "ptab" -> text(parts, "\t", props)
@@ -555,6 +619,13 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                     "footnoteRef", "endnoteRef" -> if (!noteMark.isNullOrEmpty()) {
                         val back = noteBack?.let { LinkTarget.Bookmark(it) }
                         text(parts, noteMark, linked(markProps(props, rPr), back))
+                    }
+                    "commentReference" -> if (trackComments) {
+                        val idx = comments.register(c.attr("id"))
+                        if (idx != null && idx !in comments.anchored) {
+                            comments.anchored.add(idx)
+                            parts.last().add(WordInline.Text("\u00A0", base.copy(comments = listOf(idx))))
+                        }
                     }
                 }
             }
@@ -580,7 +651,10 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
         }
 
         private fun text(parts: MutableList<MutableList<WordInline>>, s: String, props: RunProps) {
-            if (s.isNotEmpty()) parts.last().add(WordInline.Text(s, props))
+            if (s.isNotEmpty()) {
+                if (props.comments.isNotEmpty()) comments.anchored.addAll(props.comments)
+                parts.last().add(WordInline.Text(s, props))
+            }
         }
 
         private fun mergeText(list: List<WordInline>): List<WordInline> {

@@ -99,8 +99,11 @@ import com.officeviewer.model.CellStyle
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
+import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
+import com.officeviewer.ui.CommentItem
+import com.officeviewer.ui.CommentPanel
 import com.officeviewer.ui.drawImageRect
 import com.officeviewer.ui.drawMissingImage
 import com.officeviewer.ui.chart.ChartPainter
@@ -124,6 +127,7 @@ private val MARK = Color(0x55FFD600)
 private val CURRENT_MARK = Color(0x66FF8C00)
 private val CURRENT_OUTLINE = Color(0xFFFF8C00)
 private val SELECTION = Color(0xFF217346)
+private val COMMENT_TRIANGLE = Color(0xFFD93025)
 private const val LINK_BLUE = 0xFF0563C1.toInt()
 
 /** A cell whose shown text matches a find. */
@@ -181,24 +185,52 @@ internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: O
     }
     // A long press picks a cell, whose value the toolbar copies.
     var picked by remember(book, index) { mutableStateOf<CellMatch?>(null) }
+    // Tapping a cell with a comment opens its comment card.
+    var commentCell by remember(book, index) { mutableStateOf<Pair<Int, Int>?>(null) }
     val marks = remember(matches, index) {
         matches.filter { it.sheet == index }.mapTo(HashSet()) { SheetGeometry.key(it.row, it.col) }
     }
     Column(modifier.background(Color.White)) {
         if (book.sheets.isNotEmpty()) {
-            key(index) {
-                val shownFocus = focus?.takeIf { it.sheet == index }
-                SheetCanvas(
-                    book.sheets[index],
-                    Modifier.weight(1f).fillMaxWidth(),
-                    marks,
-                    current = current?.takeIf { it.sheet == index },
-                    focus = shownFocus,
-                    selected = picked ?: shownFocus?.takeIf { it !== current },
-                    onLink = follow,
-                    picked = picked,
-                    onPick = { cell -> picked = cell?.let { (r, c) -> CellMatch(index, r, c) } },
-                )
+            val sheet = book.sheets[index]
+            val openComments = remember(sheet, commentCell) {
+                val (r, c) = commentCell ?: return@remember emptyList()
+                val merge = sheet.merges.firstOrNull { it.contains(r, c) }
+                sheet.comments.filter { cm ->
+                    if (merge != null) merge.contains(cm.row, cm.col) else cm.row == r && cm.col == c
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                key(index) {
+                    val shownFocus = focus?.takeIf { it.sheet == index }
+                    SheetCanvas(
+                        sheet,
+                        Modifier.fillMaxWidth().fillMaxHeight(),
+                        marks,
+                        current = current?.takeIf { it.sheet == index },
+                        focus = shownFocus,
+                        selected = picked ?: commentCell?.let { (r, c) -> CellMatch(index, r, c) } ?: shownFocus?.takeIf { it !== current },
+                        onLink = { commentCell = null; follow(it) },
+                        picked = picked,
+                        onPick = { cell ->
+                            if (cell != null) commentCell = null
+                            picked = cell?.let { (r, c) -> CellMatch(index, r, c) }
+                        },
+                        commentCell = commentCell,
+                        onComment = { commentCell = it },
+                    )
+                }
+                if (openComments.isNotEmpty() && commentCell != null) {
+                    val (r, c) = commentCell!!
+                    val ref = "${columnName(c)}${r + 1}"
+                    CommentPanel(
+                        title = if (openComments.size == 1) "Bình luận · $ref" else "Bình luận · $ref (${openComments.size})",
+                        comments = openComments.map { CommentItem(it.author, it.date, it.text) },
+                        accent = COMMENT_TRIANGLE,
+                        onDismiss = { commentCell = null },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
             }
             SheetTabs(book.sheets.map { it.name }, index) { index = it }
         }
@@ -256,6 +288,8 @@ private class SheetGeometry(val sheet: Sheet) {
     val mergeAt = HashMap<Long, CellRange>()
     private val cellLinks = HashMap<Long, LinkTarget>()
     private val rangeLinks = ArrayList<SheetLink>()
+    /** Cells (keyed by merge-start) that have at least one comment, for drawing markers and hit testing. */
+    val commentedCells = HashSet<Long>()
 
     init {
         for (l in sheet.links) {
@@ -272,6 +306,15 @@ private class SheetGeometry(val sheet: Sheet) {
                 }
             }
         }
+        for (cm in sheet.comments) {
+            val (r, c) = mergeStart(cm.row, cm.col)
+            commentedCells.add(key(r, c))
+        }
+    }
+
+    fun hasComment(r: Int, c: Int): Boolean {
+        val (mr, mc) = mergeStart(r, c)
+        return key(mr, mc) in commentedCells
     }
 
     /** The hyperlink on cell ([r], [c]); a cell inside a merged area has the link of the area's first cell. */
@@ -338,10 +381,14 @@ private fun SheetCanvas(
     onLink: (LinkTarget) -> Unit,
     picked: CellMatch?,
     onPick: (Pair<Int, Int>?) -> Unit,
+    commentCell: Pair<Int, Int>?,
+    onComment: (Pair<Int, Int>?) -> Unit,
 ) {
     val follow by rememberUpdatedState(onLink)
     val pick by rememberUpdatedState(onPick)
     val pickedNow by rememberUpdatedState(picked)
+    val showComment by rememberUpdatedState(onComment)
+    val commentNow by rememberUpdatedState(commentCell)
     val density = LocalDensity.current.density
     val resolver = LocalFontFamilyResolver.current
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0) }
@@ -561,9 +608,41 @@ private fun SheetCanvas(
             // After the scrolling gestures in the chain, so it sees a tap before they use it up.
             .tapWhere(sheet) { pos ->
                 val (r, c) = cellUnder(pos, size.width.toFloat(), size.height.toFloat()) ?: return@tapWhere false
-                val link = geo.linkAt(r, c) ?: return@tapWhere false
-                follow(link)
-                true
+                val link = geo.linkAt(r, c)
+                val hasComment = geo.hasComment(r, c)
+                if (link != null && hasComment) {
+                    // When a cell has both a link and a comment, tapping its top-right corner opens the comment.
+                    val s = base * zoom
+                    val (fr, fc) = panes(size.width / s - hdrW, size.height / s - hdrH)
+                    val x = pos.x / s - hdrW
+                    val y = pos.y / s - hdrH
+                    val sx = if (x < geo.colLeft(fc)) x else x + scrollX
+                    val sy = if (y < geo.rowTop(fr)) y else y + scrollY
+                    val (mr, mc) = geo.mergeStart(r, c)
+                    val m = geo.mergeAt[SheetGeometry.key(mr, mc)]
+                    val right = geo.colLeft((m?.lastCol ?: mc) + 1)
+                    val top = geo.rowTop(mr)
+                    val corner = max(10f, 14f * density / s)
+                    if (sx >= right - corner && sy <= top + corner) {
+                        showComment(mr to mc)
+                        return@tapWhere true
+                    }
+                    follow(link)
+                    return@tapWhere true
+                }
+                if (link != null) {
+                    follow(link)
+                    return@tapWhere true
+                }
+                if (hasComment) {
+                    showComment(geo.mergeStart(r, c))
+                    return@tapWhere true
+                }
+                if (commentNow != null) {
+                    showComment(null)
+                    return@tapWhere true
+                }
+                false
             },
     ) {
         val s = base * zoom
@@ -666,9 +745,35 @@ private class SheetPainter(
             drawBorders(scope, cell.style, geo.colLeft(m.firstCol), geo.rowTop(m.firstRow), geo.colLeft(m.lastCol + 1), geo.rowTop(m.lastRow + 1))
         }
         if (marks.isNotEmpty()) drawMarks(scope, marks, focus?.let { SheetGeometry.key(it.row, it.col) })
+        if (geo.commentedCells.isNotEmpty()) drawComments(scope)
         selected?.let { drawSelection(scope, it) }
         drawPictures(scope, images)
         drawCharts(scope, charts)
+    }
+
+    /** Red corner triangle on cells with comments, as in Excel. */
+    private fun drawComments(scope: DrawScope) = with(scope) {
+        val path = Path()
+        for (k in geo.commentedCells) {
+            val r = (k ushr 16).toInt()
+            val c = (k and 0xFFFF).toInt()
+            val m = geo.mergeAt[k]
+            val lastRow = m?.lastRow ?: r
+            val lastCol = m?.lastCol ?: c
+            if (lastRow < r0 || r > r1 || lastCol < c0 || c > c1) continue
+            val cellW = geo.colLeft(lastCol + 1) - geo.colLeft(c)
+            val cellH = geo.rowTop(lastRow + 1) - geo.rowTop(r)
+            if (cellW <= 0f || cellH <= 0f) continue
+            val right = geo.colLeft(lastCol + 1)
+            val top = geo.rowTop(r)
+            val tri = min(4.5f, min(cellW, cellH) * 0.45f).coerceAtLeast(2.5f)
+            path.reset()
+            path.moveTo(right - tri, top)
+            path.lineTo(right, top)
+            path.lineTo(right, top + tri)
+            path.close()
+            drawPath(path, COMMENT_TRIANGLE)
+        }
     }
 
     /** The cell a link went to, outlined like Excel's selected cell. */

@@ -12,10 +12,15 @@ class WordDocument(
     val footnotes: List<WordNote> = emptyList(),
     /** Endnotes in the order the text refers to them; they follow the last page of text. */
     val endnotes: List<WordNote> = emptyList(),
+    /** Comments in the order the text refers to them. */
+    val comments: List<WordComment> = emptyList(),
 ) : OfficeDocument
 
 /** The text of one footnote or endnote. Its first paragraph starts with the note's mark. */
 class WordNote(val blocks: List<WordBlock>)
+
+/** One comment attached to text in a Word document. */
+class WordComment(val author: String, val date: String? = null, val text: String)
 
 /** Page size and margins in points. Defaults are US Letter with 1 inch margins. */
 data class PageSetup(
@@ -149,4 +154,6 @@ data class RunProps(
     val hidden: Boolean = false,
     /** Where the text goes when tapped, for text inside a hyperlink. */
     val link: LinkTarget? = null,
+    /** Indices into [WordDocument.comments] attached to this text. */
+    val comments: List<Int> = emptyList(),
 )

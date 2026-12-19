@@ -10,6 +10,7 @@ import com.officeviewer.model.ImageData
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
 import com.officeviewer.model.SheetChart
+import com.officeviewer.model.SheetComment
 import com.officeviewer.model.SheetImage
 import com.officeviewer.model.SheetRow
 import java.util.TreeMap
@@ -25,6 +26,7 @@ internal class SheetBuilder(private val name: String) {
     private val hiddenRows = HashSet<Int>()
     private val merges = ArrayList<CellRange>()
     private val links = ArrayList<SheetLink>()
+    private val comments = ArrayList<SheetComment>()
     var defaultColWidthPt = 48f
     var defaultRowHeightPt = 15f
     var showGridLines = true
@@ -125,6 +127,13 @@ internal class SheetBuilder(private val name: String) {
         links.add(SheetLink(range, target))
     }
 
+    fun addComment(comment: SheetComment) {
+        if (comment.row !in 0 until MAX_ROWS || comment.col !in 0 until MAX_COLS) return
+        comments.add(comment)
+        if (comment.row > maxRow) maxRow = comment.row
+        if (comment.col > maxCol) maxCol = comment.col
+    }
+
     fun addMerge(r: CellRange) {
         merges.add(r)
         if (r.lastRow > maxRow && r.lastRow < MAX_ROWS) maxRow = r.lastRow
@@ -169,7 +178,7 @@ internal class SheetBuilder(private val name: String) {
             a.chart?.let { SheetChart(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
         }
         return Sheet(
-            name, arr, widths, heights, merges.toList(), showGridLines, images, charts, links.toList(),
+            name, arr, widths, heights, merges.toList(), showGridLines, images, charts, links.toList(), comments.toList(),
             frozenRows.coerceIn(0, MAX_ROWS), frozenCols.coerceIn(0, MAX_COLS),
         )
     }

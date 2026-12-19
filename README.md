@@ -162,8 +162,8 @@ OfficeFonts.register("Calibri", FontFamily(Font(R.font.carlito_regular), Font(R.
 
 | | |
 |---|---|
-| Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh, biểu đồ, danh sách, tab stop, chú thích cuối trang và cuối tài liệu, phóng to bằng hai ngón |
-| Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh, biểu đồ, cố định hàng/cột tiêu đề, định dạng có điều kiện |
+| Word | Trang thật (khổ giấy, lề), đầu/chân trang, số trang, bảng, ảnh, biểu đồ, danh sách, tab stop, chú thích cuối trang và cuối tài liệu, bình luận, phóng to bằng hai ngón |
+| Excel | Lưới ô, độ rộng cột/cao hàng, ô gộp, màu nền, viền, định dạng số/ngày, chữ tràn sang ô trống, nhiều sheet, ảnh, biểu đồ, cố định hàng/cột tiêu đề, định dạng có điều kiện, bình luận |
 | PowerPoint | Vị trí chính xác, theme/master/layout, hình khối, bảng, ảnh, biểu đồ, gradient, xoay/lật, ghi chú của người thuyết trình |
 
 ### Chú thích cuối trang và cuối tài liệu (Word)
@@ -176,6 +176,13 @@ OfficeFonts.register("Calibri", FontFamily(Font(R.font.carlito_regular), Font(R.
 - **Chú thích cuối tài liệu (endnote):** nằm ngay sau đoạn cuối, cũng dưới một đường kẻ ngắn.
 - **Đánh số:** theo thứ tự xuất hiện. Mặc định footnote đánh 1, 2, 3…, endnote đánh i, ii, iii… Với DOCX, kiểu số và số
   bắt đầu đặt trong tệp được áp dụng. Dấu do tác giả tự gõ (ví dụ `*`, `†`) hiện đúng như gõ và không chiếm số.
+
+### Bình luận (Word và Excel)
+
+Đọc được trong DOCX, DOC, XLSX và XLS. Chạm vào chỗ được đánh dấu để mở thẻ xem tên người viết, ngày (nếu có) và nội dung bình luận; chạm ra ngoài hoặc nút "Đóng" để tắt.
+
+- **Word (DOCX, DOC):** đoạn chữ có bình luận được tô nhẹ màu vàng cam kèm gạch chân mảnh; đoạn có nhiều bình luận chồng nhau hiện tất cả trong cùng thẻ.
+- **Excel (XLSX, XLS):** ô có bình luận hiện tam giác đỏ ở góc trên bên phải như Excel (kể cả ô trống và ô gộp). XLSX đọc cả ghi chú kiểu cũ (`comments`) và bình luận theo luồng của Excel 365 (`threadedComments`, hiện cả phản hồi). Khi một ô có cả liên kết lẫn bình luận, chạm góc trên bên phải để xem bình luận và chạm phần còn lại để mở liên kết.
 
 ### Ghi chú của người thuyết trình (PowerPoint)
 
@@ -230,7 +237,7 @@ chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên 
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại
 từ đầu mỗi trang hoặc mỗi phần, endnote đặt cuối mỗi phần thay vì cuối tài liệu, kiểu số chú thích tự chọn trong tệp DOC
 (luôn dùng 1, 2… và i, ii…), và tách một chú thích quá dài sang trang sau (chú thích dài gần bằng cả trang được đặt
-trọn ở trang có tham chiếu và có thể tràn xuống lề dưới). Với ghi chú PowerPoint: hình, ảnh và bảng đặt trên trang ghi
+trọn ở trang có tham chiếu và có thể tràn xuống lề dưới). Với bình luận: trạng thái đã giải quyết (resolved) và phân cấp trả lời của Word, bình luận trong PowerPoint. Với ghi chú PowerPoint: hình, ảnh và bảng đặt trên trang ghi
 chú (chỉ lấy chữ), liên kết trong ghi chú của tệp PPT cũ.
 
 ## Kiểm thử

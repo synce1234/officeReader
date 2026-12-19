@@ -101,6 +101,8 @@ internal data class TextOp(
     val charts: List<Pair<Rect, Chart>> = emptyList(),
     /** Hyperlinks: character ranges of [layout] and where they go. */
     val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
+    /** Comments: character ranges of [layout] and the indices into [WordDocument.comments]. */
+    val comments: List<Pair<IntRange, List<Int>>> = emptyList(),
     /** Bookmarks that start at the top of this op. */
     val bookmarks: List<String> = emptyList(),
     /** Offsets of [layout] where a tab is; like pictures, it is an object character in the text. */
@@ -149,6 +151,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val props: ParagraphProps,
         val charts: List<Pair<Int, Chart>> = emptyList(),
         val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
+        val comments: List<Pair<IntRange, List<Int>>> = emptyList(),
         val bookmarks: List<String> = emptyList(),
         val tabs: Set<Int> = emptySet(),
         /** Footnotes referred to: the line of each reference and the note's index. */
@@ -175,6 +178,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 leaders = leaders.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { Leader(it, c) } },
                 charts = charts.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { it to c } },
                 links = links,
+                comments = comments,
                 bookmarks = if (fromLine == 0) bookmarks else emptyList(),
                 tabs = tabs,
             )
@@ -616,6 +620,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         var mainFont: String? = null
         var hasImage = false
         val links = ArrayList<Pair<IntRange, LinkTarget>>()
+        val comments = ArrayList<Pair<IntRange, List<Int>>>()
         val notes = ArrayList<Pair<Int, Int>>()
 
         fun append(text: String, rp: RunProps) {
@@ -636,12 +641,21 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             }
             if (start < t.length) b.append(t, start, t.length)
             b.pop()
-            val link = rp.link ?: return
-            val last = links.lastOrNull()
-            if (last != null && last.second == link && last.first.last + 1 == begin) {
-                links[links.size - 1] = last.first.first until b.length to link
-            } else {
-                links.add(begin until b.length to link)
+            rp.link?.let { link ->
+                val last = links.lastOrNull()
+                if (last != null && last.second == link && last.first.last + 1 == begin) {
+                    links[links.size - 1] = last.first.first until b.length to link
+                } else {
+                    links.add(begin until b.length to link)
+                }
+            }
+            if (rp.comments.isNotEmpty()) {
+                val last = comments.lastOrNull()
+                if (last != null && last.second == rp.comments && last.first.last + 1 == begin) {
+                    comments[comments.size - 1] = last.first.first until b.length to rp.comments
+                } else {
+                    comments.add(begin until b.length to rp.comments)
+                }
             }
         }
 
@@ -756,7 +770,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         }
         val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
         val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)) to i }
-        return Para(layout, boxLeft, images, leaders, floats, props, charts, links, p.bookmarks, tabs, noteLines)
+        return Para(layout, boxLeft, images, leaders, floats, props, charts, links, comments, p.bookmarks, tabs, noteLines)
     }
 
     /** The first tab stop after [x] (points from the content's left edge). */
