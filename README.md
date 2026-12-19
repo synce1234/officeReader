@@ -231,7 +231,7 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 ## Chưa hỗ trợ
 
 Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
-"Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF, đầu/chân trang của tệp DOC,
+"Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
 hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu kiểu XOR cũ của DOC/XLS và kiểu Standard của Office 2007, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại

@@ -14,6 +14,7 @@ import java.util.zip.Inflater
 import com.officeviewer.internal.ole.LE
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
+import com.officeviewer.model.FieldType
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.LineRule
@@ -35,7 +36,7 @@ import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
 import java.nio.charset.Charset
 
-/** Parses the Word 97-2003 binary format (MS-DOC). Headers, footers and floating shapes are not read. */
+/** Parses the Word 97-2003 binary format (MS-DOC). Floating shapes are not read. */
 internal class DocParser(private val cf: CompoundFile, private val password: String? = null) {
     private val wd: ByteArray = cf.stream("WordDocument") ?: throw OfficeReadException("Missing WordDocument stream")
     private var table: ByteArray = ByteArray(0)
@@ -79,7 +80,9 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
         this.text = text
         this.fcs = fcs
         footnotes = Notes(fcLcb(2), fcLcb(3), base = ccpText, end = ccpText + ccp[1], endnote = false)
-        val atnBase = ccpText + ccp[1] + ccp[2] + ccp[3]
+        val hddBase = ccpText + ccp[1]
+        val (header, footer) = readHeadersAndFooters(hddBase, hddBase + ccp[2])
+        val atnBase = hddBase + ccp[2] + ccp[3]
         val ednBase = atnBase + ccp[4]
         endnotes = Notes(fcLcb(46), fcLcb(47), base = ednBase, end = ednBase + ccp[5], endnote = true)
         val comments = readComments(atnBase, atnBase + ccp[4])
@@ -88,6 +91,7 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
         val blocks = Builder(0, ccpText, refs, comments = comments).build()
         return WordDocument(
             OfficeFormat.DOC, readPage(), blocks,
+            header = header, footer = footer,
             footnotes = footnotes.notes, endnotes = endnotes.notes, comments = comments.list,
         )
     }
@@ -137,6 +141,43 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
 
     private lateinit var footnotes: Notes
     private lateinit var endnotes: Notes
+
+    /**
+     * Reads default header and footer from PlcfHdd (MS-DOC 2.8.23): 6 separator stories followed by
+     * 6 stories per section (even/odd header, even/odd footer, first-page header/footer).
+     */
+    private fun readHeadersAndFooters(base: Int, end: Int): Pair<List<WordBlock>, List<WordBlock>> {
+        if (end <= base) return emptyList<WordBlock>() to emptyList()
+        val (fc, lcb) = fcLcb(11)
+        if (lcb < 8 || fc < 0 || fc + lcb > table.size) return emptyList<WordBlock>() to emptyList()
+        val cps = IntArray(lcb / 4) { LE.i32(table, fc + it * 4) }
+        val sections = ((cps.size - 7) / 6).coerceAtLeast(0)
+        fun hasContent(blocks: List<WordBlock>): Boolean = blocks.any { b ->
+            b is WordTable || (b is WordParagraph && b.inlines.any { it !is WordInline.Text || it.text.isNotBlank() })
+        }
+        fun story(slot: Int): List<WordBlock> {
+            val a = cps[slot]
+            val b = cps[slot + 1]
+            if (a < 0 || b <= a) return emptyList()
+            val from = (base + a).coerceAtMost(end)
+            var to = (base + b).coerceAtMost(end)
+            // Every non-empty PlcfHdd story ends with a guard paragraph mark (\r).
+            if (to > from && text[to - 1] == '\r') to--
+            if (to <= from) return emptyList()
+            val blocks = Builder(from, to, emptyMap()).build()
+            return if (hasContent(blocks)) blocks else emptyList()
+        }
+        fun pick(vararg offsets: Int): List<WordBlock> {
+            for (off in offsets) {
+                for (s in 0 until sections) {
+                    val b = story(6 + s * 6 + off)
+                    if (b.isNotEmpty()) return b
+                }
+            }
+            return emptyList()
+        }
+        return pick(1, 4, 0) to pick(3, 5, 2)
+    }
 
     /** Parsed comments (annotations) and the main-text ranges or reference CPs they attach to. */
     private class DocComments(
@@ -662,6 +703,8 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
         sprms(g) { sprm, o, _ ->
             val v = LE.u16(g, o) / 20f
             page = when (sprm) {
+                0xB017 -> page.copy(headerDistancePt = v)
+                0xB018 -> page.copy(footerDistancePt = v)
                 0xB01F -> page.copy(widthPt = v)
                 0xB020 -> page.copy(heightPt = v)
                 0xB021 -> page.copy(marginLeftPt = v)
@@ -735,6 +778,8 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
             val instr = StringBuilder()
             var inResult = false
             var link: LinkTarget? = null
+            var pageField: FieldType? = null
+            var emitted = false
         }
         private val rows = ArrayList<PendingRow>()
         private var cellBlocks = ArrayList<WordBlock>()
@@ -827,14 +872,36 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
                         flush()
                         fieldStack.lastOrNull()?.let { f ->
                             f.inResult = true
-                            f.link = Hyperlinks.fieldLink(f.instr.toString())
+                            val instr = f.instr.toString()
+                            f.link = Hyperlinks.fieldLink(instr)
+                            f.pageField = when (instr.trim().substringBefore(' ').uppercase()) {
+                                "PAGE" -> FieldType.PAGE
+                                "NUMPAGES", "SECTIONPAGES" -> FieldType.NUM_PAGES
+                                else -> null
+                            }
                         }
                         continue
                     }
-                    '\u0015' -> { flush(); fieldStack.removeLastOrNull(); continue }
+                    '\u0015' -> {
+                        flush()
+                        fieldStack.removeLastOrNull()?.let { f ->
+                            val pf = f.pageField
+                            if (pf != null && !f.emitted) parts.last().add(WordInline.Field(pf, runProps(i, styleRun)))
+                        }
+                        continue
+                    }
                 }
                 if (fieldStack.any { !it.inResult }) {
                     fieldStack.last().instr.append(c)
+                    continue
+                }
+                val pageField = fieldStack.lastOrNull { it.pageField != null }
+                if (pageField != null) {
+                    if (!pageField.emitted) {
+                        flush()
+                        parts.last().add(WordInline.Field(pageField.pageField!!, runProps(i, styleRun)))
+                        pageField.emitted = true
+                    }
                     continue
                 }
                 val link = fieldStack.lastOrNull { it.link != null }?.link

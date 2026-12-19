@@ -1,6 +1,7 @@
 package com.officeviewer
 
 import com.officeviewer.model.CellKind
+import com.officeviewer.model.FieldType
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.ShapeElement
@@ -143,5 +144,21 @@ class OfficeReaderTest {
         val body = doc.blocks.filterIsInstance<WordParagraph>()
             .first { p -> p.inlines.any { it is WordInline.Text && it.text.startsWith("This is a format") } }
         assertEquals(10f, body.props.spaceAfterPt, 0.01f)
+    }
+
+    @Test
+    fun docHeaderFooter() {
+        val doc = OfficeReader.read(resource("header_footer97.doc")) as WordDocument
+        assertEquals(OfficeFormat.DOC, doc.format)
+        assertEquals("Nội dung chính.", wordText(doc.blocks).trim())
+        assertEquals("Đầu trang Báo cáo", wordText(doc.header).trim())
+        val footerPara = doc.footer.filterIsInstance<WordParagraph>().single()
+        assertEquals("Trang  / ", footerPara.inlines.filterIsInstance<WordInline.Text>().joinToString("") { it.text })
+        assertEquals(
+            listOf(FieldType.PAGE, FieldType.NUM_PAGES),
+            footerPara.inlines.filterIsInstance<WordInline.Field>().map { it.type },
+        )
+        assertEquals(40f, doc.page.headerDistancePt, 0.01f)
+        assertEquals(28f, doc.page.footerDistancePt, 0.01f)
     }
 }
