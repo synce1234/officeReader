@@ -42,6 +42,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,6 +53,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
@@ -78,10 +82,14 @@ import com.officeviewer.model.WordDocument
 import com.officeviewer.ui.ZoomableLazyColumn
 import com.officeviewer.ui.chart.ChartPainter
 import com.officeviewer.ui.slide.DiagramPainter
+import com.officeviewer.ui.ImageCache
 import com.officeviewer.ui.drawImageRect
 import com.officeviewer.ui.drawMissingImage
 import com.officeviewer.ui.rememberImages
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
 /** Shows a Word document as pages, like Word's print layout. */
@@ -128,20 +136,41 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
     // Links: a bookmark scrolls to its paragraph, any other address leaves the document.
     val openLink = LocalOpenLink.current
     val scope = rememberCoroutineScope()
-    val follow: (LinkTarget) -> Unit = { link ->
-        openComments = null
-        when (link) {
-            is LinkTarget.Url -> openLink(link.url)
-            is LinkTarget.Bookmark -> pages?.let { bookmarkAt(it, link.name) }?.let { (page, y) ->
-                scope.launch { scrollTo(page, y) }
+    val follow: (LinkTarget) -> Unit = remember(pages, openLink) {
+        { link ->
+            openComments = null
+            when (link) {
+                is LinkTarget.Url -> openLink(link.url)
+                is LinkTarget.Bookmark -> pages?.let { bookmarkAt(it, link.name) }?.let { (page, y) ->
+                    scope.launch { scrollTo(page, y) }
+                }
+                else -> Unit
             }
-            else -> Unit
         }
     }
-    val byPage = remember(matches) { matches.withIndex().groupBy { it.value.page } }
+    val onOpenComments: (List<Int>?) -> Unit = remember(doc) { { ids -> openComments = ids } }
+    val marksByPage = remember(matches, current) {
+        if (matches.isEmpty()) emptyMap()
+        else matches.withIndex().groupBy { it.value.page }.mapValues { (_, list) ->
+            list.filter { it.index != current }.flatMap { it.value.rects } to
+                list.firstOrNull { it.index == current }?.value?.rects.orEmpty()
+        }
+    }
+    // Prefetch images for adjacent pages off the main thread; collectLatest cancels stale work on fast fling.
+    LaunchedEffect(pages) {
+        val list = pages ?: return@LaunchedEffect
+        snapshotFlow { state.firstVisibleItemIndex }.distinctUntilChanged().collectLatest { idx ->
+            val imgs = ArrayList<ImageData>()
+            for (p in (idx + 1)..minOf(idx + 3, list.lastIndex)) {
+                imgs.addAll(list[p].images)
+            }
+            if (imgs.isNotEmpty()) withContext(Dispatchers.IO) { ImageCache.prefetch(imgs) }
+        }
+    }
 
     // Selection: a long press selects a word, handles move its ends, the toolbar copies it.
     val zoom = remember { ZoomState() }
+    val zoomed by remember { derivedStateOf { zoom.scale > 1.05f } }
     val places = remember { ItemPlaces() }
     var selection by remember(pages) { mutableStateOf<WordSelection?>(null) }
     var touching by remember { mutableStateOf(false) }
@@ -197,20 +226,21 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
                     contentPadding = PaddingValues(PAGE_GAP),
                     verticalArrangement = Arrangement.spacedBy(PAGE_GAP),
                 ) {
-                    items(list.size) { i ->
-                        val onPage = byPage[i].orEmpty()
+                    items(list.size, key = { it }) { i ->
+                        val pair = marksByPage[i]
                         DisposableEffect(i) { onDispose { places.remove(i) } }
                         PageView(
                             list,
                             i,
                             charts,
                             diagrams,
-                            marks = onPage.filter { it.index != current }.flatMap { it.value.rects },
-                            currentMarks = onPage.firstOrNull { it.index == current }?.value?.rects.orEmpty(),
+                            marks = pair?.first ?: emptyList(),
+                            currentMarks = pair?.second ?: emptyList(),
                             activeComments = openComments,
                             onLink = follow,
-                            onComment = { ids -> openComments = ids },
+                            onComment = onOpenComments,
                             selection = selection,
+                            zoomed = zoomed,
                             handleRadius = { handleRadius / zoom.scale },
                             modifier = Modifier.onGloballyPositioned { places.set(i, it) },
                         )
@@ -374,6 +404,7 @@ private fun PageView(
     onLink: (LinkTarget) -> Unit,
     onComment: (List<Int>?) -> Unit,
     selection: WordSelection?,
+    zoomed: Boolean,
     handleRadius: () -> Float,
     modifier: Modifier,
 ) {
@@ -382,12 +413,13 @@ private fun PageView(
     val follow by rememberUpdatedState(onLink)
     val showComment by rememberUpdatedState(onComment)
     val activeNow by rememberUpdatedState(activeComments)
+    val pageLayer = rememberGraphicsLayer()
     val comments = remember(page) { commentBoxes(page) }
     val selected = remember(pages, index, selection) { selection?.let { selectionPaths(pages, it, index) }.orEmpty() }
     val handles = remember(pages, index, selection) {
         selection?.let { sel -> Handle.entries.mapNotNull { h -> handleLine(pages, sel, h)?.takeIf { it.page == index }?.let { h to it } } }.orEmpty()
     }
-    Canvas(
+    Box(
         modifier
             .fillMaxWidth()
             .aspectRatio(page.widthPt / page.heightPt)
@@ -405,31 +437,53 @@ private fun PageView(
                 false
             }
             .shadow(3.dp)
-            .background(Color.White),
-    ) {
-        val s = size.width / page.widthPt
-        scale(s, s, pivot = Offset.Zero) {
-            for (op in page.behind) drawOp(op, images, page, s, charts, diagrams)
-            for (op in page.ops) drawOp(op, images, page, s, charts, diagrams)
-            for ((ids, rects) in comments) {
-                val active = activeComments != null && ids.any { it in activeComments }
-                val fill = if (active) COMMENT_ACTIVE else COMMENT_MARK
-                for (r in rects) {
-                    drawRect(fill, r.topLeft, r.size)
-                    drawLine(COMMENT_LINE, Offset(r.left, r.bottom), Offset(r.right, r.bottom), if (active) 1.5f else 0.9f)
+            .background(Color.White)
+            .drawWithCache {
+                // Record static page content once per (page, images, size): Offscreen texture blit at 1x scroll
+                // avoids per-frame re-rasterization, switching to Auto when zoomed so text stays razor-sharp.
+                val s = size.width / page.widthPt
+                pageLayer.compositingStrategy = if (zoomed) CompositingStrategy.Auto else CompositingStrategy.Offscreen
+                pageLayer.record {
+                    scale(s, s, pivot = Offset.Zero) {
+                        for (op in page.behind) drawOp(op, images, page, s, charts, diagrams)
+                        for (op in page.ops) drawOp(op, images, page, s, charts, diagrams)
+                    }
                 }
-            }
-            for (r in marks) drawRect(MARK, r.topLeft, r.size)
-            for (r in currentMarks) drawRect(CURRENT_MARK, r.topLeft, r.size)
-            for ((op, path) in selected) {
-                clipRect(-page.widthPt, op.y + op.clipTop, page.widthPt * 2, op.y + op.clipBottom) {
-                    translate(op.x, op.y) { scale(1f / U, 1f / U, pivot = Offset.Zero) { drawPath(path, SELECTION) } }
+                onDrawBehind {
+                    drawLayer(pageLayer)
+                    if (comments.isNotEmpty() || marks.isNotEmpty() || currentMarks.isNotEmpty() || selected.isNotEmpty() || handles.isNotEmpty()) {
+                        scale(s, s, pivot = Offset.Zero) {
+                            for ((ids, rects) in comments) {
+                                val active = activeComments != null && ids.any { it in activeComments }
+                                val fill = if (active) COMMENT_ACTIVE else COMMENT_MARK
+                                for (r in rects) {
+                                    drawRect(fill, r.topLeft, r.size)
+                                    drawLine(COMMENT_LINE, Offset(r.left, r.bottom), Offset(r.right, r.bottom), if (active) 1.5f else 0.9f)
+                                }
+                            }
+                            for (r in marks) drawRect(MARK, r.topLeft, r.size)
+                            for (r in currentMarks) drawRect(CURRENT_MARK, r.topLeft, r.size)
+                            for ((op, path) in selected) {
+                                clipRect(-page.widthPt, op.y + op.clipTop, page.widthPt * 2, op.y + op.clipBottom) {
+                                    translate(op.x, op.y) { scale(1f / U, 1f / U, pivot = Offset.Zero) { drawPath(path, SELECTION) } }
+                                }
+                            }
+                            if (handles.isNotEmpty()) {
+                                val r = handleRadius() / s
+                                for ((h, line) in handles) drawSelectionHandle(h, line.x, line.bottom, r)
+                            }
+                        }
+                    }
                 }
-            }
-            val r = handleRadius() / s
-            for ((h, line) in handles) drawSelectionHandle(h, line.x, line.bottom, r)
-        }
-    }
+            },
+    )
+}
+
+private val wordDashCache = HashMap<Int, PathEffect>()
+
+private fun cachedDash(on: Float, off: Float): PathEffect {
+    val k = ((on * 100f).roundToInt() shl 16) xor (off * 100f).roundToInt()
+    return wordDashCache.getOrPut(k) { PathEffect.dashPathEffect(floatArrayOf(on, off)) }
 }
 
 private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, page: Page, scale: Float, charts: ChartPainter, diagrams: DiagramPainter) {
@@ -440,7 +494,7 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
             start = Offset(op.x1, op.y1),
             end = Offset(op.x2, op.y2),
             strokeWidth = op.width,
-            pathEffect = if (op.dashed) PathEffect.dashPathEffect(floatArrayOf(op.width * 3, op.width * 2)) else null,
+            pathEffect = if (op.dashed) cachedDash(op.width * 3, op.width * 2) else null,
         )
         is ImageOp -> {
             if (op.chart != null) {
@@ -490,7 +544,7 @@ private fun DrawScope.drawLeader(l: Leader) {
         '_' -> drawLine(black, Offset(r.left, r.bottom), Offset(r.right, r.bottom), h * 0.06f)
         '-' -> drawLine(
             black, Offset(r.left, r.bottom - h * 0.3f), Offset(r.right, r.bottom - h * 0.3f), h * 0.06f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(h * 0.3f, h * 0.2f)),
+            pathEffect = cachedDash(h * 0.3f, h * 0.2f),
         )
         else -> {
             val step = h * 0.4f

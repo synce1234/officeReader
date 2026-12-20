@@ -54,7 +54,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -112,11 +116,15 @@ import com.officeviewer.model.TextBody
 import com.officeviewer.model.TextRun
 import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
+import androidx.compose.runtime.snapshotFlow
+import com.officeviewer.ui.ImageCache
 import com.officeviewer.ui.ZoomableLazyColumn
 import com.officeviewer.ui.drawImageRect
 import com.officeviewer.ui.drawMissingImage
 import com.officeviewer.ui.rememberImages
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.cos
@@ -270,8 +278,27 @@ internal fun PresentationView(
     }
     // Selection: a long press selects a word in a text box, handles move its ends, the toolbar copies it.
     val zoom = remember { ZoomState() }
+    val zoomed by remember { derivedStateOf { zoom.scale > 1.05f } }
     val places = remember { ItemPlaces() }
-    val scenes = remember(p) { HashMap<Int, SlideScene>() }
+    val resolver = LocalFontFamilyResolver.current
+    val sharedCharts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
+    val scenes = remember(p) {
+        object : LinkedHashMap<Int, SlideScene>(24, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, SlideScene>?) = size > 32
+        }
+    }
+    // Prefetch next 2 SlideScenes & images; collectLatest cancels stale work on fast fling.
+    LaunchedEffect(p, resolver) {
+        snapshotFlow { state.firstVisibleItemIndex }.distinctUntilChanged().collectLatest { idx ->
+            for (k in (idx + 1)..minOf(idx + 2, p.slides.lastIndex)) {
+                val existing = synchronized(scenes) { scenes[k] }
+                val sc = existing ?: withContext(Dispatchers.Default) {
+                    SlideSceneBuilder(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).build(p.slides[k])
+                }.also { built -> synchronized(scenes) { scenes[k] = built } }
+                if (sc.images.isNotEmpty()) withContext(Dispatchers.IO) { ImageCache.prefetch(sc.images) }
+            }
+        }
+    }
     var selection by remember(p) { mutableStateOf<SlideSelection?>(null) }
     var touching by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
@@ -341,19 +368,23 @@ internal fun PresentationView(
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(p.slides.size) { i ->
+            items(p.slides.size, key = { it }) { i ->
                 DisposableEffect(i) { onDispose { places.remove(i) } }
                 val marks = bySlide[i].orEmpty()
                 val notes = p.slides[i].notes?.takeIf { showNotes }
+                val cached = synchronized(scenes) { scenes[i] }
                 Column {
                     SlideCard(
                         p,
                         p.slides[i],
+                        cached,
+                        sharedCharts,
                         marks,
                         follow,
                         selection = selection?.takeIf { it.slide == i },
+                        zoomed = zoomed,
                         handleRadius = { handleRadius / zoom.scale },
-                        onScene = { scenes[i] = it },
+                        onScene = { synchronized(scenes) { scenes[i] = it } },
                         modifier = Modifier.onGloballyPositioned { places.set(i, it) },
                     )
                     if (notes != null) {
@@ -394,26 +425,31 @@ internal fun PresentationView(
 private fun SlideCard(
     p: Presentation,
     slide: Slide,
+    cachedScene: SlideScene?,
+    charts: ChartPainter,
     marks: Map<TextBody, List<Mark>>,
     onLink: (LinkTarget) -> Unit,
     selection: SlideSelection?,
+    zoomed: Boolean,
     handleRadius: () -> Float,
     onScene: (SlideScene) -> Unit,
     modifier: Modifier,
 ) {
     val follow by rememberUpdatedState(onLink)
     val resolver = LocalFontFamilyResolver.current
-    val scene by produceState<SlideScene?>(null, slide, resolver) {
-        value = withContext(Dispatchers.Default) {
-            SlideSceneBuilder(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).build(slide)
+    val scene by produceState(cachedScene, slide, resolver) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) {
+                SlideSceneBuilder(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).build(slide)
+            }
         }
     }
     scene?.let { sc -> SideEffect { onScene(sc) } }
     val images = rememberImages(scene?.images ?: emptyList())
-    val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
+    val slideLayer = rememberGraphicsLayer()
     val wPt = p.widthEmu / EMU_PT
     val hPt = p.heightEmu / EMU_PT
-    Canvas(
+    Box(
         modifier
             .fillMaxWidth()
             .aspectRatio(wPt / hPt)
@@ -426,14 +462,32 @@ private fun SlideCard(
                 val link = slideLinkAt(slide, sc, pos.x / s, pos.y / s, TAP_SLOP_DP * density / s) ?: return@tapWhere false
                 follow(link)
                 true
+            }
+            .drawWithCache {
+                val sc = scene
+                val s = size.width / wPt
+                val hasOverlay = marks.isNotEmpty() || selection != null
+                if (sc != null && !hasOverlay) {
+                    slideLayer.compositingStrategy = if (zoomed) CompositingStrategy.Auto else CompositingStrategy.Offscreen
+                    slideLayer.record {
+                        scale(s, s, Offset.Zero) {
+                            SlidePainter(sc, images, 1f / s, charts).draw(this, slide, wPt, hPt)
+                        }
+                    }
+                }
+                onDrawBehind {
+                    val cur = scene ?: return@onDrawBehind
+                    if (!hasOverlay) {
+                        drawLayer(slideLayer)
+                    } else {
+                        val hr = if (selection != null) handleRadius() / s else 0f
+                        scale(s, s, Offset.Zero) {
+                            SlidePainter(cur, images, 1f / s, charts, marks, selection, hr).draw(this, slide, wPt, hPt)
+                        }
+                    }
+                }
             },
-    ) {
-        val s = size.width / wPt
-        val sc = scene ?: return@Canvas
-        scale(s, s, Offset.Zero) {
-            SlidePainter(sc, images, 1f / s, charts, marks, selection, handleRadius() / s).draw(this, slide, wPt, hPt)
-        }
-    }
+    )
 }
 
 // ---------------------------------------------------------------------- text layout
@@ -454,6 +508,8 @@ internal class SlideScene(
     val texts: Map<TextBody, LaidText>,
     val rowHeights: Map<TableElement, FloatArray>,
     val images: List<ImageData>,
+    val shapes: Map<ShapeElement, ShapePath> = emptyMap(),
+    val picClips: Map<PictureElement, Path> = emptyMap(),
 )
 
 internal class SlideSceneBuilder(private val measurer: TextMeasurer) {
@@ -461,19 +517,29 @@ internal class SlideSceneBuilder(private val measurer: TextMeasurer) {
         val texts = HashMap<TextBody, LaidText>()
         val rows = HashMap<TableElement, FloatArray>()
         val images = ArrayList<ImageData>()
+        val shapes = HashMap<ShapeElement, ShapePath>()
+        val picClips = HashMap<PictureElement, Path>()
         (slide.background as? Fill.Picture)?.let { images.add(it.image) }
         for (el in slide.elements) {
             when (el) {
                 is ShapeElement -> {
                     (el.fill as? Fill.Picture)?.let { images.add(it.image) }
-                    el.text?.let { texts[it] = layoutText(it, el.xf.w / EMU_PT) }
+                    val w = el.xf.w / EMU_PT
+                    val h = el.xf.h / EMU_PT
+                    shapes[el] = SlideGeometry.build(el.geometry, w, h)
+                    el.text?.let { texts[it] = layoutText(it, w) }
                 }
-                is PictureElement -> images.add(el.image)
+                is PictureElement -> {
+                    images.add(el.image)
+                    if (el.geometry.preset != "rect" || el.geometry.paths.isNotEmpty()) {
+                        SlideGeometry.build(el.geometry, el.xf.w / EMU_PT, el.xf.h / EMU_PT).fill?.let { picClips[el] = it }
+                    }
+                }
                 is TableElement -> rows[el] = layoutTable(el, texts)
                 is ChartElement -> Unit
             }
         }
-        return SlideScene(texts, rows, images.distinct())
+        return SlideScene(texts, rows, images.distinct(), shapes, picClips)
     }
 
     private fun layoutTable(t: TableElement, texts: MutableMap<TextBody, LaidText>): FloatArray {
@@ -643,7 +709,10 @@ private class SlidePainter(
     val handleRadius: Float = 0f,
 ) {
     fun draw(scope: DrawScope, slide: Slide, wPt: Float, hPt: Float) {
-        slide.background?.let { bg -> scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt) }
+        slide.background?.let { bg ->
+            if (bg is Fill.Solid) scope.drawRect(Color(bg.color), Offset.Zero, androidx.compose.ui.geometry.Size(wPt, hPt))
+            else scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt)
+        }
         for (el in slide.elements) {
             when (el) {
                 is ShapeElement -> drawShape(scope, el)
@@ -710,7 +779,7 @@ private class SlidePainter(
 
     private fun drawShape(scope: DrawScope, el: ShapeElement) = with(scope) {
         inBox(el.xf, mirror = true) { w, h ->
-            val sp = SlideGeometry.build(el.geometry, w, h)
+            val sp = scene.shapes[el] ?: SlideGeometry.build(el.geometry, w, h)
             val fill = el.fill
             val fillPath = sp.fill
             if (fill != null && fillPath != null) drawFill(fill, fillPath, w, h)
@@ -723,7 +792,7 @@ private class SlidePainter(
                         width = lw,
                         cap = StrokeCap.Butt,
                         join = StrokeJoin.Miter,
-                        pathEffect = if (ln.dashed) PathEffect.dashPathEffect(floatArrayOf(lw * 4, lw * 3)) else null,
+                        pathEffect = if (ln.dashed) slideDash(lw * 4, lw * 3) else null,
                     ),
                 )
                 if (ln.headArrow) sp.start?.let { arrow(it.first, it.second, lw, color) }
@@ -789,8 +858,7 @@ private class SlidePainter(
     private fun drawPicture(scope: DrawScope, el: PictureElement) = with(scope) {
         inBox(el.xf, mirror = true) { w, h ->
             val bmp = images[el.image]
-            val shaped = el.geometry.preset != "rect" || el.geometry.paths.isNotEmpty()
-            val clip = if (shaped) SlideGeometry.build(el.geometry, w, h).fill else null
+            val clip = scene.picClips[el]
             if (bmp != null) {
                 val l = el.cropLeft.coerceIn(0f, 0.99f)
                 val t = el.cropTop.coerceIn(0f, 0.99f)
@@ -826,7 +894,10 @@ private class SlidePainter(
                     val w = colX[min(c + cell.gridSpan, colX.size - 1)] - x
                     val h = rowY[min(r + cell.rowSpan, rowY.size - 1)] - y
                     translate(x, y) {
-                        cell.fill?.let { drawFill(it, rectPath(w, h), w, h) }
+                        cell.fill?.let { f ->
+                            if (f is Fill.Solid) drawRect(Color(f.color), Offset.Zero, androidx.compose.ui.geometry.Size(w, h))
+                            else drawFill(f, rectPath(w, h), w, h)
+                        }
                         scene.texts[cell.text]?.let { drawTextBody(cell.text, it, w, h) }
                     }
                     val bd = cell.borders
@@ -847,9 +918,16 @@ private class SlidePainter(
                 val lw = max(b.widthPt, px)
                 drawLine(
                     Color(b.color), Offset(e[0], e[1]), Offset(e[2], e[3]), lw,
-                    pathEffect = if (b.dashed) PathEffect.dashPathEffect(floatArrayOf(lw * 3, lw * 2)) else null,
+                    pathEffect = if (b.dashed) slideDash(lw * 3, lw * 2) else null,
                 )
             }
         }
     }
+}
+
+private val slideDashCache = HashMap<Int, PathEffect>()
+
+private fun slideDash(on: Float, off: Float): PathEffect {
+    val k = ((on * 100f).roundToInt() shl 16) xor (off * 100f).roundToInt()
+    return slideDashCache.getOrPut(k) { PathEffect.dashPathEffect(floatArrayOf(on, off)) }
 }

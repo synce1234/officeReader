@@ -52,8 +52,11 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     private data class TextKey(val text: String, val size: Float, val color: Int, val bold: Boolean, val maxW: Int, val lines: Int)
 
+    private val defaultFont = OfficeFonts.resolve("Calibri")
+    private val scratchPath = Path()
+
     private val cache = object : LinkedHashMap<TextKey, TextLayoutResult>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TextKey, TextLayoutResult>?) = size > 600
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TextKey, TextLayoutResult>?) = size > 1200
     }
 
     fun draw(scope: DrawScope, chart: Chart, x: Float, y: Float, w: Float, h: Float, px: Float) = with(scope) {
@@ -84,7 +87,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
     // ---------------------------------------------------------------- text
 
     private fun style(sizePt: Float, color: Int, bold: Boolean): TextStyle {
-        val f = OfficeFonts.resolve("Calibri")
+        val f = defaultFont
         return TextStyle(
             color = Color(color),
             fontSize = sizePt.sp,
@@ -258,7 +261,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         }
     }
 
-    private fun sector(c: Offset, rIn: Float, rOut: Float, start: Float, sweep: Float): Path = Path().apply {
+    private fun sector(c: Offset, rIn: Float, rOut: Float, start: Float, sweep: Float): Path = scratchPath.apply {
+        reset()
+        fillType = PathFillType.NonZero
         val outer = Rect(c.x - rOut, c.y - rOut, c.x + rOut, c.y + rOut)
         val inner = Rect(c.x - rIn, c.y - rIn, c.x + rIn, c.y + rIn)
         if (sweep >= 359.99f) {
@@ -650,7 +655,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 val (from, to) = st[si]
                 val n = to.size
                 if (n == 0) return@forEachIndexed
-                val path = Path()
+                val path = scratchPath.apply { reset() }
                 for (i in 0 until n) {
                     val o = point(categoryCenter(i, plot, edges), valuePos(s, to[i] ?: from[i] ?: 0.0, plot, ax))
                     if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
@@ -681,7 +686,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         /** The series line, broken at empty cells. */
         fun DrawScope.drawSeriesLine(ser: ChartSeries, pts: List<Offset?>) {
             if (!ser.showLine) return
-            val path = Path()
+            val path = scratchPath.apply { reset() }
             var run = ArrayList<Offset>()
             fun flush() {
                 if (run.size >= 2) addRun(path, run, ser.smooth)
