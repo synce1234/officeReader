@@ -35,7 +35,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.officeviewer.internal.edit.SafeFileSaver
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,14 +101,37 @@ fun OfficeViewer(
     findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
     onLinkClick: ((url: String) -> Unit)? = null,
     showSlideNotes: Boolean = true,
+    editState: OfficeEditState? = null,
 ) {
     val context = LocalContext.current.applicationContext
     var attempt by remember(uri) { mutableStateOf(PasswordAttempt()) }
-    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), uri, attempt) {
+    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), uri, attempt, editState) {
         value = OfficeLoadState.Loading()
-        value = load({ value = it }) { OfficeReader.read(context, uri, attempt.password, it) }
+        if (editState == null) {
+            value = load({ value = it }) { OfficeReader.read(context, uri, attempt.password, it) }
+        } else {
+            editState.detach()
+            val result = loadEditable({ value = it }) { progress ->
+                val opened = OfficeReader.readEditable(context, uri, attempt.password, progress)
+                opened to SafeFileSaver.canWriteUri(context, uri)
+            }
+            if (result.opened != null) {
+                editState.attach(
+                    newSession = result.opened.session,
+                    file = null,
+                    uri = uri,
+                    fileName = result.opened.fileName,
+                    overwriteAllowed = result.writable,
+                    appCacheDir = context.cacheDir,
+                )
+            }
+            value = result.loadState
+        }
     }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes) { attempt = attempt.next(it) }
+    DisposableEffect(uri, editState) {
+        onDispose { editState?.detach() }
+    }
+    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes, editState) { attempt = attempt.next(it) }
 }
 
 /** Reads the Office file [file] in the background and shows it. See the Uri overload. */
@@ -121,13 +146,77 @@ fun OfficeViewer(
     findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
     onLinkClick: ((url: String) -> Unit)? = null,
     showSlideNotes: Boolean = true,
+    editState: OfficeEditState? = null,
 ) {
+    val context = LocalContext.current.applicationContext
     var attempt by remember(file) { mutableStateOf(PasswordAttempt()) }
-    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), file, attempt) {
+    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), file, attempt, editState) {
         value = OfficeLoadState.Loading()
-        value = load({ value = it }) { OfficeReader.read(file, attempt.password, it) }
+        if (editState == null) {
+            value = load({ value = it }) { OfficeReader.read(file, attempt.password, it) }
+        } else {
+            editState.detach()
+            val result = loadEditable({ value = it }) { progress ->
+                val opened = OfficeReader.readEditable(file, attempt.password, progress)
+                opened to file.canWrite()
+            }
+            if (result.opened != null) {
+                editState.attach(
+                    newSession = result.opened.session,
+                    file = file,
+                    uri = null,
+                    fileName = result.opened.fileName,
+                    overwriteAllowed = result.writable,
+                    appCacheDir = context.cacheDir,
+                )
+            }
+            value = result.loadState
+        }
     }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes) { attempt = attempt.next(it) }
+    DisposableEffect(file, editState) {
+        onDispose { editState?.detach() }
+    }
+    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes, editState) { attempt = attempt.next(it) }
+}
+
+private class EditableLoadResult(
+    val loadState: OfficeLoadState,
+    val opened: OfficeReader.OpenedDocument? = null,
+    val writable: Boolean = false,
+)
+
+private suspend fun loadEditable(
+    show: (OfficeLoadState) -> Unit,
+    read: (ReadProgress) -> Pair<OfficeReader.OpenedDocument, Boolean>,
+): EditableLoadResult = withContext(Dispatchers.IO) {
+    val job = coroutineContext.job
+    var preview: OfficeDocument? = null
+    val progress = object : ReadProgress {
+        override fun onProgress(fraction: Float) {
+            job.ensureActive()
+            show(preview?.let { OfficeLoadState.Preview(it, fraction) } ?: OfficeLoadState.Loading(fraction))
+        }
+
+        override fun onPreview(document: OfficeDocument) {
+            job.ensureActive()
+            preview = document
+            show(OfficeLoadState.Preview(document, 0f))
+        }
+    }
+    try {
+        val (opened, writable) = read(progress)
+        try {
+            job.ensureActive()
+        } catch (e: CancellationException) {
+            opened.session?.close()
+            throw e
+        }
+        EditableLoadResult(OfficeLoadState.Loaded(opened.document), opened, writable)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        EditableLoadResult(OfficeLoadState.Failed(e))
+    }
 }
 
 /** A password to try; [count] makes retrying the same password read the file again. */
@@ -177,20 +266,22 @@ private fun OfficeViewerContent(
     findBar: @Composable (OfficeFindState) -> Unit,
     onLinkClick: ((String) -> Unit)?,
     showSlideNotes: Boolean,
+    editState: OfficeEditState?,
     onPassword: (String) -> Unit,
 ) {
     // A preview and the full document are shown from the same place, so the view keeps its
     // scroll position and zoom when the full document replaces the preview.
-    val document = when (state) {
+    val loadedDoc = when (state) {
         is OfficeLoadState.Preview -> state.document
         is OfficeLoadState.Loaded -> state.document
         else -> null
     }
+    val document = if (state is OfficeLoadState.Loaded) editState?.document ?: loadedDoc else loadedDoc
     if (document != null) {
         Column(modifier) {
             if (findState?.isOpen == true) findBar(findState)
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                OfficeDocumentView(document, Modifier.fillMaxSize(), findState, onLinkClick, showSlideNotes)
+                OfficeDocumentView(document, Modifier.fillMaxSize(), findState, onLinkClick, showSlideNotes, editState)
                 if (state is OfficeLoadState.Preview) {
                     LinearProgressIndicator(
                         progress = { state.progress },
@@ -234,6 +325,7 @@ fun OfficeDocumentView(
     findState: OfficeFindState? = null,
     onLinkClick: ((url: String) -> Unit)? = null,
     showSlideNotes: Boolean = true,
+    editState: OfficeEditState? = null,
 ) {
     val uriHandler = LocalUriHandler.current
     val open: (String) -> Unit = onLinkClick ?: { url ->
@@ -246,7 +338,7 @@ fun OfficeDocumentView(
     CompositionLocalProvider(LocalOpenLink provides open) {
         when (document) {
             is WordDocument -> WordView(document, modifier, findState)
-            is Workbook -> WorkbookView(document, modifier, findState)
+            is Workbook -> WorkbookView(document, modifier, findState, editState)
             is Presentation -> PresentationView(document, modifier, findState, showSlideNotes)
         }
     }

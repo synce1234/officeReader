@@ -3,7 +3,9 @@ package com.officeviewer
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.officeviewer.internal.csv.CsvEditSession
 import com.officeviewer.internal.csv.CsvParser
+import com.officeviewer.internal.edit.EditSession
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.doc.DocParser
 import com.officeviewer.internal.docx.DocxParser
@@ -101,6 +103,92 @@ object OfficeReader {
     @Throws(OfficeReadException::class)
     fun read(file: File, password: String? = null, progress: ReadProgress? = null): OfficeDocument =
         readFile(file, password, progress, file.name, null)
+
+    /** Result of opening a document with an optional editable session (currently CSV/TSV). */
+    internal class OpenedDocument(
+        val document: OfficeDocument,
+        val session: EditSession?,
+        val fileName: String?,
+    )
+
+    internal fun readEditable(file: File, password: String? = null, progress: ReadProgress? = null): OpenedDocument =
+        readFileEditable(file, password, progress, file.name, null, workingFile = null)
+
+    internal fun readEditable(context: Context, uri: Uri, password: String? = null, progress: ReadProgress? = null): OpenedDocument {
+        if (uri.scheme == "file") uri.path?.let { return readEditable(File(it), password, progress) }
+        val input = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (e: IOException) {
+            throw OfficeReadException("Cannot open $uri: ${e.message}", e, Reason.CANNOT_OPEN)
+        } catch (e: SecurityException) {
+            throw OfficeReadException("No permission to read $uri", e, Reason.CANNOT_OPEN)
+        } ?: throw OfficeReadException("Cannot open $uri", reason = Reason.CANNOT_OPEN)
+        val name = try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        } ?: uri.lastPathSegment
+        val mime = try {
+            context.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
+        val workDir = File(context.cacheDir, "office_edit").apply { mkdirs() }
+        val tmp = File.createTempFile("work_", ".tmp", workDir)
+        var keepWorking = false
+        try {
+            try {
+                input.use { src -> tmp.outputStream().use { out -> src.copyTo(out) } }
+            } catch (e: IOException) {
+                throw OfficeReadException("Cannot copy the file: ${e.message}", e, Reason.CANNOT_OPEN)
+            }
+            val opened = readFileEditable(tmp, password, progress, name, mime, workingFile = tmp)
+            keepWorking = opened.session != null
+            return opened
+        } finally {
+            if (!keepWorking) tmp.delete()
+        }
+    }
+
+    private fun readFileEditable(
+        file: File,
+        password: String?,
+        progress: ReadProgress?,
+        name: String?,
+        mime: String?,
+        workingFile: File?,
+    ): OpenedDocument {
+        val text = textTable(name, mime)
+        val head = ByteArray(HEAD_BYTES)
+        val n = try {
+            RandomAccessFile(file, "r").use { it.read(head) }
+        } catch (e: IOException) {
+            throw OfficeReadException("Cannot open $file: ${e.message}", e, Reason.CANNOT_OPEN)
+        } catch (e: SecurityException) {
+            throw OfficeReadException("No permission to read $file", e, Reason.CANNOT_OPEN)
+        }
+        if (n < (if (text != null) 1 else 8)) throw OfficeReadException("The file is empty or too short", reason = Reason.EMPTY)
+        val isZip = n >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()
+        val isOle = n >= 8 && head.copyOf(8).contentEquals(OLE_MAGIC)
+        if (!isZip && !isOle && text != null && FormatSniffer.isText(head.copyOf(n))) {
+            return try {
+                val parsed = CsvParser(file, name.orEmpty().substringBeforeLast('.'), text.separator, progress).parseEditable()
+                val session = CsvEditSession(parsed.workbook.sheets.single(), parsed.meta, parsed.rawOverrides, workingFile)
+                OpenedDocument(session.document, session, name)
+            } catch (e: OfficeReadException) {
+                throw e
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                throw OfficeReadException("The file is too large to open", e, Reason.TOO_LARGE)
+            } catch (e: Exception) {
+                throw OfficeReadException("The file is damaged or not supported: ${e.message}", e, Reason.DAMAGED)
+            }
+        }
+        return OpenedDocument(readFile(file, password, progress, name, mime), session = null, fileName = name)
+    }
 
     private fun readFile(file: File, password: String?, progress: ReadProgress?, name: String?, mime: String?): OfficeDocument {
         val text = textTable(name, mime)

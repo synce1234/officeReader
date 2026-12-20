@@ -14,6 +14,7 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
@@ -23,6 +24,25 @@ import java.util.Calendar
 import java.util.TimeZone
 import kotlin.math.max
 import kotlin.math.min
+
+/** Formatting metadata preserved when saving an edited CSV/TSV file. */
+internal class CsvMeta(
+    val charset: Charset,
+    val bom: ByteArray,
+    val separator: Char,
+    val sepDirectiveLine: String?,
+    val lineEnding: String,
+    val trailingNewline: Boolean,
+    val format: OfficeFormat,
+)
+
+/** Parsed workbook plus metadata needed only when editing a CSV/TSV file. */
+internal class CsvParseResult(
+    val workbook: Workbook,
+    val meta: CsvMeta,
+    /** Raw text for cells whose displayed [SheetCell.text] differs from the source (formulas, lowercase booleans). */
+    val rawOverrides: HashMap<Long, String>,
+)
 
 /**
  * Reads comma-, semicolon- or tab-separated text into a one-sheet [Workbook], as Excel opens it.
@@ -37,7 +57,11 @@ internal class CsvParser(
     private val separator: Char?,
     private val progress: ReadProgress?,
 ) {
-    fun parse(): Workbook {
+    fun parse(): Workbook = parseInternal(captureMeta = false).workbook
+
+    fun parseEditable(): CsvParseResult = parseInternal(captureMeta = true)
+
+    private fun parseInternal(captureMeta: Boolean): CsvParseResult {
         val size = file.length()
         val head = ByteArray(min(size, HEAD_BYTES.toLong()).toInt())
         file.inputStream().use { input ->
@@ -55,6 +79,7 @@ internal class CsvParser(
         val format = if (sep == '\t') OfficeFormat.TSV else OfficeFormat.CSV
         // Windows-1258 writes most Vietnamese letters as a base letter and a combining tone mark.
         val normalize = charset.name().equals("windows-1258", ignoreCase = true)
+        val rawOverrides = if (captureMeta) HashMap<Long, String>() else null
 
         val b = SheetBuilder(sheetName.take(31).ifBlank { "Sheet1" })
         val widths = FloatArray(MAX_WIDTH_COLS)
@@ -100,8 +125,13 @@ internal class CsvParser(
                     var text = if (field.length > MAX_CELL_CHARS) field.substring(0, MAX_CELL_CHARS) else field.toString()
                     if (normalize) text = Normalizer.normalize(text, Normalizer.Form.NFC)
                     if ('\r' in text) text = text.replace("\r\n", "\n").replace('\r', '\n')
-                    if (text.length > 1 && text[0] == '=') formulas.add(Triple(row, col, text))
-                    b.addCell(row, col, cell(text))
+                    if (text.length > 1 && text[0] == '=') {
+                        formulas.add(Triple(row, col, text))
+                        rawOverrides?.put(cellKey(row, col), text)
+                    }
+                    val built = cell(text)
+                    if (rawOverrides != null && built.text != text) rawOverrides[cellKey(row, col)] = text
+                    b.addCell(row, col, built)
                     // A row grows to show every line of its cells, as Excel does when it opens the file.
                     val lines = 1 + text.count { it == '\n' }
                     if (lines > rowLines) {
@@ -178,86 +208,45 @@ internal class CsvParser(
         val sheet = b.build()
         if (formulas.isNotEmpty()) evaluateFormulas(sheet, formulas, decimalComma = sep == ';')
         progress?.onProgress(1f)
-        return Workbook(format, listOf(sheet))
+        val book = Workbook(format, listOf(sheet))
+        val meta = if (captureMeta) {
+            CsvMeta(
+                charset = charset,
+                bom = head.copyOf(bom),
+                separator = sep,
+                sepDirectiveLine = if (skipFirstLine) headText.substringBefore('\n').trimEnd('\r') else null,
+                lineEnding = detectLineEnding(headText),
+                trailingNewline = hasTrailingNewline(file, size, charset),
+                format = format,
+            )
+        } else {
+            CsvMeta(charset, ByteArray(0), sep, null, "\n", false, format)
+        }
+        return CsvParseResult(book, meta, rawOverrides ?: HashMap())
     }
 
-    /** Evaluates cells starting with '=' using [CfFormula]; unsupported formulas stay as raw text. */
-    private fun evaluateFormulas(sheet: Sheet, formulas: List<Triple<Int, Int, String>>, decimalComma: Boolean) {
-        val formulaMap = HashMap<Long, String>(formulas.size)
-        for ((r, c, expr) in formulas) formulaMap[cellKey(r, c)] = expr
-        val parsed = HashMap<Long, CfFormula?>(formulas.size)
-        val cache = HashMap<Long, Any?>(formulas.size)
-        val visiting = HashSet<Long>()
-        val today = todaySerial()
-
-        fun parseFormula(key: Long): CfFormula? = parsed.getOrPut(key) {
-            try {
-                CfFormula.parse(formulaMap[key]!!)
-            } catch (_: CfFormula.Unsupported) {
-                null
-            }
+    private fun detectLineEnding(text: String): String {
+        for (i in text.indices) {
+            if (text[i] == '\n') return if (i > 0 && text[i - 1] == '\r') "\r\n" else "\n"
+            if (text[i] == '\r') return if (i + 1 < text.length && text[i + 1] == '\n') "\r\n" else "\n"
         }
-
-        fun valueOf(r: Int, c: Int): Any? {
-            val key = cellKey(r, c)
-            if (key in formulaMap) {
-                if (key in cache) return cache[key]
-                val f = parseFormula(key) ?: return formulaMap[key]
-                if (!visiting.add(key)) return CfFormula.CfError
-                val v = f.eval(CfFormula.Context(0, 0, r, c, today, ::valueOf))
-                visiting.remove(key)
-                cache[key] = v
-                return v
-            }
-            val cell = sheet.cell(r, c) ?: return null
-            return when (cell.kind) {
-                CellKind.BOOLEAN -> cell.text == "TRUE"
-                CellKind.NUMBER -> parseNumericOrDate(cell.text, decimalComma) ?: cell.text
-                CellKind.ERROR -> CfFormula.CfError
-                CellKind.EMPTY -> null
-                CellKind.TEXT -> cell.text
-            }
-        }
-
-        for ((r, c, _) in formulas) {
-            val key = cellKey(r, c)
-            if (parseFormula(key) == null) continue
-            val out = when (val v = valueOf(r, c)) {
-                null -> SheetCell("0", CellKind.NUMBER, PLAIN, number = 0.0)
-                is Double -> if (v.isNaN() || v.isInfinite()) {
-                    SheetCell("#NUM!", CellKind.ERROR, PLAIN)
-                } else {
-                    SheetCell(NumberFormatter.format(v, "General").text, CellKind.NUMBER, PLAIN, number = v)
-                }
-                is Boolean -> SheetCell(if (v) "TRUE" else "FALSE", CellKind.BOOLEAN, PLAIN)
-                is String -> SheetCell(v, CellKind.TEXT, if ('\n' in v) WRAP else PLAIN)
-                CfFormula.CfError -> SheetCell("#VALUE!", CellKind.ERROR, PLAIN)
-                else -> SheetCell(v.toString(), CellKind.TEXT, PLAIN)
-            }
-            val rowObj = sheet.rows.getOrNull(r) ?: continue
-            val idx = rowObj.columns.binarySearch(c)
-            if (idx >= 0) rowObj.cells[idx] = out
-            if (c < sheet.columnWidthsPt.size) {
-                val need = SheetBuilder.charsToPt(min(MAX_CHARS, max(DEFAULT_CHARS, longestLine(out.text) + PADDING_CHARS + 0.5f)))
-                if (need > sheet.columnWidthsPt[c]) sheet.columnWidthsPt[c] = need
-            }
-            if (r < sheet.rowHeightsPt.size && '\n' in out.text) {
-                val h = min(MAX_ROW_PT, (1 + out.text.count { it == '\n' }) * LINE_PT)
-                if (h > sheet.rowHeightsPt[r]) sheet.rowHeightsPt[r] = h
-            }
-        }
+        return "\n"
     }
 
-    private fun cell(text: String): SheetCell {
-        val t = text.trim()
-        val kind = when {
-            t.isEmpty() -> CellKind.TEXT
-            t.equals("TRUE", ignoreCase = true) || t.equals("FALSE", ignoreCase = true) -> CellKind.BOOLEAN
-            looksLikeNumber(t) -> CellKind.NUMBER
-            else -> CellKind.TEXT
+    private fun hasTrailingNewline(file: File, size: Long, charset: Charset): Boolean {
+        if (size <= 0L) return false
+        val tailLen = min(4L, size).toInt()
+        val tail = ByteArray(tailLen)
+        try {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(size - tailLen)
+                raf.readFully(tail)
+            }
+        } catch (_: Exception) {
+            return false
         }
-        val shown = if (kind == CellKind.BOOLEAN) t.uppercase() else text
-        return SheetCell(shown, kind, if ('\n' in text) WRAP else PLAIN)
+        val s = String(tail, charset)
+        return s.endsWith('\n') || s.endsWith('\r')
     }
 
     /** The encoding and the length of its byte order mark. [whole] says [head] is the whole file. */
@@ -312,13 +301,13 @@ internal class CsvParser(
         /** Column widths fit the text of the first rows, up to [MAX_CHARS] characters. */
         private const val WIDTH_ROWS = 2000
         private const val MAX_WIDTH_COLS = 1024
-        private const val MAX_CHARS = 60f
+        internal const val MAX_CHARS = 60f
         /** Excel's default column, 8.43 characters, as stored with its padding. */
-        private const val DEFAULT_CHARS = 9.14f
-        private const val PADDING_CHARS = 0.71f
+        internal const val DEFAULT_CHARS = 9.14f
+        internal const val PADDING_CHARS = 0.71f
         /** Height of one line of 11pt text, Excel's default row; rows stop growing at Excel's largest. */
-        private const val LINE_PT = 15f
-        private const val MAX_ROW_PT = 409f
+        internal const val LINE_PT = 15f
+        internal const val MAX_ROW_PT = 409f
         /** A file this large is shown after its first [PREVIEW_ROWS] rows are read. */
         private const val PREVIEW_BYTES = 2L * 1024 * 1024
         private const val PREVIEW_ROWS = 200
@@ -459,7 +448,7 @@ internal class CsvParser(
             return t[i] == ' ' && time(i + 1)
         }
 
-        private fun longestLine(s: String): Int {
+        internal fun longestLine(s: String): Int {
             var best = 0
             var cur = 0
             for (c in s) {
@@ -481,7 +470,86 @@ internal class CsvParser(
             set(1899, Calendar.DECEMBER, 30)
         }.timeInMillis
 
-        private fun cellKey(r: Int, c: Int): Long = (r.toLong() shl 20) or (c.toLong() and 0xFFFFFL)
+        internal fun cellKey(r: Int, c: Int): Long = (r.toLong() shl 20) or (c.toLong() and 0xFFFFFL)
+
+        internal fun cell(text: String): SheetCell {
+            val t = text.trim()
+            val kind = when {
+                t.isEmpty() -> CellKind.TEXT
+                t.equals("TRUE", ignoreCase = true) || t.equals("FALSE", ignoreCase = true) -> CellKind.BOOLEAN
+                looksLikeNumber(t) -> CellKind.NUMBER
+                else -> CellKind.TEXT
+            }
+            val shown = if (kind == CellKind.BOOLEAN) t.uppercase() else text
+            return SheetCell(shown, kind, if ('\n' in text) WRAP else PLAIN)
+        }
+
+        /** Evaluates cells starting with '=' using [CfFormula]; unsupported formulas stay as raw text. */
+        internal fun evaluateFormulas(sheet: Sheet, formulas: List<Triple<Int, Int, String>>, decimalComma: Boolean) {
+            val formulaMap = HashMap<Long, String>(formulas.size)
+            for ((r, c, expr) in formulas) formulaMap[cellKey(r, c)] = expr
+            val parsed = HashMap<Long, CfFormula?>(formulas.size)
+            val cache = HashMap<Long, Any?>(formulas.size)
+            val visiting = HashSet<Long>()
+            val today = todaySerial()
+
+            fun parseFormula(key: Long): CfFormula? = parsed.getOrPut(key) {
+                try {
+                    CfFormula.parse(formulaMap[key]!!)
+                } catch (_: CfFormula.Unsupported) {
+                    null
+                }
+            }
+
+            fun valueOf(r: Int, c: Int): Any? {
+                val key = cellKey(r, c)
+                if (key in formulaMap) {
+                    if (key in cache) return cache[key]
+                    val f = parseFormula(key) ?: return formulaMap[key]
+                    if (!visiting.add(key)) return CfFormula.CfError
+                    val v = f.eval(CfFormula.Context(0, 0, r, c, today, ::valueOf))
+                    visiting.remove(key)
+                    cache[key] = v
+                    return v
+                }
+                val cell = sheet.cell(r, c) ?: return null
+                return when (cell.kind) {
+                    CellKind.BOOLEAN -> cell.text == "TRUE"
+                    CellKind.NUMBER -> parseNumericOrDate(cell.text, decimalComma) ?: cell.text
+                    CellKind.ERROR -> CfFormula.CfError
+                    CellKind.EMPTY -> null
+                    CellKind.TEXT -> cell.text
+                }
+            }
+
+            for ((r, c, _) in formulas) {
+                val key = cellKey(r, c)
+                if (parseFormula(key) == null) continue
+                val out = when (val v = valueOf(r, c)) {
+                    null -> SheetCell("0", CellKind.NUMBER, PLAIN, number = 0.0)
+                    is Double -> if (v.isNaN() || v.isInfinite()) {
+                        SheetCell("#NUM!", CellKind.ERROR, PLAIN)
+                    } else {
+                        SheetCell(NumberFormatter.format(v, "General").text, CellKind.NUMBER, PLAIN, number = v)
+                    }
+                    is Boolean -> SheetCell(if (v) "TRUE" else "FALSE", CellKind.BOOLEAN, PLAIN)
+                    is String -> SheetCell(v, CellKind.TEXT, if ('\n' in v) WRAP else PLAIN)
+                    CfFormula.CfError -> SheetCell("#VALUE!", CellKind.ERROR, PLAIN)
+                    else -> SheetCell(v.toString(), CellKind.TEXT, PLAIN)
+                }
+                val rowObj = sheet.rows.getOrNull(r) ?: continue
+                val idx = rowObj.columns.binarySearch(c)
+                if (idx >= 0) rowObj.cells[idx] = out
+                if (c < sheet.columnWidthsPt.size) {
+                    val need = SheetBuilder.charsToPt(min(MAX_CHARS, max(DEFAULT_CHARS, longestLine(out.text) + PADDING_CHARS + 0.5f)))
+                    if (need > sheet.columnWidthsPt[c]) sheet.columnWidthsPt[c] = need
+                }
+                if (r < sheet.rowHeightsPt.size && '\n' in out.text) {
+                    val h = min(MAX_ROW_PT, (1 + out.text.count { it == '\n' }) * LINE_PT)
+                    if (h > sheet.rowHeightsPt[r]) sheet.rowHeightsPt[r] = h
+                }
+            }
+        }
 
         private fun todaySerial(): Double {
             val now = Calendar.getInstance()

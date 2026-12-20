@@ -24,7 +24,24 @@ import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import com.officeviewer.ui.OfficeEditState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -155,9 +172,43 @@ internal fun findInWorkbook(book: Workbook, folded: String): List<CellMatch> {
 
 /** Shows a workbook like Excel: one sheet at a time with tabs at the bottom. */
 @Composable
-internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: OfficeFindState? = null) {
+internal fun WorkbookView(
+    book: Workbook,
+    modifier: Modifier = Modifier,
+    find: OfficeFindState? = null,
+    edit: OfficeEditState? = null,
+) {
     // Keyed by the sheet names, so the sheet shown stays when a preview is replaced by the full workbook.
     var index by rememberSaveable(book.sheets.map { it.name }) { mutableIntStateOf(book.activeSheet.coerceIn(0, max(0, book.sheets.size - 1))) }
+    val editing = edit != null && edit.enabled && edit.isEditable
+    var editCell by remember(edit, index) { mutableStateOf<Pair<Int, Int>?>(null) }
+    val formulaText = rememberTextFieldState()
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(editing) {
+        if (!editing) editCell = null
+    }
+    LaunchedEffect(editCell, edit?.revision, index, editing) {
+        if (editing && editCell != null) {
+            val (r, c) = editCell!!
+            val raw = edit!!.rawCell(index, r, c)
+            if (formulaText.text.toString() != raw) {
+                formulaText.setTextAndPlaceCursorAtEnd(raw)
+            }
+        }
+    }
+    fun commitEditCell() {
+        val target = editCell ?: return
+        if (!editing) return
+        edit!!.setCell(index, target.first, target.second, formulaText.text.toString())
+    }
+    DisposableEffect(edit, editing, editCell, index) {
+        if (edit != null && editing && editCell != null) {
+            edit.beforeSaveHook = { commitEditCell() }
+        } else {
+            edit?.beforeSaveHook = null
+        }
+        onDispose { edit?.beforeSaveHook = null }
+    }
     // Find: start at the first match in the sheet shown; moving to a match shows its sheet.
     val matches = rememberFindMatches(
         find,
@@ -196,6 +247,22 @@ internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: O
     Column(modifier.background(Color.White)) {
         if (book.sheets.isNotEmpty()) {
             val sheet = book.sheets[index]
+            if (editing && editCell != null) {
+                val (er, ec) = editCell!!
+                FormulaBar(
+                    cellRef = "${columnName(ec)}${er + 1}",
+                    state = formulaText,
+                    onCommit = {
+                        commitEditCell()
+                        keyboard?.hide()
+                    },
+                    onCancel = {
+                        formulaText.setTextAndPlaceCursorAtEnd(edit!!.rawCell(index, er, ec))
+                        editCell = null
+                        keyboard?.hide()
+                    },
+                )
+            }
             val openComments = remember(sheet, commentCell) {
                 val (r, c) = commentCell ?: return@remember emptyList()
                 val merge = sheet.merges.firstOrNull { it.contains(r, c) }
@@ -206,13 +273,14 @@ internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: O
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 key(index) {
                     val shownFocus = focus?.takeIf { it.sheet == index }
+                    val editSelected = editCell?.takeIf { editing }?.let { (r, c) -> CellMatch(index, r, c) }
                     SheetCanvas(
                         sheet,
                         Modifier.fillMaxWidth().fillMaxHeight(),
                         marks,
                         current = current?.takeIf { it.sheet == index },
                         focus = shownFocus,
-                        selected = picked ?: commentCell?.let { (r, c) -> CellMatch(index, r, c) } ?: shownFocus?.takeIf { it !== current },
+                        selected = editSelected ?: picked ?: commentCell?.let { (r, c) -> CellMatch(index, r, c) } ?: shownFocus?.takeIf { it !== current },
                         onLink = { commentCell = null; follow(it) },
                         picked = picked,
                         onPick = { cell ->
@@ -221,6 +289,16 @@ internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: O
                         },
                         commentCell = commentCell,
                         onComment = { commentCell = it },
+                        onEditTap = if (editing) {
+                            { cell ->
+                                if (editCell != null && editCell != cell) commitEditCell()
+                                picked = null
+                                commentCell = null
+                                editCell = cell
+                            }
+                        } else {
+                            null
+                        },
                     )
                 }
                 if (openComments.isNotEmpty() && commentCell != null) {
@@ -237,6 +315,59 @@ internal fun WorkbookView(book: Workbook, modifier: Modifier = Modifier, find: O
             }
             SheetTabs(book.sheets.map { it.name }, index) { index = it }
         }
+    }
+}
+
+@Composable
+private fun FormulaBar(
+    cellRef: String,
+    state: androidx.compose.foundation.text.input.TextFieldState,
+    onCommit: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val green = Color(0xFF107C41)
+    Column(Modifier.fillMaxWidth().background(Color(0xFFF7F9F8))) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 42.dp)
+                    .background(Color(0xFFE6F4EA), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(cellRef, color = green, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(Color.White, RoundedCornerShape(6.dp))
+                    .border(1.dp, Color(0xFFCED4DA), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (state.text.isEmpty()) {
+                    Text("Nhập giá trị hoặc =công thức", color = Color(0xFF9AA0A6), fontSize = 14.sp, maxLines = 1)
+                }
+                BasicTextField(
+                    state = state,
+                    textStyle = TextStyle(color = Color(0xFF202124), fontSize = 14.sp),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    cursorBrush = SolidColor(green),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    onKeyboardAction = { onCommit() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            TextButton(onClick = onCancel) { Text("✕", color = Color(0xFF5F6368), fontSize = 16.sp) }
+            TextButton(onClick = onCommit) { Text("✓", color = green, fontWeight = FontWeight.Bold, fontSize = 17.sp) }
+        }
+        HorizontalDivider(color = Color(0xFFDADCE0))
     }
 }
 
@@ -485,12 +616,14 @@ private fun SheetCanvas(
     onPick: (Pair<Int, Int>?) -> Unit,
     commentCell: Pair<Int, Int>?,
     onComment: (Pair<Int, Int>?) -> Unit,
+    onEditTap: ((Pair<Int, Int>) -> Unit)? = null,
 ) {
     val follow by rememberUpdatedState(onLink)
     val pick by rememberUpdatedState(onPick)
     val pickedNow by rememberUpdatedState(picked)
     val showComment by rememberUpdatedState(onComment)
     val commentNow by rememberUpdatedState(commentCell)
+    val editTapNow by rememberUpdatedState(onEditTap)
     val density = LocalDensity.current.density
     val resolver = LocalFontFamilyResolver.current
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0) }
@@ -717,6 +850,11 @@ private fun SheetCanvas(
             // After the scrolling gestures in the chain, so it sees a tap before they use it up.
             .tapWhere(sheet) { pos ->
                 val (r, c) = cellUnder(pos, size.width.toFloat(), size.height.toFloat()) ?: return@tapWhere false
+                val editTap = editTapNow
+                if (editTap != null) {
+                    editTap(geo.mergeStart(r, c))
+                    return@tapWhere true
+                }
                 val link = geo.linkAt(r, c)
                 val hasComment = geo.hasComment(r, c)
                 if (link != null && hasComment) {

@@ -1,0 +1,267 @@
+package com.officeviewer.ui
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.officeviewer.internal.edit.EditSession
+import com.officeviewer.internal.edit.SafeFileSaver
+import com.officeviewer.internal.edit.SheetEditSession
+import com.officeviewer.internal.edit.UndoStack
+import com.officeviewer.model.OfficeDocument
+import com.officeviewer.model.OfficeFormat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Outcome of [OfficeEditState.save], [OfficeEditState.saveAs] or [OfficeEditState.saveTo]. */
+sealed interface SaveResult {
+    /** The document was staged to a temporary file and committed to the destination. */
+    data object Saved : SaveResult
+
+    /** The original destination is read-only or unavailable; prompt the user to pick a copy via Save As. */
+    data object NeedsSaveAs : SaveResult
+
+    /** Writing failed with an I/O or serialization error; the original destination was left intact. */
+    data class Failed(val error: Throwable) : SaveResult
+}
+
+/**
+ * Optional editing session attached to [OfficeViewer].
+ *
+ * When not passed to [OfficeViewer], the viewer stays strictly read-only with zero extra memory or
+ * temporary files. When passed, supported formats (currently CSV and TSV) expose cell editing,
+ * multi-step Undo/Redo, dirty tracking against the last save point, and safe staged saving.
+ */
+@Stable
+class OfficeEditState(enabled: Boolean = true) {
+    /** Whether interactive editing controls (such as the Formula Bar) are currently active. */
+    var enabled by mutableStateOf(enabled)
+
+    /** Whether the currently loaded document supports editing. */
+    var isEditable by mutableStateOf(false)
+        internal set
+
+    /** True when the document differs from the last saved version. */
+    var isDirty by mutableStateOf(false)
+        internal set
+
+    /** True when there is at least one edit to undo. */
+    var canUndo by mutableStateOf(false)
+        internal set
+
+    /** True when there is at least one undone edit to redo. */
+    var canRedo by mutableStateOf(false)
+        internal set
+
+    /** True while a save operation is running. */
+    var isSaving by mutableStateOf(false)
+        internal set
+
+    /** True when the opened source appears writable in place; false suggests using Save As. */
+    var canOverwrite by mutableStateOf(false)
+        internal set
+
+    /** Format of the currently attached editable document, or null when not editable. */
+    var format: OfficeFormat? by mutableStateOf(null)
+        internal set
+
+    /** Suggested display file name for Save As dialogs. */
+    var suggestedFileName: String? by mutableStateOf(null)
+        internal set
+
+    /** Suggested MIME type for `ActivityResultContracts.CreateDocument`. */
+    var suggestedMimeType: String? by mutableStateOf(null)
+        internal set
+
+    /** Live document snapshot reflected by the viewer after edits, undo, or redo. */
+    internal var document: OfficeDocument? by mutableStateOf(null)
+        private set
+
+    /** Monotonically increasing counter bumped on every applied edit, undo, or redo. */
+    internal var revision by mutableIntStateOf(0)
+        private set
+
+    internal var session: EditSession? = null
+        private set
+
+    internal val sheetSession: SheetEditSession? get() = session as? SheetEditSession
+
+    /** Flushes any active inline editor (e.g. uncommitted Formula Bar text) right before saving. */
+    internal var beforeSaveHook: (() -> Unit)? = null
+
+    private val history = UndoStack()
+    private var targetFile: File? = null
+    private var targetUri: Uri? = null
+    private var cacheDir: File? = null
+
+    fun undo(): Boolean {
+        val s = session ?: return false
+        if (!history.undo()) return false
+        document = s.document
+        revision++
+        syncHistory()
+        return true
+    }
+
+    fun redo(): Boolean {
+        val s = session ?: return false
+        if (!history.redo()) return false
+        document = s.document
+        revision++
+        syncHistory()
+        return true
+    }
+
+    /**
+     * Saves changes back to the opened [Uri] or [File] by staging to a temp file first and
+     * truncating on overwrite. Returns [SaveResult.NeedsSaveAs] when the source is read-only.
+     */
+    suspend fun save(context: Context): SaveResult {
+        beforeSaveHook?.invoke()
+        val s = session ?: return SaveResult.Failed(IllegalStateException("No active edit session"))
+        if (isSaving) return SaveResult.Failed(IllegalStateException("Save already in progress"))
+        val uri = targetUri
+        val file = targetFile
+        if (uri == null && file == null) return SaveResult.NeedsSaveAs
+        val appContext = context.applicationContext
+        isSaving = true
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                when {
+                    uri != null -> SafeFileSaver.saveToUri(appContext, uri) { staged -> s.writeTo(staged) }
+                    file != null -> SafeFileSaver.saveToFile(file, appContext.cacheDir) { staged -> s.writeTo(staged) }
+                    else -> SaveResult.NeedsSaveAs
+                }
+            }
+            if (result is SaveResult.Saved) {
+                history.markSaved()
+                syncHistory()
+            } else if (result is SaveResult.NeedsSaveAs) {
+                canOverwrite = false
+            }
+            result
+        } finally {
+            isSaving = false
+        }
+    }
+
+    /**
+     * Writes a copy to [uri] (for example from `ActivityResultContracts.CreateDocument`) using
+     * staged atomic write. Subsequent [save] calls target [uri] once this succeeds.
+     */
+    suspend fun saveAs(context: Context, uri: Uri): SaveResult {
+        beforeSaveHook?.invoke()
+        val s = session ?: return SaveResult.Failed(IllegalStateException("No active edit session"))
+        if (isSaving) return SaveResult.Failed(IllegalStateException("Save already in progress"))
+        val appContext = context.applicationContext
+        isSaving = true
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                SafeFileSaver.saveToUri(appContext, uri) { staged -> s.writeTo(staged) }
+            }
+            if (result is SaveResult.Saved) {
+                targetUri = uri
+                targetFile = null
+                canOverwrite = true
+                history.markSaved()
+                syncHistory()
+            }
+            result
+        } finally {
+            isSaving = false
+        }
+    }
+
+    /** Writes the document to a local [file] via staging. Useful for local files and JVM tests. */
+    suspend fun saveTo(file: File, stageDir: File = file.parentFile ?: cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")): SaveResult {
+        beforeSaveHook?.invoke()
+        val s = session ?: return SaveResult.Failed(IllegalStateException("No active edit session"))
+        if (isSaving) return SaveResult.Failed(IllegalStateException("Save already in progress"))
+        isSaving = true
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                SafeFileSaver.saveToFile(file, stageDir) { staged -> s.writeTo(staged) }
+            }
+            if (result is SaveResult.Saved) {
+                targetFile = file
+                targetUri = null
+                canOverwrite = true
+                history.markSaved()
+                syncHistory()
+            }
+            result
+        } finally {
+            isSaving = false
+        }
+    }
+
+    internal fun rawCell(sheetIndex: Int, row: Int, col: Int): String =
+        sheetSession?.rawCell(sheetIndex, row, col) ?: ""
+
+    internal fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): Boolean {
+        val s = sheetSession ?: return false
+        val cmd = s.setCell(sheetIndex, row, col, raw) ?: return false
+        history.push(cmd)
+        document = s.document
+        revision++
+        syncHistory()
+        return true
+    }
+
+    internal fun attach(
+        newSession: EditSession?,
+        file: File?,
+        uri: Uri?,
+        fileName: String?,
+        overwriteAllowed: Boolean,
+        appCacheDir: File?,
+    ) {
+        if (session === newSession && targetFile == file && targetUri == uri) return
+        session?.close()
+        session = newSession
+        targetFile = file
+        targetUri = uri
+        cacheDir = appCacheDir
+        history.clear()
+        document = newSession?.document
+        isEditable = newSession != null
+        format = newSession?.format
+        suggestedFileName = fileName
+        suggestedMimeType = newSession?.suggestedMimeType
+        canOverwrite = newSession != null && overwriteAllowed
+        revision++
+        syncHistory()
+    }
+
+    internal fun detach() {
+        session?.close()
+        session = null
+        targetFile = null
+        targetUri = null
+        history.clear()
+        document = null
+        isEditable = false
+        format = null
+        suggestedFileName = null
+        suggestedMimeType = null
+        canOverwrite = false
+        beforeSaveHook = null
+        syncHistory()
+    }
+
+    private fun syncHistory() {
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+        isDirty = history.isDirty
+    }
+}
+
+/** An [OfficeEditState] kept across recompositions. */
+@Composable
+fun rememberOfficeEditState(enabled: Boolean = true): OfficeEditState = remember { OfficeEditState(enabled) }
