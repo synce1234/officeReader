@@ -9,10 +9,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.EditSession
 import com.officeviewer.internal.edit.SafeFileSaver
 import com.officeviewer.internal.edit.SheetEditSession
 import com.officeviewer.internal.edit.UndoStack
+import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
 import kotlinx.coroutines.Dispatchers
@@ -203,11 +205,19 @@ class OfficeEditState(enabled: Boolean = true) {
 
     internal val supportsStructureEdit: Boolean get() = sheetSession?.supportsStructureEdit == true
 
+    internal val supportsStyleEdit: Boolean get() = sheetSession?.supportsStyleEdit == true
+
     internal fun rawCell(sheetIndex: Int, row: Int, col: Int): String =
         sheetSession?.rawCell(sheetIndex, row, col) ?: ""
 
+    internal fun cellStyle(sheetIndex: Int, row: Int, col: Int): CellStyle =
+        sheetSession?.cellStyle(sheetIndex, row, col) ?: CellStyle.DEFAULT
+
     internal fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): Boolean =
         applySheetCommand { it.setCell(sheetIndex, row, col, raw) }
+
+    internal fun updateCellStyle(sheetIndex: Int, row: Int, col: Int, patch: CellStylePatch): Boolean =
+        applySheetCommand { it.updateCellStyle(sheetIndex, row, col, patch) }
 
     internal fun insertRow(sheetIndex: Int, at: Int): Boolean =
         applySheetCommand { it.insertRow(sheetIndex, at) }

@@ -1,7 +1,10 @@
 package com.officeviewer.internal.edit
 
+import com.officeviewer.model.CellHAlign
+import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import java.io.File
 
@@ -73,12 +76,69 @@ internal interface EditSession {
     fun close() {}
 }
 
+/**
+ * Per-cell formatting overrides. `null` leaves a property untouched; `0` for [color] or [fill]
+ * explicitly clears it back to automatic / no fill.
+ */
+internal data class CellStylePatch(
+    val bold: Boolean? = null,
+    val italic: Boolean? = null,
+    val underline: Boolean? = null,
+    val color: Int? = null,
+    val fill: Int? = null,
+    val hAlign: CellHAlign? = null,
+    val vAlign: VAlign? = null,
+    val wrap: Boolean? = null,
+) {
+    fun merge(other: CellStylePatch): CellStylePatch = CellStylePatch(
+        bold = other.bold ?: bold,
+        italic = other.italic ?: italic,
+        underline = other.underline ?: underline,
+        color = other.color ?: color,
+        fill = other.fill ?: fill,
+        hAlign = other.hAlign ?: hAlign,
+        vAlign = other.vAlign ?: vAlign,
+        wrap = other.wrap ?: wrap,
+    )
+
+    fun applyTo(base: CellStyle): CellStyle = base.copy(
+        bold = bold ?: base.bold,
+        italic = italic ?: base.italic,
+        underline = underline ?: base.underline,
+        color = when (color) {
+            null -> base.color
+            CLEAR_COLOR -> null
+            else -> color
+        },
+        fill = when (fill) {
+            null -> base.fill
+            CLEAR_COLOR -> null
+            else -> fill
+        },
+        hAlign = hAlign ?: base.hAlign,
+        vAlign = vAlign ?: base.vAlign,
+        wrap = wrap ?: base.wrap,
+    )
+
+    val isEmpty: Boolean
+        get() = bold == null && italic == null && underline == null &&
+            color == null && fill == null && hAlign == null && vAlign == null && wrap == null
+
+    companion object {
+        /** Sentinel passed in [color] or [fill] to explicitly clear color/fill to default/none. */
+        const val CLEAR_COLOR = 0
+    }
+}
+
 /** Spreadsheet editing seam shared by CSV/TSV now and XLSX later. */
 internal interface SheetEditSession : EditSession {
     override val document: Workbook
     val supportsStructureEdit: Boolean get() = false
+    val supportsStyleEdit: Boolean get() = false
     fun rawCell(sheetIndex: Int, row: Int, col: Int): String
     fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): EditCommand?
+    fun cellStyle(sheetIndex: Int, row: Int, col: Int): CellStyle = CellStyle.DEFAULT
+    fun updateCellStyle(sheetIndex: Int, row: Int, col: Int, patch: CellStylePatch): EditCommand? = null
     fun insertRow(sheetIndex: Int, at: Int): EditCommand? = null
     fun deleteRow(sheetIndex: Int, at: Int): EditCommand? = null
     fun insertCol(sheetIndex: Int, at: Int): EditCommand? = null

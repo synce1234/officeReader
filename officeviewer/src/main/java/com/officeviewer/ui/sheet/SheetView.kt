@@ -26,10 +26,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.officeviewer.internal.edit.CellStylePatch
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -249,6 +252,11 @@ internal fun WorkbookView(
             if (editing && editCell != null) {
                 val (er, ec) = editCell!!
                 val canStructure = edit!!.supportsStructureEdit
+                val canStyle = edit.supportsStyleEdit
+                // Read edit.revision so formatting buttons stay in sync across style toggles & Undo/Redo.
+                val currentCellStyle = remember(edit, edit.revision, index, er, ec, canStyle) {
+                    if (canStyle) edit.cellStyle(index, er, ec) else CellStyle.DEFAULT
+                }
                 FormulaBar(
                     cellRef = "${columnName(ec)}${er + 1}",
                     state = formulaText,
@@ -293,6 +301,12 @@ internal fun WorkbookView(
                             val newCols = (edit.document as? Workbook)?.sheets?.getOrNull(index)?.colCount ?: 0
                             editCell = if (newCols <= 0) null else er to min(ec, newCols - 1)
                         }
+                    },
+                    showStyleActions = canStyle,
+                    cellStyle = currentCellStyle,
+                    onStyleChange = { patch ->
+                        commitEditCell()
+                        edit.updateCellStyle(index, er, ec, patch)
                     },
                 )
             }
@@ -366,8 +380,12 @@ private fun FormulaBar(
     onInsertColLeft: () -> Unit = {},
     onInsertColRight: () -> Unit = {},
     onDeleteCol: () -> Unit = {},
+    showStyleActions: Boolean = false,
+    cellStyle: CellStyle = CellStyle.DEFAULT,
+    onStyleChange: (CellStylePatch) -> Unit = {},
 ) {
     val green = Color(0xFF107C41)
+    var colorPicker by remember(cellRef) { mutableIntStateOf(0) } // 0 = closed, 1 = text color, 2 = fill color
     Column(Modifier.fillMaxWidth().background(Color(0xFFF7F9F8))) {
         Row(
             modifier = Modifier
@@ -407,6 +425,84 @@ private fun FormulaBar(
             TextButton(onClick = onCancel) { Text("✕", color = Color(0xFF5F6368), fontSize = 16.sp) }
             TextButton(onClick = onCommit) { Text("✓", color = green, fontWeight = FontWeight.Bold, fontSize = 17.sp) }
         }
+        if (showStyleActions) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FormatChip("B", active = cellStyle.bold, bold = true) {
+                    onStyleChange(CellStylePatch(bold = !cellStyle.bold))
+                }
+                FormatChip("I", active = cellStyle.italic, italic = true) {
+                    onStyleChange(CellStylePatch(italic = !cellStyle.italic))
+                }
+                FormatChip("U", active = cellStyle.underline, underline = true) {
+                    onStyleChange(CellStylePatch(underline = !cellStyle.underline))
+                }
+                ColorChip("Chữ", swatch = cellStyle.color, active = colorPicker == 1) {
+                    colorPicker = if (colorPicker == 1) 0 else 1
+                }
+                ColorChip("Nền", swatch = cellStyle.fill, active = colorPicker == 2) {
+                    colorPicker = if (colorPicker == 2) 0 else 2
+                }
+                FormatChip("Trái", active = cellStyle.hAlign == CellHAlign.LEFT) {
+                    onStyleChange(CellStylePatch(hAlign = if (cellStyle.hAlign == CellHAlign.LEFT) CellHAlign.GENERAL else CellHAlign.LEFT))
+                }
+                FormatChip("Giữa", active = cellStyle.hAlign == CellHAlign.CENTER) {
+                    onStyleChange(CellStylePatch(hAlign = if (cellStyle.hAlign == CellHAlign.CENTER) CellHAlign.GENERAL else CellHAlign.CENTER))
+                }
+                FormatChip("Phải", active = cellStyle.hAlign == CellHAlign.RIGHT) {
+                    onStyleChange(CellStylePatch(hAlign = if (cellStyle.hAlign == CellHAlign.RIGHT) CellHAlign.GENERAL else CellHAlign.RIGHT))
+                }
+                FormatChip("Trên", active = cellStyle.vAlign == VAlign.TOP) {
+                    onStyleChange(CellStylePatch(vAlign = VAlign.TOP))
+                }
+                FormatChip("Giữa↕", active = cellStyle.vAlign == VAlign.CENTER) {
+                    onStyleChange(CellStylePatch(vAlign = VAlign.CENTER))
+                }
+                FormatChip("Dưới", active = cellStyle.vAlign == VAlign.BOTTOM) {
+                    onStyleChange(CellStylePatch(vAlign = VAlign.BOTTOM))
+                }
+                FormatChip("Bọc chữ", active = cellStyle.wrap) {
+                    onStyleChange(CellStylePatch(wrap = !cellStyle.wrap))
+                }
+            }
+            if (colorPicker != 0) {
+                val isText = colorPicker == 1
+                val swatches = if (isText) TEXT_COLOR_SWATCHES else FILL_COLOR_SWATCHES
+                val activeColor = if (isText) cellStyle.color else cellStyle.fill
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FormatChip(if (isText) "Mặc định" else "Không nền", active = activeColor == null) {
+                        onStyleChange(if (isText) CellStylePatch(color = CellStylePatch.CLEAR_COLOR) else CellStylePatch(fill = CellStylePatch.CLEAR_COLOR))
+                        colorPicker = 0
+                    }
+                    for (argb in swatches) {
+                        val selected = activeColor == argb
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .background(Color(argb), CircleShape)
+                                .border(if (selected) 2.5.dp else 1.dp, if (selected) green else Color(0xFFBDC1C6), CircleShape)
+                                .clickable {
+                                    onStyleChange(if (isText) CellStylePatch(color = argb) else CellStylePatch(fill = argb))
+                                    colorPicker = 0
+                                },
+                        )
+                    }
+                }
+            }
+        }
         if (showStructureActions) {
             Row(
                 modifier = Modifier
@@ -425,6 +521,83 @@ private fun FormulaBar(
             }
         }
         HorizontalDivider(color = Color(0xFFDADCE0))
+    }
+}
+
+private val TEXT_COLOR_SWATCHES = intArrayOf(
+    0xFF000000.toInt(),
+    0xFF5F6368.toInt(),
+    0xFFD93025.toInt(),
+    0xFF107C41.toInt(),
+    0xFF1A73E8.toInt(),
+    0xFFE37400.toInt(),
+    0xFF7B1FA2.toInt(),
+    0xFFFFFFFF.toInt(),
+)
+
+private val FILL_COLOR_SWATCHES = intArrayOf(
+    0xFFFFF2CC.toInt(),
+    0xFFD9EAD3.toInt(),
+    0xFFCFE2F3.toInt(),
+    0xFFF4CCCC.toInt(),
+    0xFFFCE5CD.toInt(),
+    0xFFE8EAED.toInt(),
+    0xFF107C41.toInt(),
+)
+
+@Composable
+private fun FormatChip(
+    label: String,
+    active: Boolean,
+    bold: Boolean = false,
+    italic: Boolean = false,
+    underline: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val bg = if (active) Color(0xFF107C41) else Color(0xFFE8ECEF)
+    val fg = if (active) Color.White else Color(0xFF202124)
+    Box(
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 12.sp,
+            fontWeight = if (bold || active) FontWeight.Bold else FontWeight.Medium,
+            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+            textDecoration = if (underline) TextDecoration.Underline else TextDecoration.None,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ColorChip(
+    label: String,
+    swatch: Int?,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg = if (active) Color(0xFFD2E3FC) else Color(0xFFE8ECEF)
+    Row(
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(12.dp)
+                .background(swatch?.let { Color(it) } ?: Color.Transparent, CircleShape)
+                .border(1.dp, Color(0xFF5F6368), CircleShape),
+        )
+        Text(label, color = Color(0xFF202124), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

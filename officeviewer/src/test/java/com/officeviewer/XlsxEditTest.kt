@@ -1,11 +1,14 @@
 package com.officeviewer
 
 import com.officeviewer.internal.OpcPackage
+import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.xlsx.XlsxEditSession
 import com.officeviewer.internal.xlsx.XlsxParser
+import com.officeviewer.model.CellHAlign
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import com.officeviewer.ui.OfficeEditState
 import com.officeviewer.ui.SaveResult
@@ -266,5 +269,132 @@ class XlsxEditTest {
         assertEquals(beforeSheets, after.sheets.size)
         assertEquals(beforeCharts, after.sheets.sumOf { it.charts.size })
         assertEquals("Tiêu đề đã sửa", after.sheets[0].cell(0, 0)?.text)
+    }
+
+    @Test
+    fun styleEditIsolatesSharedXfAndPreservesNumFmtAndUndo() = runBlocking {
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" s="2"><v>5000</v></c><c r="B1" s="2"><v>12000</v></c></row>
+  </sheetData>
+</worksheet>"""
+        val fileDom = buildZip("style_dom.xlsx", sampleWorkbookParts(sheetXml))
+        val fileStream = buildZip("style_stream.xlsx", sampleWorkbookParts(sheetXml))
+
+        // Verify BOTH DOM and Streaming paths isolate styles and preserve original number format (#,##0).
+        for ((file, threshold) in listOf(fileDom to Long.MAX_VALUE, fileStream to 0L)) {
+            val state = openXlsxState(file, streamThresholdBytes = threshold)
+            assertTrue(state.supportsStyleEdit)
+            val red = 0xFFD93025.toInt()
+            val yellow = 0xFFFFF2CC.toInt()
+            assertTrue(
+                state.updateCellStyle(
+                    0, 0, 0,
+                    CellStylePatch(
+                        bold = false,
+                        italic = true,
+                        underline = true,
+                        color = red,
+                        fill = yellow,
+                        hAlign = CellHAlign.CENTER,
+                        vAlign = VAlign.CENTER,
+                        wrap = true,
+                    ),
+                ),
+            )
+
+            // Live isolation check: A1 changed, B1 (which shared s="2") is completely untouched!
+            val live = (state.document as Workbook).sheets[0]
+            assertEquals("5,000", live.cell(0, 0)?.text)
+            assertFalse(live.cell(0, 0)!!.style.bold)
+            assertTrue(live.cell(0, 0)!!.style.italic)
+            assertTrue(live.cell(0, 0)!!.style.underline)
+            assertEquals(red, live.cell(0, 0)!!.style.color)
+            assertEquals(yellow, live.cell(0, 0)!!.style.fill)
+            assertEquals(CellHAlign.CENTER, live.cell(0, 0)!!.style.hAlign)
+            assertEquals(VAlign.CENTER, live.cell(0, 0)!!.style.vAlign)
+            assertTrue(live.cell(0, 0)!!.style.wrap)
+
+            assertTrue(live.cell(0, 1)!!.style.bold)
+            assertFalse(live.cell(0, 1)!!.style.italic)
+            assertEquals(0xFF107C41.toInt(), live.cell(0, 1)!!.style.color)
+            assertNull(live.cell(0, 1)!!.style.fill)
+
+            assertEquals(SaveResult.Saved, state.saveTo(file))
+
+            // Reopen from saved ZIP: A1 keeps numFmt (#,##0) + new style; B1 stays completely untouched!
+            val reopened = (OfficeReader.read(file) as Workbook).sheets[0]
+            val a1 = reopened.cell(0, 0)!!
+            val b1 = reopened.cell(0, 1)!!
+            assertEquals("5,000", a1.text)
+            assertFalse(a1.style.bold)
+            assertTrue(a1.style.italic)
+            assertTrue(a1.style.underline)
+            assertEquals(red, a1.style.color)
+            assertEquals(yellow, a1.style.fill)
+            assertEquals(CellHAlign.CENTER, a1.style.hAlign)
+            assertEquals(VAlign.CENTER, a1.style.vAlign)
+            assertTrue(a1.style.wrap)
+
+            assertEquals("12,000", b1.text)
+            assertTrue(b1.style.bold)
+            assertFalse(b1.style.italic)
+            assertEquals(0xFF107C41.toInt(), b1.style.color)
+            assertNull(b1.style.fill)
+
+            // Undo restores A1 to original s="2" style cleanly.
+            assertTrue(state.undo())
+            assertTrue((state.document as Workbook).sheets[0].cell(0, 0)!!.style.bold)
+            assertNull((state.document as Workbook).sheets[0].cell(0, 0)!!.style.fill)
+        }
+    }
+
+    @Test
+    fun stylesXmlDeduplicatesRepeatedFontsFillsAndCellXfs() = runBlocking {
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c><c r="D1"><v>4</v></c><c r="E1"><v>5</v></c></row>
+  </sheetData>
+</worksheet>"""
+        val file = buildZip("dedup.xlsx", sampleWorkbookParts(sheetXml))
+        val origStyles = XmlDom.parse(readZipPart(file, "xl/styles.xml")!!)
+        val origFonts = XmlDom.childElements(XmlDom.firstChild(origStyles.documentElement, "fonts")!!, "font").size
+        val origFills = XmlDom.childElements(XmlDom.firstChild(origStyles.documentElement, "fills")!!, "fill").size
+        val origXfs = XmlDom.childElements(XmlDom.firstChild(origStyles.documentElement, "cellXfs")!!, "xf").size
+
+        val state = openXlsxState(file)
+        val patch = CellStylePatch(bold = true, color = 0xFFD93025.toInt(), fill = 0xFFFFF2CC.toInt(), hAlign = CellHAlign.RIGHT)
+        for (c in 0..4) assertTrue(state.updateCellStyle(0, 0, c, patch))
+        assertEquals(SaveResult.Saved, state.saveTo(file))
+
+        val patchedStyles = XmlDom.parse(readZipPart(file, "xl/styles.xml")!!)
+        val fontsEl = XmlDom.firstChild(patchedStyles.documentElement, "fonts")!!
+        val fillsEl = XmlDom.firstChild(patchedStyles.documentElement, "fills")!!
+        val xfsEl = XmlDom.firstChild(patchedStyles.documentElement, "cellXfs")!!
+        val newFonts = XmlDom.childElements(fontsEl, "font").size
+        val newFills = XmlDom.childElements(fillsEl, "fill").size
+        val newXfs = XmlDom.childElements(xfsEl, "xf").size
+
+        // All 5 identically formatted cells share ONE new font, ONE new fill, and ONE new xf!
+        assertEquals(origFonts + 1, newFonts)
+        assertEquals(origFills + 1, newFills)
+        assertEquals(origXfs + 1, newXfs)
+        assertEquals(newFonts.toString(), fontsEl.getAttribute("count"))
+        assertEquals(newFills.toString(), fillsEl.getAttribute("count"))
+        assertEquals(newXfs.toString(), xfsEl.getAttribute("count"))
+
+        // Style-only edit leaves calcChain.xml untouched.
+        assertNotNull(readZipPart(file, "xl/calcChain.xml"))
+
+        val reopened = (OfficeReader.read(file) as Workbook).sheets[0]
+        for (c in 0..4) {
+            val st = reopened.cell(0, c)!!.style
+            assertTrue(st.bold)
+            assertEquals(0xFFD93025.toInt(), st.color)
+            assertEquals(0xFFFFF2CC.toInt(), st.fill)
+            assertEquals(CellHAlign.RIGHT, st.hAlign)
+        }
     }
 }

@@ -43,6 +43,8 @@ internal class SheetPatch(
      * after cells in this sheet changed.
      */
     val formulaCaches: Map<Long, CachedValue?>,
+    /** Cells whose `s` style index should be updated to a newly allocated index in `styles.xml`. */
+    val styleOverrides: Map<Long, Int> = emptyMap(),
 )
 
 /**
@@ -84,15 +86,18 @@ internal object XlsxSheetPatcher {
         mainPart: String,
         sheetPatches: Map<String, SheetPatch>,
         streamThresholdBytes: Long = DEFAULT_STREAM_THRESHOLD_BYTES,
+        extraModifiedParts: Map<String, ByteArray> = emptyMap(),
     ) {
-        val modified = HashMap<String, ByteArray>()
+        val modified = HashMap<String, ByteArray>(extraModifiedParts)
         val streamed = HashMap<String, (InputStream, OutputStream) -> Unit>()
         val deleted = HashSet<String>()
+        var hasValueOrFormulaEdits = false
 
         OpcPackage(sourceZip).use { pkg ->
             // 1. Patch each modified worksheet (DOM for normal sheets, streaming for very large sheets).
             for ((part, patch) in sheetPatches) {
-                if (patch.edits.isEmpty() && patch.formulaCaches.isEmpty()) continue
+                if (patch.edits.isEmpty() && patch.formulaCaches.isEmpty() && patch.styleOverrides.isEmpty()) continue
+                if (patch.edits.isNotEmpty() || patch.formulaCaches.isNotEmpty()) hasValueOrFormulaEdits = true
                 if (pkg.size(part) <= streamThresholdBytes) {
                     val bytes = pkg.bytes(part) ?: continue
                     modified[part] = patchSheetDom(bytes, patch)
@@ -101,7 +106,7 @@ internal object XlsxSheetPatcher {
                 }
             }
 
-            if (modified.isNotEmpty() || streamed.isNotEmpty()) {
+            if (hasValueOrFormulaEdits) {
                 // 2. Force full recalculation on open in workbook.xml.
                 pkg.bytes(mainPart)?.let { wbBytes ->
                     modified[mainPart] = setFullCalcOnLoad(wbBytes)
@@ -238,15 +243,20 @@ internal object XlsxSheetPatcher {
             }
         }
 
-        // Pass 3: apply user cell edits in sorted (row, col) order.
-        val editsByRow = TreeMap<Int, TreeMap<Int, XlsxCellValue>>()
+        // Pass 3: apply user cell edits and style overrides in sorted (row, col) order.
+        val touchedRows = TreeMap<Int, TreeMap<Int, Pair<XlsxCellValue?, Int?>>>()
         for ((k, edit) in patch.edits) {
-            editsByRow.getOrPut(keyRow(k)) { TreeMap() }[keyCol(k)] = edit
+            touchedRows.getOrPut(keyRow(k)) { TreeMap() }[keyCol(k)] = edit to patch.styleOverrides[k]
         }
-        for ((rIdx, colEdits) in editsByRow) {
+        for ((k, styleIdx) in patch.styleOverrides) {
+            if (k !in patch.edits) {
+                touchedRows.getOrPut(keyRow(k)) { TreeMap() }[keyCol(k)] = null to styleIdx
+            }
+        }
+        for ((rIdx, colChanges) in touchedRows) {
             var rowEl = rowElements[rIdx]
             if (rowEl == null) {
-                if (colEdits.values.all { it is XlsxCellValue.Clear }) continue
+                if (colChanges.values.all { (ed, s) -> ed is XlsxCellValue.Clear && s == null }) continue
                 rowEl = XmlDom.createElement(doc, ns, prefix, "row").apply {
                     setAttribute("r", (rIdx + 1).toString())
                 }
@@ -255,10 +265,11 @@ internal object XlsxSheetPatcher {
                 rowElements[rIdx] = rowEl
             }
             val cells = indexRowCells(rowEl, rIdx)
-            for ((cIdx, edit) in colEdits) {
+            for ((cIdx, pair) in colChanges) {
+                val (edit, styleOverride) = pair
                 var cEl = cells[cIdx]
                 if (cEl == null) {
-                    if (edit is XlsxCellValue.Clear) continue
+                    if (edit is XlsxCellValue.Clear && styleOverride == null) continue
                     cEl = XmlDom.createElement(doc, ns, prefix, "c").apply {
                         setAttribute("r", cellRef(rIdx, cIdx))
                     }
@@ -266,7 +277,8 @@ internal object XlsxSheetPatcher {
                     if (after != null) rowEl.insertBefore(cEl, after) else rowEl.appendChild(cEl)
                     cells[cIdx] = cEl
                 }
-                applyEditToCell(doc, rowEl, cEl, edit, ns, prefix)
+                if (styleOverride != null) cEl.setAttribute("s", styleOverride.toString())
+                if (edit != null) applyEditToCell(doc, rowEl, cEl, edit, ns, prefix)
             }
         }
 
@@ -390,6 +402,8 @@ internal object XlsxSheetPatcher {
     internal fun patchSheetStream(input: InputStream, output: OutputStream, patch: SheetPatch) {
         val editsByRow = TreeMap<Int, TreeMap<Int, XlsxCellValue>>()
         for ((k, edit) in patch.edits) editsByRow.getOrPut(keyRow(k)) { TreeMap() }[keyCol(k)] = edit
+        val stylesByRow = TreeMap<Int, TreeMap<Int, Int>>()
+        for ((k, s) in patch.styleOverrides) stylesByRow.getOrPut(keyRow(k)) { TreeMap() }[keyCol(k)] = s
         val cachesByRow = HashMap<Int, HashMap<Int, CachedValue?>>()
         for ((k, cv) in patch.formulaCaches) {
             if (k !in patch.edits) cachesByRow.getOrPut(keyRow(k)) { HashMap() }[keyCol(k)] = cv
@@ -405,8 +419,13 @@ internal object XlsxSheetPatcher {
         var currentRowIdx = -1
         var currentRowNextCol = 0
         var remainingRowEdits: TreeMap<Int, XlsxCellValue>? = null
+        var remainingRowStyles: TreeMap<Int, Int>? = null
         var currentRowCaches: HashMap<Int, CachedValue?>? = null
-        val pendingNewRows = ArrayDeque<Int>(editsByRow.keys)
+        val allNewRowIndices = TreeMap<Int, Boolean>().apply {
+            for (r in editsByRow.keys) put(r, true)
+            for (r in stylesByRow.keys) put(r, true)
+        }
+        val pendingNewRows = ArrayDeque<Int>(allNewRowIndices.keys)
 
         // Track open cell state when inside a cell we might need to rewrite or expand.
         var inCell = false
@@ -424,31 +443,53 @@ internal object XlsxSheetPatcher {
         var inF = false
         var skipDepth = 0
 
+        fun withStyleOverride(attrs: List<Pair<String, String>>, styleOverride: Int?): List<Pair<String, String>> {
+            if (styleOverride == null) return attrs
+            val out = attrs.filter { it.first != "s" }.toMutableList()
+            out.add("s" to styleOverride.toString())
+            return out
+        }
+
         fun flushNewRowsBefore(beforeRowIdx: Int) {
             while (pendingNewRows.isNotEmpty() && pendingNewRows.first() < beforeRowIdx) {
                 val nr = pendingNewRows.removeFirst()
-                val colMap = editsByRow[nr] ?: continue
-                if (colMap.values.all { it is XlsxCellValue.Clear }) continue
+                val colEdits = editsByRow[nr]
+                val colStyles = stylesByRow[nr]
+                val cols = TreeMap<Int, Pair<XlsxCellValue?, Int?>>()
+                colEdits?.forEach { (c, e) -> cols[c] = e to colStyles?.get(c) }
+                colStyles?.forEach { (c, s) -> if (c !in cols) cols[c] = null to s }
+                if (cols.values.all { (ed, s) -> ed is XlsxCellValue.Clear && s == null }) continue
                 w.write("<row r=\"")
                 w.write((nr + 1).toString())
                 w.write("\">")
-                for ((nc, ed) in colMap) {
-                    if (ed is XlsxCellValue.Clear) continue
-                    writeStreamCell(w, cellRef(nr, nc), emptyList(), ed)
+                for ((nc, pair) in cols) {
+                    val (ed, s) = pair
+                    if (ed is XlsxCellValue.Clear && s == null) continue
+                    val attrs = if (s != null) listOf("s" to s.toString()) else emptyList()
+                    writeStreamCell(w, cellRef(nr, nc), attrs, ed ?: XlsxCellValue.Clear)
                 }
                 w.write("</row>")
             }
         }
 
         fun flushNewCellsBefore(beforeCol: Int) {
-            val map = remainingRowEdits ?: return
-            val it = map.entries.iterator()
-            while (it.hasNext()) {
-                val (nc, ed) = it.next()
-                if (nc >= beforeCol) break
-                it.remove()
-                if (ed is XlsxCellValue.Clear) continue
-                writeStreamCell(w, cellRef(currentRowIdx, nc), emptyList(), ed)
+            val eMap = remainingRowEdits
+            val sMap = remainingRowStyles
+            if (eMap == null && sMap == null) return
+            while (true) {
+                val nextE = eMap?.takeIf { it.isNotEmpty() }?.firstKey()?.takeIf { it < beforeCol }
+                val nextS = sMap?.takeIf { it.isNotEmpty() }?.firstKey()?.takeIf { it < beforeCol }
+                val nc = when {
+                    nextE != null && nextS != null -> minOf(nextE, nextS)
+                    nextE != null -> nextE
+                    nextS != null -> nextS
+                    else -> break
+                }
+                val ed = eMap?.remove(nc)
+                val s = sMap?.remove(nc)
+                if (ed is XlsxCellValue.Clear && s == null) continue
+                val attrs = if (s != null) listOf("s" to s.toString()) else emptyList()
+                writeStreamCell(w, cellRef(currentRowIdx, nc), attrs, ed ?: XlsxCellValue.Clear)
             }
         }
 
@@ -476,6 +517,7 @@ internal object XlsxSheetPatcher {
                         currentRowIdx = rIdx
                         currentRowNextCol = 0
                         remainingRowEdits = editsByRow[rIdx]?.let { TreeMap(it) }
+                        remainingRowStyles = stylesByRow[rIdx]?.let { TreeMap(it) }
                         currentRowCaches = cachesByRow[rIdx]
                         writeStartTag(w, p)
                     } else if (inSheetData && currentRowIdx >= 0 && name == "c") {
@@ -487,10 +529,11 @@ internal object XlsxSheetPatcher {
                         cellRefStr = rawRef ?: cellRef(cellRow, cellCol)
                         flushNewCellsBefore(cellCol)
                         val ed = remainingRowEdits?.remove(cellCol)
+                        val styleOv = remainingRowStyles?.remove(cellCol)
                         val hasCache = currentRowCaches?.containsKey(cellCol) == true
                         val cacheVal = currentRowCaches?.get(cellCol)
                         inCell = true
-                        cellAttrs = collectAttrs(p)
+                        cellAttrs = withStyleOverride(collectAttrs(p), styleOv)
                         cellEdit = ed
                         cellCacheUpdate = hasCache to cacheVal
                         cellHasSharedFormula = false
@@ -502,8 +545,12 @@ internal object XlsxSheetPatcher {
                         if (ed != null) {
                             skipDepth = 1
                         } else if (hasCache || brokenGroups.isNotEmpty()) {
-                            rawCellBuf = StringBuilder(128).also { appendStartTag(it, p) }
+                            rawCellBuf = StringBuilder(128).also { appendStartTagWithAttrs(it, p, cellAttrs) }
                             skipDepth = 1
+                        } else if (styleOv != null) {
+                            val sb = StringBuilder(64)
+                            appendStartTagWithAttrs(sb, p, cellAttrs)
+                            w.write(sb.toString())
                         } else {
                             // Fast verbatim copy of untouched cell (still watch for shared masters!).
                             writeStartTag(w, p)
@@ -576,6 +623,7 @@ internal object XlsxSheetPatcher {
                         if (inSheetData && name == "row") {
                             flushNewCellsBefore(Int.MAX_VALUE)
                             remainingRowEdits = null
+                            remainingRowStyles = null
                             currentRowCaches = null
                             w.write("</row>")
                         } else if (inSheetData && name == "sheetData") {
@@ -687,6 +735,19 @@ internal object XlsxSheetPatcher {
             out.add(qName to p.getAttributeValue(i))
         }
         return out
+    }
+
+    private fun appendStartTagWithAttrs(sb: StringBuilder, p: XmlPullParser, attrs: List<Pair<String, String>>) {
+        sb.append('<')
+        val prefix = p.prefix
+        if (!prefix.isNullOrEmpty()) sb.append(prefix).append(':')
+        sb.append(p.name)
+        for ((k, v) in attrs) {
+            sb.append(' ').append(k).append("=\"")
+            appendXmlAttr(sb, v)
+            sb.append('"')
+        }
+        sb.append('>')
     }
 
     private fun writeStartTag(w: BufferedWriter, p: XmlPullParser) {
