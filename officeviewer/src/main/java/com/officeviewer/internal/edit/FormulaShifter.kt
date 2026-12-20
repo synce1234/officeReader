@@ -61,6 +61,51 @@ internal object FormulaShifter {
         return if (changed) out.toString() else formula
     }
 
+    /**
+     * Offsets relative cell references in an Excel formula (with or without leading `=`) by
+     * ([dRow], [dCol]), respecting `$` absolute locks — used to expand shared formula followers.
+     */
+    fun offsetRelative(formula: String, dRow: Int, dCol: Int): String {
+        if (formula.isEmpty() || (dRow == 0 && dCol == 0)) return formula
+        val out = StringBuilder(formula.length + 8)
+        var i = 0
+        var changed = false
+        while (i < formula.length) {
+            val ch = formula[i]
+            if (ch == '"') {
+                out.append(ch)
+                i++
+                while (i < formula.length) {
+                    val c = formula[i++]
+                    out.append(c)
+                    if (c == '"') {
+                        if (i < formula.length && formula[i] == '"') out.append(formula[i++]) else break
+                    }
+                }
+                continue
+            }
+            if ((ch == '$' || ch in 'A'..'Z' || ch in 'a'..'z') && !isIdentPrev(formula, i)) {
+                val r = parseRef(formula, i)
+                if (r != null && !isFollowedByCallOrSheet(formula, r.end)) {
+                    val newRow = if (r.rowAbs) r.row else r.row + dRow
+                    val newCol = if (r.colAbs) r.col else r.col + dCol
+                    val rewritten = if (newRow < 0 || newCol < 0 || newRow >= SheetBuilder.MAX_ROWS || newCol >= SheetBuilder.MAX_COLS) {
+                        "#REF!"
+                    } else {
+                        r.format(newCol = newCol, newRow = newRow)
+                    }
+                    if (rewritten != formula.substring(i, r.end)) changed = true
+                    out.append(rewritten)
+                    i = r.end
+                    continue
+                }
+            }
+            out.append(ch)
+            i++
+        }
+        return if (changed) out.toString() else formula
+    }
+
     private class ParsedRef(
         val colAbs: Boolean,
         val col: Int, // 0-based

@@ -1,0 +1,270 @@
+package com.officeviewer
+
+import com.officeviewer.internal.OpcPackage
+import com.officeviewer.internal.edit.XmlDom
+import com.officeviewer.internal.xlsx.XlsxEditSession
+import com.officeviewer.internal.xlsx.XlsxParser
+import com.officeviewer.model.CellKind
+import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.Workbook
+import com.officeviewer.ui.OfficeEditState
+import com.officeviewer.ui.SaveResult
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+class XlsxEditTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun buildZip(name: String, parts: Map<String, ByteArray>): File {
+        val file = File(tmp.root, name)
+        ZipOutputStream(FileOutputStream(file)).use { zos ->
+            for ((path, bytes) in parts) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+        return file
+    }
+
+    private fun readZipPart(file: File, path: String): ByteArray? =
+        ZipFile(file).use { z -> z.getEntry(path)?.let { z.getInputStream(it).readBytes() } }
+
+    private fun sampleWorkbookParts(sheetXml: String): LinkedHashMap<String, ByteArray> {
+        val parts = LinkedHashMap<String, ByteArray>()
+        parts["[Content_Types].xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+  <Override PartName="/xl/calcChain.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml"/>
+  <Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>
+</Types>""".toByteArray()
+        parts["_rels/.rels"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>""".toByteArray()
+        parts["xl/workbook.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Bán hàng" sheetId="1" r:id="rId1"/></sheets>
+  <calcPr calcId="191029"/>
+</workbook>""".toByteArray()
+        parts["xl/_rels/workbook.xml.rels"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain" Target="calcChain.xml"/>
+</Relationships>""".toByteArray()
+        parts["xl/styles.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0"/></numFmts>
+  <fonts count="2">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FF107C41"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="2">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+  </fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellXfs count="3">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1"/>
+    <xf numFmtId="164" fontId="1" fillId="0" borderId="0" applyFont="1" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>""".toByteArray()
+        parts["xl/sharedStrings.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2">
+  <si><t>Sản phẩm</t></si>
+  <si><t>Bút bi</t></si>
+</sst>""".toByteArray()
+        parts["xl/calcChain.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><c r="E2" i="1"/></calcChain>""".toByteArray()
+        parts["xl/worksheets/sheet1.xml"] = sheetXml.toByteArray()
+        // Untouched binary/XML/macro/chart/pivot/customXml parts that MUST survive byte-for-byte.
+        parts["xl/media/image1.png"] = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3, 4, 5)
+        parts["xl/charts/chart1.xml"] = "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:custom/></c:chartSpace>".toByteArray()
+        parts["xl/vbaProject.bin"] = byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 9, 8, 7, 6)
+        parts["xl/pivotTables/pivotTable1.xml"] = "<pivotTableDefinition name=\"PT1\"/>".toByteArray()
+        parts["customXml/item1.xml"] = "<customMeta version=\"42\"/>".toByteArray()
+        return parts
+    }
+
+    private fun openXlsxState(file: File, streamThresholdBytes: Long = Long.MAX_VALUE): OfficeEditState {
+        val baseline = File.createTempFile("test_base_", ".xlsx", tmp.root)
+        file.copyTo(baseline, overwrite = true)
+        val parsed = OpcPackage(file).use { pkg -> XlsxParser(pkg, pkg.mainPart()!!).parseEditable() }
+        val session = XlsxEditSession(parsed, baseline, streamThresholdBytes)
+        return OfficeEditState(enabled = true).apply {
+            attach(session, file = file, uri = null, fileName = file.name, overwriteAllowed = true, appCacheDir = tmp.root)
+        }
+    }
+
+    @Test
+    fun editCellsPreservesUntouchedPartsStylesAndCleansCalcChain() = runBlocking {
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" customAttr="keep-me">
+  <sheetData>
+    <row r="1"><c r="A1" t="s" s="1"><v>0</v></c><c r="B1" s="1"><v>10</v></c><c r="C1" s="2"><v>5000</v></c><c r="D1" s="2"><f>B1*C1</f><v>50000</v></c></row>
+    <row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" t="b"><v>0</v></c><c r="C2"><f>VLOOKUP(A2,A1:B2,2,FALSE)</f><v>STALE_OLD</v></c></row>
+  </sheetData>
+  <extLst><ext uri="{1234-KEEP}"><custom/></ext></extLst>
+</worksheet>"""
+        val originalParts = sampleWorkbookParts(sheetXml)
+        val file = buildZip("test.xlsx", originalParts)
+        val state = openXlsxState(file)
+
+        assertTrue(state.isEditable)
+        assertEquals(OfficeFormat.XLSX, state.format)
+        assertEquals("Sản phẩm", state.rawCell(0, 0, 0))
+        assertEquals("5000", state.rawCell(0, 0, 2))
+        assertEquals("=B1*C1", state.rawCell(0, 0, 3))
+
+        // Edit text with leading/trailing spaces (inlineStr + xml:space="preserve"), number, bool, formula, and new row.
+        assertTrue(state.setCell(0, 0, 0, "  Tên hàng mới  "))
+        assertTrue(state.setCell(0, 0, 1, "20"))
+        assertTrue(state.setCell(0, 1, 1, "TRUE"))
+        assertTrue(state.setCell(0, 2, 0, "00123")) // Leading zero stays text!
+        assertTrue(state.setCell(0, 2, 1, "=D1+500"))
+
+        // Live recalculation preserves style (#,##0 bold green on D1 -> "100,000").
+        val live = (state.document as Workbook).sheets[0]
+        assertEquals("100,000", live.cell(0, 3)?.text)
+        assertTrue(live.cell(0, 3)!!.style.bold)
+        assertEquals("100500", live.cell(2, 1)?.text)
+
+        assertEquals(SaveResult.Saved, state.saveTo(file))
+        assertFalse(state.isDirty)
+
+        // 1. All untouched parts survived byte-for-byte!
+        for (p in listOf("xl/media/image1.png", "xl/charts/chart1.xml", "xl/vbaProject.bin", "xl/pivotTables/pivotTable1.xml", "customXml/item1.xml", "xl/styles.xml")) {
+            assertArrayEquals("Part $p changed!", originalParts[p], readZipPart(file, p))
+        }
+
+        // 2. calcChain.xml deleted along with its relationship and Content_Types override!
+        assertNull(readZipPart(file, "xl/calcChain.xml"))
+        val wbRelsText = String(readZipPart(file, "xl/_rels/workbook.xml.rels")!!)
+        assertFalse(wbRelsText.contains("calcChain"))
+        val ctText = String(readZipPart(file, "[Content_Types].xml")!!)
+        assertFalse(ctText.contains("calcChain"))
+
+        // 3. workbook.xml sets fullCalcOnLoad="1"!
+        val wbDoc = XmlDom.parse(readZipPart(file, "xl/workbook.xml")!!)
+        val calcPr = XmlDom.firstChild(wbDoc.documentElement, "calcPr")
+        assertNotNull(calcPr)
+        assertEquals("1", calcPr!!.getAttribute("fullCalcOnLoad"))
+
+        // 4. sheet1.xml preserves customAttr, extLst, style `s`, inlineStr xml:space="preserve", and clears stale VLOOKUP <v>!
+        val s1Text = String(readZipPart(file, "xl/worksheets/sheet1.xml")!!)
+        assertTrue(s1Text.contains("customAttr=\"keep-me\""))
+        assertTrue(s1Text.contains("{1234-KEEP}"))
+        assertTrue(s1Text.contains("t=\"inlineStr\""))
+        assertTrue(s1Text.contains("xml:space=\"preserve\""))
+        assertFalse("Stale VLOOKUP cached <v> should be stripped", s1Text.contains("STALE_OLD"))
+        assertTrue("VLOOKUP formula must remain intact", s1Text.contains("VLOOKUP(A2,A1:B2,2,FALSE)"))
+
+        // 5. Reopen via OfficeReader matches completely!
+        val reopened = (OfficeReader.read(file) as Workbook).sheets[0]
+        assertEquals("  Tên hàng mới  ", reopened.cell(0, 0)?.text)
+        assertTrue(reopened.cell(0, 0)!!.style.bold)
+        assertEquals("20", reopened.cell(0, 1)?.text)
+        assertEquals("100,000", reopened.cell(0, 3)?.text)
+        assertTrue(reopened.cell(0, 3)!!.style.bold)
+        assertEquals(CellKind.BOOLEAN, reopened.cell(1, 1)?.kind)
+        assertEquals("TRUE", reopened.cell(1, 1)?.text)
+        assertEquals(CellKind.TEXT, reopened.cell(2, 0)?.kind)
+        assertEquals("00123", reopened.cell(2, 0)?.text)
+        assertEquals("100500", reopened.cell(2, 1)?.text)
+
+        // 6. Undo all edits + save restores original values cleanly (immutable baseline snapshot works!).
+        repeat(5) { assertTrue(state.undo()) }
+        assertEquals(SaveResult.Saved, state.saveTo(file))
+        val reverted = (OfficeReader.read(file) as Workbook).sheets[0]
+        assertEquals("Sản phẩm", reverted.cell(0, 0)?.text)
+        assertEquals("50,000", reverted.cell(0, 3)?.text)
+        assertNull(reverted.cell(2, 0))
+    }
+
+    @Test
+    fun editingSharedFormulaMasterExpandsFollowersWithoutLoss() = runBlocking {
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1"><v>2</v></c><c r="B1"><v>100</v></c><c r="C1"><f t="shared" ref="C1:C3" si="0">A1*B1</f><v>200</v></c></row>
+    <row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>100</v></c><c r="C2"><f t="shared" si="0"/><v>300</v></c></row>
+    <row r="3"><c r="A3"><v>4</v></c><c r="B3"><v>100</v></c><c r="C3"><f t="shared" si="0"/><v>400</v></c></row>
+  </sheetData>
+</worksheet>"""
+        val fileDom = buildZip("shared_dom.xlsx", sampleWorkbookParts(sheetXml))
+        val fileStream = buildZip("shared_stream.xlsx", sampleWorkbookParts(sheetXml))
+
+        // Verify BOTH DOM patcher AND Streaming patcher (threshold = 0) handle shared formula expansion identically!
+        for ((file, threshold) in listOf(fileDom to Long.MAX_VALUE, fileStream to 0L)) {
+            val state = openXlsxState(file, streamThresholdBytes = threshold)
+            // Follower C2 and C3 show expanded formulas in Formula Bar!
+            assertEquals("=A2*B2", state.rawCell(0, 1, 2))
+            assertEquals("=A3*B3", state.rawCell(0, 2, 2))
+
+            // Overwrite master C1 with a plain number AND update A2 -> 10.
+            assertTrue(state.setCell(0, 0, 2, "999"))
+            assertTrue(state.setCell(0, 1, 0, "10"))
+            assertEquals(SaveResult.Saved, state.saveTo(file))
+
+            val sXml = String(readZipPart(file, "xl/worksheets/sheet1.xml")!!)
+            assertFalse("Dangling shared formula si=0 should be expanded", sXml.contains("si=\"0\""))
+            assertTrue("Follower C2 should have explicit formula A2*B2", sXml.contains("<f>A2*B2</f>"))
+            assertTrue("Follower C3 should have explicit formula A3*B3", sXml.contains("<f>A3*B3</f>"))
+
+            val reopened = (OfficeReader.read(file) as Workbook).sheets[0]
+            assertEquals("999", reopened.cell(0, 2)?.text)
+            assertEquals("1000", reopened.cell(1, 2)?.text)
+            assertEquals("400", reopened.cell(2, 2)?.text)
+        }
+    }
+
+    @Test
+    fun realSampleMauExcelRoundTripPreservesChartsAndStyles() = runBlocking {
+        val sample = File("../sample/src/main/assets/samples/mau_excel.xlsx")
+        if (!sample.exists()) return@runBlocking
+        val copy = File(tmp.root, "mau_excel.xlsx")
+        sample.copyTo(copy, overwrite = true)
+
+        val before = OfficeReader.read(copy) as Workbook
+        val beforeSheets = before.sheets.size
+        val beforeCharts = before.sheets.sumOf { it.charts.size }
+
+        val opened = OfficeReader.readEditable(copy, workDir = tmp.root)
+        assertNotNull(opened.session)
+        val state = OfficeEditState(enabled = true)
+        state.attach(opened.session, file = copy, uri = null, fileName = copy.name, overwriteAllowed = true, appCacheDir = tmp.root)
+
+        assertTrue(state.setCell(0, 0, 0, "Tiêu đề đã sửa"))
+        assertEquals(SaveResult.Saved, state.saveTo(copy))
+        state.detach()
+
+        val after = OfficeReader.read(copy) as Workbook
+        assertEquals(beforeSheets, after.sheets.size)
+        assertEquals(beforeCharts, after.sheets.sumOf { it.charts.size })
+        assertEquals("Tiêu đề đã sửa", after.sheets[0].cell(0, 0)?.text)
+    }
+}

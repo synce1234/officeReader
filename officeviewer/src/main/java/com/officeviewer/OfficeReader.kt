@@ -13,6 +13,7 @@ import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ppt.PptParser
 import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.internal.xls.XlsParser
+import com.officeviewer.internal.xlsx.XlsxEditSession
 import com.officeviewer.internal.xlsx.XlsxParser
 import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.internal.FormatSniffer
@@ -111,11 +112,16 @@ object OfficeReader {
         val fileName: String?,
     )
 
-    internal fun readEditable(file: File, password: String? = null, progress: ReadProgress? = null): OpenedDocument =
-        readFileEditable(file, password, progress, file.name, null, workingFile = null)
+    internal fun readEditable(
+        file: File,
+        password: String? = null,
+        progress: ReadProgress? = null,
+        workDir: File? = null,
+    ): OpenedDocument = readFileEditable(file, password, progress, file.name, null, workingFile = null, workDir = workDir)
 
     internal fun readEditable(context: Context, uri: Uri, password: String? = null, progress: ReadProgress? = null): OpenedDocument {
-        if (uri.scheme == "file") uri.path?.let { return readEditable(File(it), password, progress) }
+        val workDir = File(context.cacheDir, "office_edit").apply { mkdirs() }
+        if (uri.scheme == "file") uri.path?.let { return readEditable(File(it), password, progress, workDir) }
         val input = try {
             context.contentResolver.openInputStream(uri)
         } catch (e: IOException) {
@@ -135,7 +141,6 @@ object OfficeReader {
         } catch (_: Exception) {
             null
         }
-        val workDir = File(context.cacheDir, "office_edit").apply { mkdirs() }
         val tmp = File.createTempFile("work_", ".tmp", workDir)
         var keepWorking = false
         try {
@@ -144,7 +149,7 @@ object OfficeReader {
             } catch (e: IOException) {
                 throw OfficeReadException("Cannot copy the file: ${e.message}", e, Reason.CANNOT_OPEN)
             }
-            val opened = readFileEditable(tmp, password, progress, name, mime, workingFile = tmp)
+            val opened = readFileEditable(tmp, password, progress, name, mime, workingFile = tmp, workDir = workDir)
             keepWorking = opened.session != null
             return opened
         } finally {
@@ -159,6 +164,7 @@ object OfficeReader {
         name: String?,
         mime: String?,
         workingFile: File?,
+        workDir: File?,
     ): OpenedDocument {
         val text = textTable(name, mime)
         val head = ByteArray(HEAD_BYTES)
@@ -172,7 +178,20 @@ object OfficeReader {
         if (n < (if (text != null) 1 else 8)) throw OfficeReadException("The file is empty or too short", reason = Reason.EMPTY)
         val isZip = n >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()
         val isOle = n >= 8 && head.copyOf(8).contentEquals(OLE_MAGIC)
-        if (!isZip && !isOle && text != null && FormatSniffer.isText(head.copyOf(n))) {
+        if (isZip) {
+            return try {
+                readPackageEditable(file, progress, name, workingFile, workDir)
+            } catch (e: OfficeReadException) {
+                throw e
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                throw OfficeReadException("The file is too large to open", e, Reason.TOO_LARGE)
+            } catch (e: Exception) {
+                throw OfficeReadException("The file is damaged or not supported: ${e.message}", e, Reason.DAMAGED)
+            }
+        }
+        if (!isOle && text != null && FormatSniffer.isText(head.copyOf(n))) {
             return try {
                 val parsed = CsvParser(file, name.orEmpty().substringBeforeLast('.'), text.separator, progress).parseEditable()
                 val session = CsvEditSession(parsed.workbook.sheets.single(), parsed.meta, parsed.rawOverrides, workingFile)
@@ -188,6 +207,37 @@ object OfficeReader {
             }
         }
         return OpenedDocument(readFile(file, password, progress, name, mime), session = null, fileName = name)
+    }
+
+    private fun readPackageEditable(
+        file: File,
+        progress: ReadProgress?,
+        name: String?,
+        workingFile: File?,
+        workDir: File?,
+    ): OpenedDocument = OpcPackage(file).use { pkg ->
+        val main = pkg.mainPart()
+        when {
+            main == null -> {
+                val actual = FormatSniffer.sniffZip(pkg)
+                throw OfficeReadException("Not an Office document ($actual)", null, Reason.NOT_OFFICE, actual)
+            }
+            main.startsWith("xl/") -> {
+                val parsed = XlsxParser(pkg, main, progress).parseEditable()
+                // Always keep an immutable baseline snapshot so consecutive saves and Undo-after-Save never read a mutated file.
+                val baseline = workingFile ?: run {
+                    val dir = (workDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")).apply { mkdirs() }
+                    File.createTempFile("work_", ".xlsx", dir).also { copy ->
+                        file.inputStream().use { src -> copy.outputStream().use { out -> src.copyTo(out) } }
+                    }
+                }
+                val session = XlsxEditSession(parsed, baseline)
+                OpenedDocument(session.document, session, name)
+            }
+            main.startsWith("word/") -> OpenedDocument(DocxParser(pkg, main).parse(), session = null, fileName = name)
+            main.startsWith("ppt/") -> OpenedDocument(PptxParser(pkg, main).parse(), session = null, fileName = name)
+            else -> throw OfficeReadException("Unsupported Office package: $main", reason = Reason.NOT_OFFICE)
+        }
     }
 
     private fun readFile(file: File, password: String?, progress: ReadProgress?, name: String?, mime: String?): OfficeDocument {

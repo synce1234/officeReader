@@ -1,0 +1,794 @@
+package com.officeviewer.internal.xlsx
+
+import com.officeviewer.internal.OpcPackage
+import com.officeviewer.internal.SheetBuilder
+import com.officeviewer.internal.edit.FormulaShifter
+import com.officeviewer.internal.edit.OpcPatcher
+import com.officeviewer.internal.edit.XmlDom
+import com.officeviewer.internal.xml.Xml
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedWriter
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.OutputStreamWriter
+import java.math.BigDecimal
+import java.util.TreeMap
+
+/** Value to write into a single XLSX cell during surgical patching. */
+internal sealed interface XlsxCellValue {
+    data object Clear : XlsxCellValue
+    data class Text(val text: String) : XlsxCellValue
+    data class Number(val value: Double) : XlsxCellValue
+    data class Bool(val value: Boolean) : XlsxCellValue
+    data class Formula(val expr: String, val cached: CachedValue? = null) : XlsxCellValue
+}
+
+/** Optional freshly evaluated `<v>` cache for a formula cell; null omits `<v>` so Excel recalculates. */
+internal sealed interface CachedValue {
+    data class Num(val value: Double) : CachedValue
+    data class Bool(val value: Boolean) : CachedValue
+    data class Str(val value: String) : CachedValue
+    data class Err(val code: String) : CachedValue
+}
+
+/** Per-sheet surgical patch instructions. */
+internal class SheetPatch(
+    /** User-edited cells keyed by `(row shl 20) or col`. */
+    val edits: Map<Long, XlsxCellValue>,
+    /**
+     * Unedited formula cells whose cached `<v>` should be updated (non-null) or cleared (null)
+     * after cells in this sheet changed.
+     */
+    val formulaCaches: Map<Long, CachedValue?>,
+)
+
+/**
+ * Surgically patches modified worksheets, `xl/workbook.xml` (`fullCalcOnLoad="1"`), and removes
+ * `calcChain.xml` (+ its `.rels` and `[Content_Types].xml` Override) while copying all untouched
+ * OOXML ZIP parts byte-for-byte.
+ */
+internal object XlsxSheetPatcher {
+    const val DEFAULT_STREAM_THRESHOLD_BYTES = 4L * 1024 * 1024
+
+    fun cellKey(row: Int, col: Int): Long = (row.toLong() shl 20) or (col.toLong() and 0xFFFFFL)
+    fun keyRow(k: Long): Int = (k ushr 20).toInt()
+    fun keyCol(k: Long): Int = (k and 0xFFFFFL).toInt()
+
+    fun cellRef(row: Int, col: Int): String {
+        val sb = StringBuilder(8)
+        var n = col + 1
+        while (n > 0) {
+            n--
+            sb.append(('A'.code + (n % 26)).toChar())
+            n /= 26
+        }
+        sb.reverse()
+        sb.append(row + 1)
+        return sb.toString()
+    }
+
+    fun formatXmlNumber(v: Double): String {
+        if (v == 0.0) return "0"
+        val bd = BigDecimal.valueOf(v).stripTrailingZeros()
+        val plain = bd.toPlainString()
+        // Use plain notation for ordinary numbers, scientific for very large/small magnitudes.
+        return if (plain.length <= 18) plain else v.toString()
+    }
+
+    fun save(
+        sourceZip: File,
+        targetZip: File,
+        mainPart: String,
+        sheetPatches: Map<String, SheetPatch>,
+        streamThresholdBytes: Long = DEFAULT_STREAM_THRESHOLD_BYTES,
+    ) {
+        val modified = HashMap<String, ByteArray>()
+        val streamed = HashMap<String, (InputStream, OutputStream) -> Unit>()
+        val deleted = HashSet<String>()
+
+        OpcPackage(sourceZip).use { pkg ->
+            // 1. Patch each modified worksheet (DOM for normal sheets, streaming for very large sheets).
+            for ((part, patch) in sheetPatches) {
+                if (patch.edits.isEmpty() && patch.formulaCaches.isEmpty()) continue
+                if (pkg.size(part) <= streamThresholdBytes) {
+                    val bytes = pkg.bytes(part) ?: continue
+                    modified[part] = patchSheetDom(bytes, patch)
+                } else {
+                    streamed[part] = { input, output -> patchSheetStream(input, output, patch) }
+                }
+            }
+
+            if (modified.isNotEmpty() || streamed.isNotEmpty()) {
+                // 2. Force full recalculation on open in workbook.xml.
+                pkg.bytes(mainPart)?.let { wbBytes ->
+                    modified[mainPart] = setFullCalcOnLoad(wbBytes)
+                }
+
+                // 3. Remove calcChain.xml, its relationship in workbook.xml.rels, and its [Content_Types].xml override.
+                val calcChain = pkg.relByType(mainPart, "/calcChain")
+                    ?: if (pkg.has("xl/calcChain.xml")) "xl/calcChain.xml" else null
+                if (calcChain != null) {
+                    deleted.add(calcChain)
+                    val wbRels = OpcPatcher.relsPathFor(mainPart)
+                    pkg.bytes(wbRels)?.let { relsBytes ->
+                        val relsDoc = XmlDom.parse(relsBytes)
+                        if (OpcPatcher.removeRelationshipToPart(relsDoc, mainPart, calcChain)) {
+                            modified[wbRels] = XmlDom.serialize(relsDoc)
+                        }
+                    }
+                    pkg.bytes("[Content_Types].xml")?.let { ctBytes ->
+                        val ctDoc = XmlDom.parse(ctBytes)
+                        if (OpcPatcher.removeContentTypeOverride(ctDoc, calcChain)) {
+                            modified["[Content_Types].xml"] = XmlDom.serialize(ctDoc)
+                        }
+                    }
+                }
+            }
+        }
+
+        OpcPatcher.patch(sourceZip, targetZip, modified, deleted, streamed)
+    }
+
+    // ---------------------------------------------------------------------- workbook.xml
+
+    private val AFTER_CALC_PR = setOf(
+        "oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes",
+        "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst",
+    )
+
+    internal fun setFullCalcOnLoad(wbBytes: ByteArray): ByteArray {
+        val doc = XmlDom.parse(wbBytes)
+        val root = doc.documentElement ?: return wbBytes
+        val existing = XmlDom.firstChild(root, "calcPr")
+        val calcPr = if (existing != null) {
+            existing
+        } else {
+            val created = XmlDom.createElement(doc, root.namespaceURI, root.prefix, "calcPr")
+            val before = XmlDom.childElements(root).firstOrNull { XmlDom.localNameOf(it) in AFTER_CALC_PR }
+            if (before != null) root.insertBefore(created, before) else root.appendChild(created)
+            created
+        }
+        calcPr.setAttribute("fullCalcOnLoad", "1")
+        return XmlDom.serialize(doc)
+    }
+
+    // ---------------------------------------------------------------------- DOM worksheet patcher
+
+    private class SharedMaster(val row: Int, val col: Int, val expr: String)
+
+    internal fun patchSheetDom(sheetBytes: ByteArray, patch: SheetPatch): ByteArray {
+        val doc = XmlDom.parse(sheetBytes)
+        val root = doc.documentElement ?: return sheetBytes
+        val ns = root.namespaceURI ?: XmlDom.SSML_NS
+        val prefix = root.prefix
+        val sheetData = XmlDom.firstChild(root, "sheetData") ?: run {
+            val created = XmlDom.createElement(doc, ns, prefix, "sheetData")
+            root.appendChild(created)
+            created
+        }
+
+        // Pass 1: index existing rows and detect any shared formula master that is being edited/cleared.
+        val rowElements = TreeMap<Int, Element>()
+        val masters = HashMap<String, SharedMaster>()
+        val brokenGroups = HashSet<String>()
+        var lastRowIdx = -1
+        for (rowEl in XmlDom.childElements(sheetData, "row")) {
+            val rIdx = (rowEl.getAttribute("r").toIntOrNull() ?: (lastRowIdx + 2)) - 1
+            lastRowIdx = rIdx
+            rowElements[rIdx] = rowEl
+            var nextCol = 0
+            for (cEl in XmlDom.childElements(rowEl, "c")) {
+                val (cr, cc) = parseCellCoord(cEl, rIdx, nextCol)
+                nextCol = cc + 1
+                val fEl = XmlDom.firstChild(cEl, "f") ?: continue
+                if (fEl.getAttribute("t") == "shared") {
+                    val si = fEl.getAttribute("si")
+                    val ref = fEl.getAttribute("ref")
+                    val body = fEl.textContent.orEmpty()
+                    if (si.isNotEmpty() && ref.isNotEmpty() && body.isNotEmpty()) {
+                        masters[si] = SharedMaster(cr, cc, body)
+                        if (cellKey(cr, cc) in patch.edits) brokenGroups.add(si)
+                    }
+                }
+            }
+        }
+
+        // Expand followers of any broken shared formula group so no downstream formulas are lost.
+        if (brokenGroups.isNotEmpty()) {
+            for ((rIdx, rowEl) in rowElements) {
+                var nextCol = 0
+                for (cEl in XmlDom.childElements(rowEl, "c")) {
+                    val (cr, cc) = parseCellCoord(cEl, rIdx, nextCol)
+                    nextCol = cc + 1
+                    val key = cellKey(cr, cc)
+                    if (key in patch.edits) continue
+                    val fEl = XmlDom.firstChild(cEl, "f") ?: continue
+                    if (fEl.getAttribute("t") != "shared") continue
+                    val si = fEl.getAttribute("si")
+                    if (si !in brokenGroups) continue
+                    val master = masters[si] ?: continue
+                    val expanded = FormulaShifter.offsetRelative(master.expr, cr - master.row, cc - master.col)
+                    fEl.removeAttribute("t")
+                    fEl.removeAttribute("si")
+                    fEl.removeAttribute("ref")
+                    fEl.textContent = expanded
+                    if (needsXmlSpacePreserve(expanded)) XmlDom.setXmlSpacePreserve(fEl)
+                }
+            }
+        }
+
+        // Pass 2: update/clear stale cached <v> on untouched formula cells.
+        if (patch.formulaCaches.isNotEmpty()) {
+            val cacheByRow = HashMap<Int, ArrayList<Pair<Int, CachedValue?>>>()
+            for ((k, cv) in patch.formulaCaches) {
+                if (k in patch.edits) continue
+                cacheByRow.getOrPut(keyRow(k)) { ArrayList() }.add(keyCol(k) to cv)
+            }
+            for ((rIdx, list) in cacheByRow) {
+                val rowEl = rowElements[rIdx] ?: continue
+                val cells = indexRowCells(rowEl, rIdx)
+                for ((cIdx, cv) in list) {
+                    val cEl = cells[cIdx] ?: continue
+                    if (XmlDom.firstChild(cEl, "f") == null) continue
+                    applyCachedValue(doc, cEl, cv, ns, prefix)
+                }
+            }
+        }
+
+        // Pass 3: apply user cell edits in sorted (row, col) order.
+        val editsByRow = TreeMap<Int, TreeMap<Int, XlsxCellValue>>()
+        for ((k, edit) in patch.edits) {
+            editsByRow.getOrPut(keyRow(k)) { TreeMap() }[keyCol(k)] = edit
+        }
+        for ((rIdx, colEdits) in editsByRow) {
+            var rowEl = rowElements[rIdx]
+            if (rowEl == null) {
+                if (colEdits.values.all { it is XlsxCellValue.Clear }) continue
+                rowEl = XmlDom.createElement(doc, ns, prefix, "row").apply {
+                    setAttribute("r", (rIdx + 1).toString())
+                }
+                val after = rowElements.higherEntry(rIdx)?.value
+                if (after != null) sheetData.insertBefore(rowEl, after) else sheetData.appendChild(rowEl)
+                rowElements[rIdx] = rowEl
+            }
+            val cells = indexRowCells(rowEl, rIdx)
+            for ((cIdx, edit) in colEdits) {
+                var cEl = cells[cIdx]
+                if (cEl == null) {
+                    if (edit is XlsxCellValue.Clear) continue
+                    cEl = XmlDom.createElement(doc, ns, prefix, "c").apply {
+                        setAttribute("r", cellRef(rIdx, cIdx))
+                    }
+                    val after = cells.higherEntry(cIdx)?.value
+                    if (after != null) rowEl.insertBefore(cEl, after) else rowEl.appendChild(cEl)
+                    cells[cIdx] = cEl
+                }
+                applyEditToCell(doc, rowEl, cEl, edit, ns, prefix)
+            }
+        }
+
+        return XmlDom.serialize(doc)
+    }
+
+    private fun parseCellCoord(cEl: Element, rowIdx: Int, fallbackCol: Int): Pair<Int, Int> {
+        val ref = cEl.getAttribute("r")
+        if (ref.isNotEmpty()) SheetBuilder.parseRef(ref)?.let { return it }
+        return rowIdx to fallbackCol
+    }
+
+    private fun indexRowCells(rowEl: Element, rowIdx: Int): TreeMap<Int, Element> {
+        val map = TreeMap<Int, Element>()
+        var nextCol = 0
+        for (cEl in XmlDom.childElements(rowEl, "c")) {
+            val (_, cc) = parseCellCoord(cEl, rowIdx, nextCol)
+            nextCol = cc + 1
+            map[cc] = cEl
+        }
+        return map
+    }
+
+    private fun applyEditToCell(
+        doc: Document,
+        rowEl: Element,
+        cEl: Element,
+        edit: XlsxCellValue,
+        ns: String,
+        prefix: String?,
+    ) {
+        // Keep `s` (style index) and any unknown attributes completely intact!
+        XmlDom.removeChildren(cEl, "f")
+        XmlDom.removeChildren(cEl, "v")
+        XmlDom.removeChildren(cEl, "is")
+        val extLst = XmlDom.firstChild(cEl, "extLst")
+        fun insertChild(el: Element) {
+            if (extLst != null) cEl.insertBefore(el, extLst) else cEl.appendChild(el)
+        }
+
+        when (edit) {
+            XlsxCellValue.Clear -> {
+                cEl.removeAttribute("t")
+                if (!cEl.hasAttribute("s") && extLst == null) rowEl.removeChild(cEl)
+            }
+            is XlsxCellValue.Text -> {
+                cEl.setAttribute("t", "inlineStr")
+                val isEl = XmlDom.createElement(doc, ns, prefix, "is")
+                val tEl = XmlDom.createElement(doc, ns, prefix, "t")
+                XmlDom.setXmlSpacePreserve(tEl)
+                tEl.textContent = edit.text
+                isEl.appendChild(tEl)
+                insertChild(isEl)
+            }
+            is XlsxCellValue.Number -> {
+                cEl.removeAttribute("t")
+                val vEl = XmlDom.createElement(doc, ns, prefix, "v")
+                vEl.textContent = formatXmlNumber(edit.value)
+                insertChild(vEl)
+            }
+            is XlsxCellValue.Bool -> {
+                cEl.setAttribute("t", "b")
+                val vEl = XmlDom.createElement(doc, ns, prefix, "v")
+                vEl.textContent = if (edit.value) "1" else "0"
+                insertChild(vEl)
+            }
+            is XlsxCellValue.Formula -> {
+                val fEl = XmlDom.createElement(doc, ns, prefix, "f")
+                val expr = edit.expr.removePrefix("=")
+                if (needsXmlSpacePreserve(expr)) XmlDom.setXmlSpacePreserve(fEl)
+                fEl.textContent = expr
+                insertChild(fEl)
+                applyCachedValue(doc, cEl, edit.cached, ns, prefix)
+            }
+        }
+    }
+
+    private fun applyCachedValue(
+        doc: Document,
+        cEl: Element,
+        cached: CachedValue?,
+        ns: String,
+        prefix: String?,
+    ) {
+        XmlDom.removeChildren(cEl, "v")
+        XmlDom.removeChildren(cEl, "is")
+        val extLst = XmlDom.firstChild(cEl, "extLst")
+        fun insertV(text: String) {
+            val vEl = XmlDom.createElement(doc, ns, prefix, "v")
+            vEl.textContent = text
+            if (extLst != null) cEl.insertBefore(vEl, extLst) else cEl.appendChild(vEl)
+        }
+        when (cached) {
+            null -> cEl.removeAttribute("t")
+            is CachedValue.Num -> {
+                cEl.removeAttribute("t")
+                insertV(formatXmlNumber(cached.value))
+            }
+            is CachedValue.Bool -> {
+                cEl.setAttribute("t", "b")
+                insertV(if (cached.value) "1" else "0")
+            }
+            is CachedValue.Str -> {
+                cEl.setAttribute("t", "str")
+                insertV(cached.value)
+            }
+            is CachedValue.Err -> {
+                cEl.setAttribute("t", "e")
+                insertV(cached.code)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------- Streaming worksheet patcher (large sheets)
+
+    /**
+     * Streaming fallback for very large worksheets (>4 MB): streams XML pull events straight to
+     * [output] without building a DOM tree, rewriting only edited/formula-affected cells and
+     * inserting new rows in sorted `r` order.
+     */
+    internal fun patchSheetStream(input: InputStream, output: OutputStream, patch: SheetPatch) {
+        val editsByRow = TreeMap<Int, TreeMap<Int, XlsxCellValue>>()
+        for ((k, edit) in patch.edits) editsByRow.getOrPut(keyRow(k)) { TreeMap() }[keyCol(k)] = edit
+        val cachesByRow = HashMap<Int, HashMap<Int, CachedValue?>>()
+        for ((k, cv) in patch.formulaCaches) {
+            if (k !in patch.edits) cachesByRow.getOrPut(keyRow(k)) { HashMap() }[keyCol(k)] = cv
+        }
+
+        val masters = HashMap<String, SharedMaster>()
+        val brokenGroups = HashSet<String>()
+        val p = Xml.newParser(input)
+        val w = BufferedWriter(OutputStreamWriter(output, Charsets.UTF_8), 32 * 1024)
+        w.write("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+
+        var inSheetData = false
+        var currentRowIdx = -1
+        var currentRowNextCol = 0
+        var remainingRowEdits: TreeMap<Int, XlsxCellValue>? = null
+        var currentRowCaches: HashMap<Int, CachedValue?>? = null
+        val pendingNewRows = ArrayDeque<Int>(editsByRow.keys)
+
+        // Track open cell state when inside a cell we might need to rewrite or expand.
+        var inCell = false
+        var cellRow = -1
+        var cellCol = -1
+        var cellRefStr = ""
+        var cellAttrs: List<Pair<String, String>> = emptyList()
+        var cellEdit: XlsxCellValue? = null
+        var cellCacheUpdate: Pair<Boolean, CachedValue?> = false to null
+        var cellHasSharedFormula = false
+        var cellSharedSi = ""
+        var cellSharedRef = ""
+        var cellFormulaBuf: StringBuilder? = null
+        var rawCellBuf: StringBuilder? = null
+        var inF = false
+        var skipDepth = 0
+
+        fun flushNewRowsBefore(beforeRowIdx: Int) {
+            while (pendingNewRows.isNotEmpty() && pendingNewRows.first() < beforeRowIdx) {
+                val nr = pendingNewRows.removeFirst()
+                val colMap = editsByRow[nr] ?: continue
+                if (colMap.values.all { it is XlsxCellValue.Clear }) continue
+                w.write("<row r=\"")
+                w.write((nr + 1).toString())
+                w.write("\">")
+                for ((nc, ed) in colMap) {
+                    if (ed is XlsxCellValue.Clear) continue
+                    writeStreamCell(w, cellRef(nr, nc), emptyList(), ed)
+                }
+                w.write("</row>")
+            }
+        }
+
+        fun flushNewCellsBefore(beforeCol: Int) {
+            val map = remainingRowEdits ?: return
+            val it = map.entries.iterator()
+            while (it.hasNext()) {
+                val (nc, ed) = it.next()
+                if (nc >= beforeCol) break
+                it.remove()
+                if (ed is XlsxCellValue.Clear) continue
+                writeStreamCell(w, cellRef(currentRowIdx, nc), emptyList(), ed)
+            }
+        }
+
+        var ev = p.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            when (ev) {
+                XmlPullParser.START_TAG -> {
+                    val name = p.name
+                    if (skipDepth > 0) {
+                        if (cellEdit == null) appendStartTag(rawCellBuf!!, p)
+                        if (inCell && name == "f") {
+                            cellHasSharedFormula = p.getAttributeValue(null, "t") == "shared"
+                            if (cellHasSharedFormula) {
+                                cellSharedSi = p.getAttributeValue(null, "si").orEmpty()
+                                cellSharedRef = p.getAttributeValue(null, "ref").orEmpty()
+                            }
+                            inF = true
+                            cellFormulaBuf = StringBuilder()
+                        }
+                        skipDepth++
+                    } else if (inSheetData && name == "row") {
+                        val rIdx = (p.getAttributeValue(null, "r")?.toIntOrNull() ?: (currentRowIdx + 2)) - 1
+                        flushNewRowsBefore(rIdx)
+                        pendingNewRows.remove(rIdx)
+                        currentRowIdx = rIdx
+                        currentRowNextCol = 0
+                        remainingRowEdits = editsByRow[rIdx]?.let { TreeMap(it) }
+                        currentRowCaches = cachesByRow[rIdx]
+                        writeStartTag(w, p)
+                    } else if (inSheetData && currentRowIdx >= 0 && name == "c") {
+                        val rawRef = p.getAttributeValue(null, "r")
+                        val coord = rawRef?.let { SheetBuilder.parseRef(it) } ?: (currentRowIdx to currentRowNextCol)
+                        cellRow = coord.first
+                        cellCol = coord.second
+                        currentRowNextCol = cellCol + 1
+                        cellRefStr = rawRef ?: cellRef(cellRow, cellCol)
+                        flushNewCellsBefore(cellCol)
+                        val ed = remainingRowEdits?.remove(cellCol)
+                        val hasCache = currentRowCaches?.containsKey(cellCol) == true
+                        val cacheVal = currentRowCaches?.get(cellCol)
+                        inCell = true
+                        cellAttrs = collectAttrs(p)
+                        cellEdit = ed
+                        cellCacheUpdate = hasCache to cacheVal
+                        cellHasSharedFormula = false
+                        cellSharedSi = ""
+                        cellSharedRef = ""
+                        cellFormulaBuf = null
+                        rawCellBuf = null
+                        inF = false
+                        if (ed != null) {
+                            skipDepth = 1
+                        } else if (hasCache || brokenGroups.isNotEmpty()) {
+                            rawCellBuf = StringBuilder(128).also { appendStartTag(it, p) }
+                            skipDepth = 1
+                        } else {
+                            // Fast verbatim copy of untouched cell (still watch for shared masters!).
+                            writeStartTag(w, p)
+                        }
+                    } else if (inCell && name == "f") {
+                        if (p.getAttributeValue(null, "t") == "shared") {
+                            cellHasSharedFormula = true
+                            cellSharedSi = p.getAttributeValue(null, "si").orEmpty()
+                            cellSharedRef = p.getAttributeValue(null, "ref").orEmpty()
+                            if (cellSharedSi.isNotEmpty() && cellSharedRef.isNotEmpty()) {
+                                inF = true
+                                cellFormulaBuf = StringBuilder()
+                            }
+                        }
+                        writeStartTag(w, p)
+                    } else {
+                        if (name == "sheetData") inSheetData = true
+                        writeStartTag(w, p)
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    val txt = p.text ?: ""
+                    if (skipDepth > 0) {
+                        if (cellEdit == null) appendXmlText(rawCellBuf!!, txt)
+                        if (inF) cellFormulaBuf?.append(txt)
+                    } else {
+                        if (inF) cellFormulaBuf?.append(txt)
+                        writeXmlText(w, txt)
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    val name = p.name
+                    if (skipDepth > 0) {
+                        if (cellEdit == null) appendEndTag(rawCellBuf!!, p)
+                        skipDepth--
+                        if (inF && name == "f") {
+                            inF = false
+                            val expr = cellFormulaBuf?.toString().orEmpty()
+                            if (cellHasSharedFormula && cellSharedSi.isNotEmpty() && cellSharedRef.isNotEmpty() && expr.isNotEmpty()) {
+                                masters[cellSharedSi] = SharedMaster(cellRow, cellCol, expr)
+                                if (cellEdit != null) brokenGroups.add(cellSharedSi)
+                            }
+                        }
+                        if (skipDepth == 0 && name == "c") {
+                            val ed = cellEdit
+                            if (ed != null) {
+                                if (ed !is XlsxCellValue.Clear || cellAttrs.any { it.first == "s" }) {
+                                    writeStreamCell(w, cellRefStr, cellAttrs, ed)
+                                }
+                            } else {
+                                writeBufferedUntouchedCell(
+                                    w, rawCellBuf!!.toString(), cellRefStr, cellAttrs,
+                                    cellHasSharedFormula, cellSharedSi, cellSharedRef,
+                                    cellFormulaBuf?.toString(), cellCacheUpdate, masters, brokenGroups,
+                                    cellRow, cellCol,
+                                )
+                            }
+                            rawCellBuf = null
+                            inCell = false
+                        }
+                    } else {
+                        if (inF && name == "f") {
+                            inF = false
+                            val expr = cellFormulaBuf?.toString().orEmpty()
+                            if (cellSharedSi.isNotEmpty() && cellSharedRef.isNotEmpty() && expr.isNotEmpty()) {
+                                masters[cellSharedSi] = SharedMaster(cellRow, cellCol, expr)
+                            }
+                        }
+                        if (name == "c") inCell = false
+                        if (inSheetData && name == "row") {
+                            flushNewCellsBefore(Int.MAX_VALUE)
+                            remainingRowEdits = null
+                            currentRowCaches = null
+                            w.write("</row>")
+                        } else if (inSheetData && name == "sheetData") {
+                            flushNewRowsBefore(Int.MAX_VALUE)
+                            inSheetData = false
+                            w.write("</sheetData>")
+                        } else {
+                            writeEndTag(w, p)
+                        }
+                    }
+                }
+            }
+            ev = p.next()
+        }
+        w.flush()
+    }
+
+    private fun writeBufferedUntouchedCell(
+        w: BufferedWriter,
+        rawXml: String,
+        ref: String,
+        attrs: List<Pair<String, String>>,
+        hasShared: Boolean,
+        sharedSi: String,
+        sharedRef: String,
+        formulaText: String?,
+        cacheUpdate: Pair<Boolean, CachedValue?>,
+        masters: Map<String, SharedMaster>,
+        brokenGroups: Set<String>,
+        row: Int,
+        col: Int,
+    ) {
+        val expand = hasShared && sharedSi.isNotEmpty() && sharedRef.isEmpty() && sharedSi in brokenGroups
+        if (expand) {
+            val expr = masters[sharedSi]?.let { FormulaShifter.offsetRelative(it.expr, row - it.row, col - it.col) }
+            if (expr != null) {
+                writeStreamCell(w, ref, attrs, XlsxCellValue.Formula(expr, if (cacheUpdate.first) cacheUpdate.second else null))
+                return
+            }
+        }
+        if (cacheUpdate.first && formulaText != null) {
+            writeStreamCell(w, ref, attrs, XlsxCellValue.Formula(formulaText, cacheUpdate.second))
+            return
+        }
+        w.write(rawXml)
+    }
+
+    private fun writeStreamCell(w: BufferedWriter, ref: String, origAttrs: List<Pair<String, String>>, edit: XlsxCellValue) {
+        w.write("<c r=\"")
+        w.write(ref)
+        w.write('"'.code)
+        for ((k, v) in origAttrs) {
+            if (k == "r" || k == "t") continue
+            w.write(' '.code); w.write(k); w.write("=\""); writeXmlAttr(w, v); w.write('"'.code)
+        }
+        when (edit) {
+            XlsxCellValue.Clear -> w.write("/>")
+            is XlsxCellValue.Text -> {
+                w.write(" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+                writeXmlText(w, edit.text)
+                w.write("</t></is></c>")
+            }
+            is XlsxCellValue.Number -> {
+                w.write("><v>")
+                w.write(formatXmlNumber(edit.value))
+                w.write("</v></c>")
+            }
+            is XlsxCellValue.Bool -> {
+                w.write(" t=\"b\"><v>")
+                w.write(if (edit.value) "1" else "0")
+                w.write("</v></c>")
+            }
+            is XlsxCellValue.Formula -> {
+                val tAttr = when (edit.cached) {
+                    is CachedValue.Bool -> "b"
+                    is CachedValue.Str -> "str"
+                    is CachedValue.Err -> "e"
+                    else -> null
+                }
+                if (tAttr != null) {
+                    w.write(" t=\""); w.write(tAttr); w.write('"'.code)
+                }
+                val expr = edit.expr.removePrefix("=")
+                w.write("><f")
+                if (needsXmlSpacePreserve(expr)) w.write(" xml:space=\"preserve\"")
+                w.write('>'.code)
+                writeXmlText(w, expr)
+                w.write("</f>")
+                when (val cv = edit.cached) {
+                    null -> Unit
+                    is CachedValue.Num -> { w.write("<v>"); w.write(formatXmlNumber(cv.value)); w.write("</v>") }
+                    is CachedValue.Bool -> { w.write("<v>"); w.write(if (cv.value) "1" else "0"); w.write("</v>") }
+                    is CachedValue.Str -> { w.write("<v>"); writeXmlText(w, cv.value); w.write("</v>") }
+                    is CachedValue.Err -> { w.write("<v>"); writeXmlText(w, cv.code); w.write("</v>") }
+                }
+                w.write("</c>")
+            }
+        }
+    }
+
+    private fun collectAttrs(p: XmlPullParser): List<Pair<String, String>> {
+        val n = p.attributeCount
+        if (n == 0) return emptyList()
+        val out = ArrayList<Pair<String, String>>(n)
+        for (i in 0 until n) {
+            val prefix = p.getAttributePrefix(i)
+            val name = p.getAttributeName(i)
+            val qName = if (prefix.isNullOrEmpty()) name else "$prefix:$name"
+            out.add(qName to p.getAttributeValue(i))
+        }
+        return out
+    }
+
+    private fun writeStartTag(w: BufferedWriter, p: XmlPullParser) {
+        val sb = StringBuilder(64)
+        appendStartTag(sb, p)
+        w.write(sb.toString())
+    }
+
+    private fun appendStartTag(sb: StringBuilder, p: XmlPullParser) {
+        sb.append('<')
+        val prefix = p.prefix
+        if (!prefix.isNullOrEmpty()) {
+            sb.append(prefix).append(':')
+        }
+        sb.append(p.name)
+        val nsStart = p.getNamespaceCount(p.depth - 1)
+        val nsEnd = p.getNamespaceCount(p.depth)
+        for (i in nsStart until nsEnd) {
+            val np = p.getNamespacePrefix(i)
+            val nu = p.getNamespaceUri(i) ?: ""
+            sb.append(" xmlns")
+            if (!np.isNullOrEmpty()) sb.append(':').append(np)
+            sb.append("=\"")
+            appendXmlAttr(sb, nu)
+            sb.append('"')
+        }
+        for (i in 0 until p.attributeCount) {
+            val ap = p.getAttributePrefix(i)
+            val an = p.getAttributeName(i)
+            val av = p.getAttributeValue(i)
+            sb.append(' ')
+            if (!ap.isNullOrEmpty()) sb.append(ap).append(':')
+            sb.append(an).append("=\"")
+            appendXmlAttr(sb, av)
+            sb.append('"')
+        }
+        sb.append('>')
+    }
+
+    private fun writeEndTag(w: BufferedWriter, p: XmlPullParser) {
+        w.write("</")
+        val prefix = p.prefix
+        if (!prefix.isNullOrEmpty()) {
+            w.write(prefix); w.write(':'.code)
+        }
+        w.write(p.name)
+        w.write('>'.code)
+    }
+
+    private fun appendEndTag(sb: StringBuilder, p: XmlPullParser) {
+        sb.append("</")
+        val prefix = p.prefix
+        if (!prefix.isNullOrEmpty()) sb.append(prefix).append(':')
+        sb.append(p.name).append('>')
+    }
+
+    private fun writeXmlText(w: BufferedWriter, s: String) {
+        for (i in s.indices) {
+            when (val c = s[i]) {
+                '&' -> w.write("&amp;")
+                '<' -> w.write("&lt;")
+                '>' -> w.write("&gt;")
+                else -> w.write(c.code)
+            }
+        }
+    }
+
+    private fun appendXmlText(sb: StringBuilder, s: String) {
+        for (i in s.indices) {
+            when (val c = s[i]) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                else -> sb.append(c)
+            }
+        }
+    }
+
+    private fun writeXmlAttr(w: BufferedWriter, s: String) {
+        for (i in s.indices) {
+            when (val c = s[i]) {
+                '&' -> w.write("&amp;")
+                '<' -> w.write("&lt;")
+                '>' -> w.write("&gt;")
+                '"' -> w.write("&quot;")
+                else -> w.write(c.code)
+            }
+        }
+    }
+
+    private fun appendXmlAttr(sb: StringBuilder, s: String) {
+        for (i in s.indices) {
+            when (val c = s[i]) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                else -> sb.append(c)
+            }
+        }
+    }
+
+    private fun needsXmlSpacePreserve(s: String): Boolean =
+        s.isNotEmpty() && (s.first().isWhitespace() || s.last().isWhitespace() || '\n' in s || '\r' in s)
+}

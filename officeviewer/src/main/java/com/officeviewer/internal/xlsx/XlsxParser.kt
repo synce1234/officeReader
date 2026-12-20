@@ -18,6 +18,7 @@ import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.model.Chart
+import com.officeviewer.internal.edit.FormulaShifter
 import com.officeviewer.internal.xml.ByteXmlReader
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
@@ -34,6 +35,18 @@ import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import org.xmlpull.v1.XmlPullParser
 import java.util.concurrent.CancellationException
+
+/** Parsed XLSX workbook plus lightweight metadata captured only when opening in edit mode. */
+internal class XlsxParseResult(
+    val workbook: Workbook,
+    val mainPart: String,
+    val sheetParts: List<String>,
+    val styles: List<CellStyle>,
+    val xfFormats: List<String?>,
+    val date1904: Boolean,
+    val cellStyles: List<HashMap<Long, Int>>,
+    val formulas: List<HashMap<Long, String>>,
+)
 
 /** Parses SpreadsheetML (XLSX). Worksheets and shared strings are streamed. */
 internal class XlsxParser(
@@ -56,7 +69,11 @@ internal class XlsxParser(
             ?.toMap() ?: emptyMap()
     }
 
-    fun parse(): Workbook {
+    fun parse(): Workbook = parseInternal(captureEdit = false).workbook
+
+    fun parseEditable(): XlsxParseResult = parseInternal(captureEdit = true)
+
+    private fun parseInternal(captureEdit: Boolean): XlsxParseResult {
         val wb = pkg.xml(main) ?: throw OfficeReadException("Missing $main")
         date1904 = wb.child("workbookPr")?.attr("date1904").let { it == "1" || it == "true" }
         readStyles(pkg.xml(pkg.relByType(main, "/styles")))
@@ -79,6 +96,8 @@ internal class XlsxParser(
         val active = entries.indexOfFirst { it.active }.coerceAtLeast(0)
         // The sheet shown first is read first, so a large one can be shown before the others are read.
         val sheets = arrayOfNulls<Sheet>(entries.size)
+        val sheetStyles = Array(entries.size) { HashMap<Long, Int>() }
+        val sheetFormulas = Array(entries.size) { HashMap<Long, String>() }
         val order = listOf(active) + entries.indices.filter { it != active }
         for (i in order) {
             val e = entries[i]
@@ -90,9 +109,45 @@ internal class XlsxParser(
             } else {
                 null
             }
-            sheets[i] = readSheet(e.name, e.part, preview.takeIf { progress != null })
+            val editCapture = if (captureEdit) SheetEditCapture(sheetStyles[i], sheetFormulas[i]) else null
+            sheets[i] = readSheet(e.name, e.part, preview.takeIf { progress != null }, editCapture)
         }
-        return Workbook(OfficeFormat.XLSX, sheets.map { it!! }, active)
+        val book = Workbook(OfficeFormat.XLSX, sheets.map { it!! }, active)
+        return XlsxParseResult(
+            workbook = book,
+            mainPart = main,
+            sheetParts = entries.map { it.part },
+            styles = styles,
+            xfFormats = xfFormats,
+            date1904 = date1904,
+            cellStyles = sheetStyles.toList(),
+            formulas = sheetFormulas.toList(),
+        )
+    }
+
+    private class SheetEditCapture(
+        val cellStyles: HashMap<Long, Int>,
+        val formulas: HashMap<Long, String>,
+    ) {
+        val sharedMasters = HashMap<String, Triple<Int, Int, String>>()
+
+        fun recordCell(row: Int, col: Int, styleIndex: Int, formulaText: String?, sharedSi: String?, sharedRef: String?) {
+            val k = XlsxSheetPatcher.cellKey(row, col)
+            if (styleIndex > 0) cellStyles[k] = styleIndex
+            if (sharedSi != null) {
+                if (!sharedRef.isNullOrEmpty() && !formulaText.isNullOrEmpty()) {
+                    sharedMasters[sharedSi] = Triple(row, col, formulaText)
+                    formulas[k] = if (formulaText.startsWith("=")) formulaText else "=$formulaText"
+                } else {
+                    sharedMasters[sharedSi]?.let { (mr, mc, expr) ->
+                        val expanded = FormulaShifter.offsetRelative(expr, row - mr, col - mc)
+                        formulas[k] = if (expanded.startsWith("=")) expanded else "=$expanded"
+                    }
+                }
+            } else if (!formulaText.isNullOrEmpty()) {
+                formulas[k] = if (formulaText.startsWith("=")) formulaText else "=$formulaText"
+            }
+        }
     }
 
     // ---------------------------------------------------------------- progress
@@ -437,21 +492,24 @@ internal class XlsxParser(
         b.frozenRows = ySplit?.toDoubleOrNull()?.toInt()?.coerceAtLeast(0) ?: 0
     }
 
-    private fun readSheet(name: String, part: String, preview: ((Sheet) -> Unit)? = null): Sheet {
+    private fun readSheet(name: String, part: String, preview: ((Sheet) -> Unit)? = null, editCapture: SheetEditCapture? = null): Sheet {
         val sheet = try {
-            readSheetFast(name, part, preview)
+            readSheetFast(name, part, preview, editCapture)
         } catch (e: OfficeReadException) {
             throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            readSheetPull(name, part)
+            editCapture?.cellStyles?.clear()
+            editCapture?.formulas?.clear()
+            editCapture?.sharedMasters?.clear()
+            readSheetPull(name, part, editCapture)
         }
         partDone(part)
         return sheet
     }
 
-    private fun readSheetFast(name: String, part: String, preview: ((Sheet) -> Unit)?): Sheet {
+    private fun readSheetFast(name: String, part: String, preview: ((Sheet) -> Unit)?, editCapture: SheetEditCapture?): Sheet {
         val b = SheetBuilder(name)
         var views = 0 // sheetView elements so far; only the first window counts
         var drawingId: String? = null
@@ -468,8 +526,12 @@ internal class XlsxParser(
             var cellStyle = 0
             var value: String? = null
             var inlineText: StringBuilder? = null
+            var formulaText: StringBuilder? = null
+            var sharedSi: String? = null
+            var sharedRef: String? = null
             var inV = false
             var inIsT = false
+            var inF = false
             var rowsRead = 0
             loop@ while (true) {
                 when (x.next()) {
@@ -492,8 +554,19 @@ internal class XlsxParser(
                             cellStyle = x.attrInt(S).coerceAtLeast(0)
                             value = null
                             inlineText = null
+                            formulaText = null
+                            sharedSi = null
+                            sharedRef = null
                         }
                         x.isName(V) -> inV = true
+                        x.isName(F) -> if (editCapture != null && cellRow >= 0) {
+                            inF = true
+                            formulaText = StringBuilder()
+                            if (x.attr(T) == "shared") {
+                                sharedSi = x.attr(SI)
+                                sharedRef = x.attr(REF)
+                            }
+                        }
                         x.isName(ROW) -> {
                             val r = x.attrInt(R)
                             row = if (r > 0) r - 1 else row + 1
@@ -536,14 +609,17 @@ internal class XlsxParser(
                     ByteXmlReader.TEXT -> {
                         if (inV) value = value?.let { it + x.text() } ?: x.text()
                         if (inIsT) inlineText?.append(x.text())
+                        if (inF) formulaText?.append(x.text())
                     }
                     ByteXmlReader.END -> when {
                         x.isName(V) -> inV = false
                         x.isName(T) -> inIsT = false
+                        x.isName(F) -> inF = false
                         x.isName(ROW) -> if (++rowsRead == PREVIEW_ROWS && preview != null) preview(b.build())
                         x.isName(C) -> {
                             if (cellRow >= 0) {
                                 b.addCell(cellRow, cellCol, makeCell(cellType, cellStyle, value, inlineText?.toString()))
+                                editCapture?.recordCell(cellRow, cellCol, cellStyle, formulaText?.toString(), sharedSi, sharedRef)
                                 nextCol = cellCol + 1
                             }
                             cellRow = -1
@@ -622,7 +698,7 @@ internal class XlsxParser(
     }
 
     /** The XmlPullParser reader, for parts the fast reader cannot read (UTF-16). */
-    private fun readSheetPull(name: String, part: String): Sheet {
+    private fun readSheetPull(name: String, part: String, editCapture: SheetEditCapture? = null): Sheet {
         val b = SheetBuilder(name)
         var views = 0 // sheetView elements so far; only the first window counts
         var drawingId: String? = null
@@ -638,8 +714,12 @@ internal class XlsxParser(
             var cellStyle = 0
             var value: StringBuilder? = null
             var inlineText: StringBuilder? = null
+            var formulaText: StringBuilder? = null
+            var sharedSi: String? = null
+            var sharedRef: String? = null
             var inV = false
             var inIsT = false
+            var inF = false
             var ev = p.eventType
             while (ev != XmlPullParser.END_DOCUMENT) {
                 when (ev) {
@@ -680,8 +760,19 @@ internal class XlsxParser(
                             cellStyle = p.attr("s")?.toIntOrNull() ?: 0
                             value = null
                             inlineText = null
+                            formulaText = null
+                            sharedSi = null
+                            sharedRef = null
                         }
                         "v" -> { inV = true; value = StringBuilder() }
+                        "f" -> if (editCapture != null && cellRef != null) {
+                            inF = true
+                            formulaText = StringBuilder()
+                            if (p.attr("t") == "shared") {
+                                sharedSi = p.attr("si")
+                                sharedRef = p.attr("ref")
+                            }
+                        }
                         "is" -> inlineText = StringBuilder()
                         "t" -> if (inlineText != null) inIsT = true
                         "mergeCell" -> p.attr("ref")?.let { SheetBuilder.parseRange(it) }?.let { b.addMerge(it) }
@@ -693,15 +784,18 @@ internal class XlsxParser(
                     XmlPullParser.TEXT -> {
                         if (inV) value?.append(p.text)
                         if (inIsT) inlineText?.append(p.text)
+                        if (inF) formulaText?.append(p.text)
                     }
                     XmlPullParser.END_TAG -> when (p.name) {
                         "v" -> inV = false
                         "t" -> inIsT = false
+                        "f" -> inF = false
                         "c" -> {
                             val ref = cellRef
                             if (ref != null) {
                                 val cell = makeCell(cellType, cellStyle, value?.toString(), inlineText?.toString())
                                 b.addCell(ref.first, ref.second, cell)
+                                editCapture?.recordCell(ref.first, ref.second, cellStyle, formulaText?.toString(), sharedSi, sharedRef)
                                 nextCol = ref.second + 1
                             }
                             cellRef = null
@@ -866,6 +960,7 @@ internal class XlsxParser(
         private val WIDTH = ByteXmlReader.name("width")
         private val MERGE_CELL = ByteXmlReader.name("mergeCell")
         private val REF = ByteXmlReader.name("ref")
+        private val F = ByteXmlReader.name("f")
         private val DRAWING = ByteXmlReader.name("drawing")
         private val HYPERLINK = ByteXmlReader.name("hyperlink")
         private val LOCATION = ByteXmlReader.name("location")

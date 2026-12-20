@@ -157,7 +157,8 @@ fun OfficeViewer(
         } else {
             editState.detach()
             val result = loadEditable({ value = it }) { progress ->
-                val opened = OfficeReader.readEditable(file, attempt.password, progress)
+                val workDir = File(context.cacheDir, "office_edit")
+                val opened = OfficeReader.readEditable(file, attempt.password, progress, workDir)
                 opened to file.canWrite()
             }
             if (result.opened != null) {
