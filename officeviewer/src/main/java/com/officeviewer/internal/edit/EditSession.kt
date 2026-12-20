@@ -133,7 +133,8 @@ internal data class CellStylePatch(
 /** Spreadsheet editing seam shared by CSV/TSV now and XLSX later. */
 internal interface SheetEditSession : EditSession {
     override val document: Workbook
-    val supportsStructureEdit: Boolean get() = false
+    val supportsRowEdit: Boolean get() = false
+    val supportsColEdit: Boolean get() = false
     val supportsStyleEdit: Boolean get() = false
     fun rawCell(sheetIndex: Int, row: Int, col: Int): String
     fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): EditCommand?

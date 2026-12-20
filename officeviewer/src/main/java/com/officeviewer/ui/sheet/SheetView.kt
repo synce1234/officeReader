@@ -251,7 +251,8 @@ internal fun WorkbookView(
             val sheet = book.sheets[index]
             if (editing && editCell != null) {
                 val (er, ec) = editCell!!
-                val canStructure = edit!!.supportsStructureEdit
+                val canRows = edit!!.supportsRowEdit
+                val canCols = edit.supportsColEdit
                 val canStyle = edit.supportsStyleEdit
                 // Read edit.revision so formatting buttons stay in sync across style toggles & Undo/Redo.
                 val currentCellStyle = remember(edit, edit.revision, index, er, ec, canStyle) {
@@ -269,7 +270,8 @@ internal fun WorkbookView(
                         editCell = null
                         keyboard?.hide()
                     },
-                    showStructureActions = canStructure,
+                    showRowActions = canRows,
+                    showColActions = canCols,
                     canDeleteRow = er < sheet.rowCount,
                     canDeleteCol = ec < sheet.colCount,
                     onInsertRowAbove = {
@@ -371,7 +373,8 @@ private fun FormulaBar(
     state: androidx.compose.foundation.text.input.TextFieldState,
     onCommit: () -> Unit,
     onCancel: () -> Unit,
-    showStructureActions: Boolean = false,
+    showRowActions: Boolean = false,
+    showColActions: Boolean = false,
     canDeleteRow: Boolean = false,
     canDeleteCol: Boolean = false,
     onInsertRowAbove: () -> Unit = {},
@@ -503,7 +506,7 @@ private fun FormulaBar(
                 }
             }
         }
-        if (showStructureActions) {
+        if (showRowActions || showColActions) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -512,12 +515,16 @@ private fun FormulaBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StructureChip("+ Hàng trên", onClick = onInsertRowAbove)
-                StructureChip("+ Hàng dưới", onClick = onInsertRowBelow)
-                StructureChip("− Hàng", enabled = canDeleteRow, danger = true, onClick = onDeleteRow)
-                StructureChip("+ Cột trái", onClick = onInsertColLeft)
-                StructureChip("+ Cột phải", onClick = onInsertColRight)
-                StructureChip("− Cột", enabled = canDeleteCol, danger = true, onClick = onDeleteCol)
+                if (showRowActions) {
+                    StructureChip("+ Hàng trên", onClick = onInsertRowAbove)
+                    StructureChip("+ Hàng dưới", onClick = onInsertRowBelow)
+                    StructureChip("− Hàng", enabled = canDeleteRow, danger = true, onClick = onDeleteRow)
+                }
+                if (showColActions) {
+                    StructureChip("+ Cột trái", onClick = onInsertColLeft)
+                    StructureChip("+ Cột phải", onClick = onInsertColRight)
+                    StructureChip("− Cột", enabled = canDeleteCol, danger = true, onClick = onDeleteCol)
+                }
             }
         }
         HorizontalDivider(color = Color(0xFFDADCE0))

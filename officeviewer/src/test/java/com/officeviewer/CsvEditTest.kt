@@ -300,7 +300,8 @@ class CsvEditTest {
                 ).toByteArray(),
         )
         val state = openState(f)
-        assertTrue(state.supportsStructureEdit)
+        assertTrue(state.supportsRowEdit)
+        assertTrue(state.supportsColEdit)
         assertEquals("72000", (state.document as Workbook).sheets[0].cell(4, 4)?.text)
 
         // 1. Insert a row at index 2 (above "002,Vở"): formulas below shift and SUM expands.

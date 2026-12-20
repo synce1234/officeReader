@@ -7,6 +7,7 @@ import com.officeviewer.internal.xlsx.XlsxEditSession
 import com.officeviewer.internal.xlsx.XlsxParser
 import com.officeviewer.model.CellHAlign
 import com.officeviewer.model.CellKind
+import com.officeviewer.model.CellRange
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
@@ -396,5 +397,123 @@ class XlsxEditTest {
             assertEquals(0xFFFFF2CC.toInt(), st.fill)
             assertEquals(CellHAlign.RIGHT, st.hAlign)
         }
+    }
+
+    @Test
+    fun insertAndDeleteRowsShiftMergesLinksCommentsDrawingCfAndFormulas() = runBlocking {
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <dimension ref="A1:D4"/>
+  <sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews>
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr" s="1"><is><t>Title</t></is></c><c r="B1"><v>100</v></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>Item 1</t></is></c><c r="B2"><v>10</v></c><c r="C2"><f>${'$'}B${'$'}1+B2</f><v>110</v></c></row>
+    <row r="3"><c r="A3" t="inlineStr"><is><t>Item 2</t></is></c><c r="B3"><v>20</v></c><c r="C3"><f>${'$'}B${'$'}1+B3</f><v>120</v></c></row>
+    <row r="4"><c r="A4" t="inlineStr"><is><t>Total</t></is></c><c r="C4"><f>SUM(C2:C3)</f><v>230</v></c></row>
+  </sheetData>
+  <mergeCells count="2">
+    <mergeCell ref="A1:D1"/>
+    <mergeCell ref="A4:B4"/>
+  </mergeCells>
+  <conditionalFormatting sqref="C2:C4">
+    <cfRule type="cellIs" operator="greaterThan" priority="1"><formula>100</formula></cfRule>
+  </conditionalFormatting>
+  <hyperlinks>
+    <hyperlink ref="A3" r:id="rIdLink1"/>
+  </hyperlinks>
+  <drawing r:id="rIdDraw1"/>
+</worksheet>"""
+        val parts = sampleWorkbookParts(sheetXml)
+        parts["xl/worksheets/_rels/sheet1.xml.rels"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdLink1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>
+  <Relationship Id="rIdComm1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>
+  <Relationship Id="rIdTComm1" Type="http://schemas.microsoft.com/office/2017/10/relationships/threadedComment" Target="../threadedComments/threadedComment1.xml"/>
+  <Relationship Id="rIdDraw1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
+</Relationships>""".toByteArray()
+        parts["xl/comments1.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <authors><author>Tung</author></authors>
+  <commentList><comment ref="B3" authorId="0"><text><t>Ghi chu B3</t></text></comment></commentList>
+</comments>""".toByteArray()
+        parts["xl/threadedComments/threadedComment1.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">
+  <threadedComment ref="C3" dT="2026-12-20T10:00:00" personId="{P1}" id="{T1}"><text>Thread C3</text></threadedComment>
+</ThreadedComments>""".toByteArray()
+        parts["xl/drawings/drawing1.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">
+  <xdr:twoCellAnchor>
+    <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+  </xdr:twoCellAnchor>
+</xdr:wsDr>""".toByteArray()
+
+        val file = buildZip("row_ops.xlsx", parts)
+        val state = openXlsxState(file)
+        assertTrue(state.supportsRowEdit)
+        assertFalse(state.supportsColEdit)
+
+        // 1. Insert a row at index 2 (above "Item 2" at row 3).
+        assertTrue(state.insertRow(0, 2))
+        assertTrue(state.setCell(0, 2, 0, "Item New"))
+        assertTrue(state.setCell(0, 2, 1, "5"))
+        assertTrue(state.setCell(0, 2, 2, "=${'$'}B${'$'}1+B3"))
+
+        // Verify live grid & formula recalculation before saving.
+        val live = (state.document as Workbook).sheets[0]
+        assertEquals(5, live.rowCount)
+        assertEquals("105", live.cell(2, 2)?.text)
+        assertEquals("=${'$'}B${'$'}1+B4", state.rawCell(0, 3, 2))
+        assertEquals("=SUM(C2:C4)", state.rawCell(0, 4, 2))
+        assertEquals("335", live.cell(4, 2)?.text)
+        assertEquals(listOf(CellRange(0, 0, 0, 3), CellRange(4, 0, 4, 1)), live.merges)
+        assertEquals(CellRange(3, 0, 3, 0), live.links.single().range)
+        assertEquals(listOf(3 to 2, 3 to 1), live.comments.map { it.row to it.col })
+
+        // Save and verify XML parts + reopened Workbook match completely.
+        assertEquals(SaveResult.Saved, state.saveTo(file))
+        val s1Xml = String(readZipPart(file, "xl/worksheets/sheet1.xml")!!)
+        assertTrue(s1Xml.contains("ref=\"A1:D1\""))
+        assertTrue(s1Xml.contains("ref=\"A5:B5\""))
+        assertTrue(s1Xml.contains("sqref=\"C2:C5\""))
+        assertTrue(s1Xml.contains("ref=\"A4\""))
+        val commXml = String(readZipPart(file, "xl/comments1.xml")!!)
+        assertTrue(commXml.contains("ref=\"B4\""))
+        val tCommXml = String(readZipPart(file, "xl/threadedComments/threadedComment1.xml")!!)
+        assertTrue(tCommXml.contains("ref=\"C4\""))
+        val drawXml = String(readZipPart(file, "xl/drawings/drawing1.xml")!!)
+        assertTrue(drawXml.contains("<xdr:row>3</xdr:row>"))
+        assertTrue(drawXml.contains("<xdr:row>6</xdr:row>"))
+
+        val reopened1 = (OfficeReader.read(file) as Workbook).sheets[0]
+        assertEquals(5, reopened1.rowCount)
+        assertEquals("Item New", reopened1.cell(2, 0)?.text)
+        assertEquals("Item 2", reopened1.cell(3, 0)?.text)
+        assertEquals("335", reopened1.cell(4, 2)?.text)
+        assertEquals(listOf(CellRange(0, 0, 0, 3), CellRange(4, 0, 4, 1)), reopened1.merges)
+        assertEquals(CellRange(3, 0, 3, 0), reopened1.links.single().range)
+        assertEquals(listOf(3 to 2, 3 to 1), reopened1.comments.map { it.row to it.col })
+
+        // 2. Delete row index 3 ("Item 2", which carries the hyperlink and comments): SUM shrinks to 215.
+        assertTrue(state.deleteRow(0, 3))
+        assertEquals("=SUM(C2:C3)", state.rawCell(0, 3, 2))
+        assertEquals("215", (state.document as Workbook).sheets[0].cell(3, 2)?.text)
+        assertEquals(SaveResult.Saved, state.saveTo(file))
+
+        val reopened2 = (OfficeReader.read(file) as Workbook).sheets[0]
+        assertEquals(4, reopened2.rowCount)
+        assertEquals("215", reopened2.cell(3, 2)?.text)
+        assertEquals(listOf(CellRange(0, 0, 0, 3), CellRange(3, 0, 3, 1)), reopened2.merges)
+        assertTrue(reopened2.links.isEmpty())
+        assertTrue(reopened2.comments.isEmpty())
+
+        // 3. Undo all 5 steps restores the exact original 4 rows, formulas, hyperlink, and comments.
+        repeat(5) { assertTrue(state.undo()) }
+        val undone = (state.document as Workbook).sheets[0]
+        assertEquals(4, undone.rowCount)
+        assertEquals("Item 2", undone.cell(2, 0)?.text)
+        assertEquals("230", undone.cell(3, 2)?.text)
+        assertEquals(CellRange(2, 0, 2, 0), undone.links.single().range)
+        assertEquals(listOf(2 to 2, 2 to 1), undone.comments.map { it.row to it.col })
     }
 }

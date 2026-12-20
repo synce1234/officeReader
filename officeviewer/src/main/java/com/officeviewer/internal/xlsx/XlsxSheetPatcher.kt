@@ -6,6 +6,7 @@ import com.officeviewer.internal.edit.FormulaShifter
 import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.xml.Xml
+import com.officeviewer.model.CellRange
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.xmlpull.v1.XmlPullParser
@@ -34,17 +35,22 @@ internal sealed interface CachedValue {
     data class Err(val code: String) : CachedValue
 }
 
+/** One structural row operation at 0-based visual row [at] (`delta = +1` insert, `-1` delete). */
+internal data class RowOp(val at: Int, val delta: Int)
+
 /** Per-sheet surgical patch instructions. */
 internal class SheetPatch(
-    /** User-edited cells keyed by `(row shl 20) or col`. */
+    /** User-edited cells keyed by `(row shl 20) or col` in final visual coordinates. */
     val edits: Map<Long, XlsxCellValue>,
     /**
      * Unedited formula cells whose cached `<v>` should be updated (non-null) or cleared (null)
-     * after cells in this sheet changed.
+     * after cells in this sheet changed (in final visual coordinates).
      */
     val formulaCaches: Map<Long, CachedValue?>,
     /** Cells whose `s` style index should be updated to a newly allocated index in `styles.xml`. */
     val styleOverrides: Map<Long, Int> = emptyMap(),
+    /** Structural row inserts/deletes applied in order before cell edits & style overrides. */
+    val rowOps: List<RowOp> = emptyList(),
 )
 
 /**
@@ -72,6 +78,50 @@ internal object XlsxSheetPatcher {
         return sb.toString()
     }
 
+    fun formatRange(range: CellRange): String =
+        if (range.firstRow == range.lastRow && range.firstCol == range.lastCol) {
+            cellRef(range.firstRow, range.firstCol)
+        } else {
+            "${cellRef(range.firstRow, range.firstCol)}:${cellRef(range.lastRow, range.lastCol)}"
+        }
+
+    /** Shifts a [CellRange] for a row insert (`delta = +1`) or delete (`delta = -1`) at 0-based [at]; returns null if fully deleted. */
+    fun shiftRangeRows(range: CellRange, at: Int, delta: Int): CellRange? {
+        if (delta > 0) {
+            val r0 = if (at <= range.firstRow) range.firstRow + delta else range.firstRow
+            val r1 = if (at <= range.lastRow) range.lastRow + delta else range.lastRow
+            return CellRange(r0, range.firstCol, r1, range.lastCol)
+        }
+        if (delta < 0) {
+            if (at < range.firstRow) {
+                return CellRange(range.firstRow + delta, range.firstCol, range.lastRow + delta, range.lastCol)
+            }
+            if (at in range.firstRow..range.lastRow) {
+                if (range.firstRow == range.lastRow) return null
+                return CellRange(range.firstRow, range.firstCol, range.lastRow + delta, range.lastCol)
+            }
+        }
+        return range
+    }
+
+    /** Shifts a single cell row index (comments, etc.); returns null if that exact row was deleted. */
+    fun shiftPointRow(row: Int, at: Int, delta: Int): Int? = when {
+        delta > 0 -> if (row >= at) row + delta else row
+        delta < 0 -> when {
+            row == at -> null
+            row > at -> row + delta
+            else -> row
+        }
+        else -> row
+    }
+
+    /** Shifts a drawing/image/chart anchor row (kept in place if anchored directly on a deleted row). */
+    fun shiftAnchorRow(row: Int, at: Int, delta: Int): Int = when {
+        delta > 0 -> if (row >= at) row + delta else row
+        delta < 0 -> if (row > at) (row + delta).coerceAtLeast(0) else row
+        else -> row
+    }
+
     fun formatXmlNumber(v: Double): String {
         if (v == 0.0) return "0"
         val bd = BigDecimal.valueOf(v).stripTrailingZeros()
@@ -94,15 +144,32 @@ internal object XlsxSheetPatcher {
         var hasValueOrFormulaEdits = false
 
         OpcPackage(sourceZip).use { pkg ->
-            // 1. Patch each modified worksheet (DOM for normal sheets, streaming for very large sheets).
+            // 1. Patch each modified worksheet (DOM for normal sheets or rowOps, streaming for very large cell-only sheets).
             for ((part, patch) in sheetPatches) {
-                if (patch.edits.isEmpty() && patch.formulaCaches.isEmpty() && patch.styleOverrides.isEmpty()) continue
-                if (patch.edits.isNotEmpty() || patch.formulaCaches.isNotEmpty()) hasValueOrFormulaEdits = true
-                if (pkg.size(part) <= streamThresholdBytes) {
+                if (patch.edits.isEmpty() && patch.formulaCaches.isEmpty() && patch.styleOverrides.isEmpty() && patch.rowOps.isEmpty()) continue
+                if (patch.edits.isNotEmpty() || patch.formulaCaches.isNotEmpty() || patch.rowOps.isNotEmpty()) hasValueOrFormulaEdits = true
+                if (patch.rowOps.isNotEmpty() || pkg.size(part) <= streamThresholdBytes) {
                     val bytes = pkg.bytes(part) ?: continue
                     modified[part] = patchSheetDom(bytes, patch)
                 } else {
                     streamed[part] = { input, output -> patchSheetStream(input, output, patch) }
+                }
+                if (patch.rowOps.isNotEmpty()) {
+                    pkg.relByType(part, "/comments")?.let { cPart ->
+                        pkg.bytes(cPart)?.let { cBytes ->
+                            modified[cPart] = patchCommentsXml(cBytes, patch.rowOps, listTag = "commentList", itemTag = "comment")
+                        }
+                    }
+                    pkg.relByType(part, "/threadedComment")?.let { tcPart ->
+                        pkg.bytes(tcPart)?.let { tcBytes ->
+                            modified[tcPart] = patchCommentsXml(tcBytes, patch.rowOps, listTag = null, itemTag = "threadedComment")
+                        }
+                    }
+                    pkg.relByType(part, "/drawing")?.let { dPart ->
+                        pkg.bytes(dPart)?.let { dBytes ->
+                            modified[dPart] = patchDrawingXml(dBytes, patch.rowOps)
+                        }
+                    }
                 }
             }
 
@@ -173,6 +240,14 @@ internal object XlsxSheetPatcher {
             val created = XmlDom.createElement(doc, ns, prefix, "sheetData")
             root.appendChild(created)
             created
+        }
+
+        // Pass 0: apply structural row inserts/deletes to rows, cells, formulas, merges, links, CF, dimension, and panes.
+        if (patch.rowOps.isNotEmpty()) {
+            expandAllSharedFormulas(sheetData)
+            for (op in patch.rowOps) {
+                applyRowOpToWorksheet(root, sheetData, op)
+            }
         }
 
         // Pass 1: index existing rows and detect any shared formula master that is being edited/cleared.
@@ -282,6 +357,265 @@ internal object XlsxSheetPatcher {
             }
         }
 
+        if (patch.rowOps.isNotEmpty() || touchedRows.isNotEmpty()) {
+            updateDimensionElement(root, rowElements)
+        }
+
+        return XmlDom.serialize(doc)
+    }
+
+    // ---------------------------------------------------------------------- row insert/delete XML shifters
+
+    private fun expandAllSharedFormulas(sheetData: Element) {
+        val masters = HashMap<String, SharedMaster>()
+        var lastRowIdx = -1
+        for (rowEl in XmlDom.childElements(sheetData, "row")) {
+            val rIdx = (rowEl.getAttribute("r").toIntOrNull() ?: (lastRowIdx + 2)) - 1
+            lastRowIdx = rIdx
+            var nextCol = 0
+            for (cEl in XmlDom.childElements(rowEl, "c")) {
+                val (cr, cc) = parseCellCoord(cEl, rIdx, nextCol)
+                nextCol = cc + 1
+                val fEl = XmlDom.firstChild(cEl, "f") ?: continue
+                if (fEl.getAttribute("t") != "shared") continue
+                val si = fEl.getAttribute("si")
+                val ref = fEl.getAttribute("ref")
+                val body = fEl.textContent.orEmpty()
+                if (si.isNotEmpty() && ref.isNotEmpty() && body.isNotEmpty()) {
+                    masters[si] = SharedMaster(cr, cc, body)
+                    fEl.removeAttribute("t")
+                    fEl.removeAttribute("si")
+                    fEl.removeAttribute("ref")
+                } else if (si.isNotEmpty()) {
+                    val master = masters[si] ?: continue
+                    val expanded = FormulaShifter.offsetRelative(master.expr, cr - master.row, cc - master.col)
+                    fEl.removeAttribute("t")
+                    fEl.removeAttribute("si")
+                    fEl.removeAttribute("ref")
+                    fEl.textContent = expanded
+                    if (needsXmlSpacePreserve(expanded)) XmlDom.setXmlSpacePreserve(fEl)
+                }
+            }
+        }
+    }
+
+    private fun applyRowOpToWorksheet(root: Element, sheetData: Element, op: RowOp) {
+        // 1. Shift <row> indices, <c r="..."> refs, and <f> formulas in <sheetData>.
+        var lastRowIdx = -1
+        val rows = XmlDom.childElements(sheetData, "row")
+        for (rowEl in rows) {
+            val rIdx = (rowEl.getAttribute("r").toIntOrNull() ?: (lastRowIdx + 2)) - 1
+            lastRowIdx = rIdx
+            if (op.delta < 0 && rIdx == op.at) {
+                sheetData.removeChild(rowEl)
+                continue
+            }
+            val newRow = when {
+                op.delta > 0 && rIdx >= op.at -> rIdx + op.delta
+                op.delta < 0 && rIdx > op.at -> rIdx + op.delta
+                else -> rIdx
+            }
+            if (newRow != rIdx) rowEl.setAttribute("r", (newRow + 1).toString())
+            var nextCol = 0
+            for (cEl in XmlDom.childElements(rowEl, "c")) {
+                val (_, cc) = parseCellCoord(cEl, rIdx, nextCol)
+                nextCol = cc + 1
+                if (newRow != rIdx) cEl.setAttribute("r", cellRef(newRow, cc))
+                val fEl = XmlDom.firstChild(cEl, "f") ?: continue
+                val body = fEl.textContent.orEmpty()
+                if (body.isNotEmpty()) {
+                    val shifted = FormulaShifter.shift("=$body", isRow = true, at = op.at, delta = op.delta).removePrefix("=")
+                    if (shifted != body) {
+                        fEl.textContent = shifted
+                        if (needsXmlSpacePreserve(shifted)) XmlDom.setXmlSpacePreserve(fEl)
+                    }
+                }
+            }
+        }
+
+        // 2. Shift <dimension ref="..."/>.
+        XmlDom.firstChild(root, "dimension")?.let { dim ->
+            val ref = dim.getAttribute("ref")
+            SheetBuilder.parseRange(ref)?.let { range ->
+                val shifted = shiftRangeRows(range, op.at, op.delta)
+                if (shifted != null) dim.setAttribute("ref", formatRange(shifted))
+            }
+        }
+
+        // 3. Shift <mergeCells> / <mergeCell ref="..."/>.
+        XmlDom.firstChild(root, "mergeCells")?.let { mc ->
+            var kept = 0
+            for (m in XmlDom.childElements(mc, "mergeCell")) {
+                val range = SheetBuilder.parseRange(m.getAttribute("ref"))
+                val shifted = range?.let { shiftRangeRows(it, op.at, op.delta) }
+                if (shifted == null) {
+                    mc.removeChild(m)
+                } else {
+                    m.setAttribute("ref", formatRange(shifted))
+                    kept++
+                }
+            }
+            if (kept == 0) root.removeChild(mc) else mc.setAttribute("count", kept.toString())
+        }
+
+        // 4. Shift <hyperlinks> / <hyperlink ref="..."/>.
+        XmlDom.firstChild(root, "hyperlinks")?.let { hl ->
+            var kept = 0
+            for (h in XmlDom.childElements(hl, "hyperlink")) {
+                val range = SheetBuilder.parseRange(h.getAttribute("ref"))
+                val shifted = range?.let { shiftRangeRows(it, op.at, op.delta) }
+                if (shifted == null) {
+                    hl.removeChild(h)
+                } else {
+                    h.setAttribute("ref", formatRange(shifted))
+                    kept++
+                }
+            }
+            if (kept == 0) root.removeChild(hl)
+        }
+
+        // 5. Shift <conditionalFormatting sqref="..."> and rule <formula> nodes.
+        for (cf in XmlDom.childElements(root, "conditionalFormatting")) {
+            val shiftedSqref = shiftSqref(cf.getAttribute("sqref"), op)
+            if (shiftedSqref.isEmpty()) {
+                root.removeChild(cf)
+                continue
+            }
+            cf.setAttribute("sqref", shiftedSqref)
+            for (rule in XmlDom.childElements(cf, "cfRule")) {
+                for (f in XmlDom.childElements(rule, "formula")) {
+                    val raw = f.textContent.orEmpty()
+                    if (raw.isNotEmpty()) {
+                        val next = FormulaShifter.shift("=$raw", isRow = true, at = op.at, delta = op.delta).removePrefix("=")
+                        if (next != raw) f.textContent = next
+                    }
+                }
+            }
+        }
+
+        // 6. Shift Excel 2010 <x14:conditionalFormatting> sqref/formula inside <extLst>.
+        XmlDom.firstChild(root, "extLst")?.let { extLst -> shiftExtConditionalFormats(extLst, op) }
+
+        // 7. Shift frozen pane ySplit & topLeftCell if present.
+        XmlDom.firstChild(root, "sheetViews")?.let { views ->
+            for (view in XmlDom.childElements(views, "sheetView")) {
+                val pane = XmlDom.firstChild(view, "pane") ?: continue
+                val ySplit = pane.getAttribute("ySplit").toDoubleOrNull()?.toInt()
+                if (ySplit != null && ySplit > 0) {
+                    val nextSplit = when {
+                        op.delta > 0 && op.at < ySplit -> ySplit + op.delta
+                        op.delta < 0 && op.at < ySplit -> (ySplit + op.delta).coerceAtLeast(0)
+                        else -> ySplit
+                    }
+                    if (nextSplit != ySplit) {
+                        if (nextSplit == 0) pane.removeAttribute("ySplit") else pane.setAttribute("ySplit", nextSplit.toString())
+                    }
+                }
+                val tlc = pane.getAttribute("topLeftCell")
+                if (tlc.isNotEmpty()) {
+                    SheetBuilder.parseRef(tlc)?.let { (r, c) ->
+                        val nr = shiftAnchorRow(r, op.at, op.delta)
+                        pane.setAttribute("topLeftCell", cellRef(nr, c))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun shiftSqref(sqref: String, op: RowOp): String {
+        if (sqref.isBlank()) return ""
+        val out = ArrayList<String>()
+        for (tok in sqref.trim().split(Regex("\\s+"))) {
+            val r = SheetBuilder.parseRange(tok)
+            if (r == null) {
+                out.add(tok)
+            } else {
+                shiftRangeRows(r, op.at, op.delta)?.let { out.add(formatRange(it)) }
+            }
+        }
+        return out.joinToString(" ")
+    }
+
+    private fun shiftExtConditionalFormats(node: Element, op: RowOp) {
+        for (child in XmlDom.childElements(node)) {
+            val name = XmlDom.localNameOf(child)
+            if (name == "sqref") {
+                val raw = child.textContent.orEmpty()
+                val next = shiftSqref(raw, op)
+                if (next != raw) child.textContent = next
+            } else if (name == "f") {
+                val raw = child.textContent.orEmpty()
+                if (raw.isNotEmpty()) {
+                    val next = FormulaShifter.shift("=$raw", isRow = true, at = op.at, delta = op.delta).removePrefix("=")
+                    if (next != raw) child.textContent = next
+                }
+            } else {
+                shiftExtConditionalFormats(child, op)
+            }
+        }
+    }
+
+    private fun updateDimensionElement(root: Element, rowElements: TreeMap<Int, Element>) {
+        val dim = XmlDom.firstChild(root, "dimension") ?: return
+        var minR = Int.MAX_VALUE
+        var maxR = -1
+        var minC = Int.MAX_VALUE
+        var maxC = -1
+        for ((rIdx, rowEl) in rowElements) {
+            var nextCol = 0
+            for (cEl in XmlDom.childElements(rowEl, "c")) {
+                val (_, cc) = parseCellCoord(cEl, rIdx, nextCol)
+                nextCol = cc + 1
+                if (rIdx < minR) minR = rIdx
+                if (rIdx > maxR) maxR = rIdx
+                if (cc < minC) minC = cc
+                if (cc > maxC) maxC = cc
+            }
+        }
+        if (maxR >= 0 && maxC >= 0) {
+            dim.setAttribute("ref", formatRange(CellRange(minR, minC, maxR, maxC)))
+        }
+    }
+
+    /** Shifts `<comment ref="..."/>` or `<threadedComment ref="..."/>` coordinates for [rowOps]. */
+    internal fun patchCommentsXml(bytes: ByteArray, rowOps: List<RowOp>, listTag: String?, itemTag: String): ByteArray {
+        val doc = XmlDom.parse(bytes)
+        val root = doc.documentElement ?: return bytes
+        val container = if (listTag != null) XmlDom.firstChild(root, listTag) ?: return bytes else root
+        for (op in rowOps) {
+            for (item in XmlDom.childElements(container, itemTag)) {
+                val ref = item.getAttribute("ref")
+                val (r, c) = SheetBuilder.parseRef(ref) ?: continue
+                val nr = shiftPointRow(r, op.at, op.delta)
+                if (nr == null) container.removeChild(item) else item.setAttribute("ref", cellRef(nr, c))
+            }
+        }
+        return XmlDom.serialize(doc)
+    }
+
+    /** Shifts `<xdr:from>/<xdr:row>` and `<xdr:to>/<xdr:row>` anchors in `xl/drawings/drawingN.xml`. */
+    internal fun patchDrawingXml(bytes: ByteArray, rowOps: List<RowOp>): ByteArray {
+        val doc = XmlDom.parse(bytes)
+        val root = doc.documentElement ?: return bytes
+        for (op in rowOps) {
+            for (anchor in XmlDom.childElements(root)) {
+                val name = XmlDom.localNameOf(anchor)
+                if (name != "twoCellAnchor" && name != "oneCellAnchor") continue
+                val fromRowEl = XmlDom.firstChild(anchor, "from")?.let { XmlDom.firstChild(it, "row") }
+                val toRowEl = XmlDom.firstChild(anchor, "to")?.let { XmlDom.firstChild(it, "row") }
+                val oldFrom = fromRowEl?.textContent?.trim()?.toIntOrNull()
+                val newFrom = oldFrom?.let { shiftAnchorRow(it, op.at, op.delta) }
+                if (fromRowEl != null && newFrom != null && newFrom != oldFrom) {
+                    fromRowEl.textContent = newFrom.toString()
+                }
+                val oldTo = toRowEl?.textContent?.trim()?.toIntOrNull()
+                if (toRowEl != null && oldTo != null) {
+                    val shiftedTo = shiftAnchorRow(oldTo, op.at, op.delta)
+                    val clampedTo = if (newFrom != null) maxOf(newFrom, shiftedTo) else shiftedTo
+                    if (clampedTo != oldTo) toRowEl.textContent = clampedTo.toString()
+                }
+            }
+        }
         return XmlDom.serialize(doc)
     }
 

@@ -203,7 +203,9 @@ class OfficeEditState(enabled: Boolean = true) {
         }
     }
 
-    internal val supportsStructureEdit: Boolean get() = sheetSession?.supportsStructureEdit == true
+    internal val supportsRowEdit: Boolean get() = sheetSession?.supportsRowEdit == true
+
+    internal val supportsColEdit: Boolean get() = sheetSession?.supportsColEdit == true
 
     internal val supportsStyleEdit: Boolean get() = sheetSession?.supportsStyleEdit == true
 

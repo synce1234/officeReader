@@ -39,7 +39,8 @@ internal class CsvEditSession(
 
     override val format: OfficeFormat get() = meta.format
 
-    override val supportsStructureEdit: Boolean = true
+    override val supportsRowEdit: Boolean = true
+    override val supportsColEdit: Boolean = true
 
     override val suggestedMimeType: String
         get() = if (meta.format == OfficeFormat.TSV) "text/tab-separated-values" else "text/csv"

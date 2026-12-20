@@ -6,12 +6,19 @@ import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.EditCommand
+import com.officeviewer.internal.edit.FormulaShifter
 import com.officeviewer.internal.edit.SheetEditSession
 import com.officeviewer.model.CellKind
+import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
+import com.officeviewer.model.SheetChart
+import com.officeviewer.model.SheetComment
+import com.officeviewer.model.SheetDiagram
+import com.officeviewer.model.SheetImage
+import com.officeviewer.model.SheetLink
 import com.officeviewer.model.SheetRow
 import com.officeviewer.model.Workbook
 import java.io.File
@@ -19,14 +26,16 @@ import java.util.Calendar
 import java.util.TimeZone
 import java.util.TreeMap
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Surgical XLSX editing session backed by an immutable baseline copy ([workingFile]) of the source
  * package.
  *
- * Keeps untouched sheets, rows, styles, charts, images, SmartArt, macros, and extensions intact;
- * on edit, updates only the affected sheet snapshot and recalculates supported formulas live; on
- * save, patches only modified XML parts via [XlsxSheetPatcher].
+ * Uses stable row IDs (`>= 0` for original rows, `< 0` for inserted rows) so cell edits, cell
+ * formatting, and row insertions/deletions compose cleanly with full multi-step Undo/Redo. On save,
+ * only modified worksheets, `styles.xml`, `workbook.xml`, and row-shifted related parts (comments,
+ * drawings) are patched while all untouched ZIP parts are copied byte-for-byte.
  */
 internal class XlsxEditSession(
     private val parsed: XlsxParseResult,
@@ -35,6 +44,8 @@ internal class XlsxEditSession(
 ) : SheetEditSession {
 
     override val format: OfficeFormat = OfficeFormat.XLSX
+
+    override val supportsRowEdit: Boolean = true
 
     override val supportsStyleEdit: Boolean = true
 
@@ -45,43 +56,118 @@ internal class XlsxEditSession(
 
     private val sheetCount = parsed.workbook.sheets.size
 
-    /** Sparse per-sheet cell edits: `(row shl 20) or col -> raw text` (`""` means cleared). */
+    /** Per-sheet visual row -> stable row ID (`>= 0` in base sheet, `< 0` for inserted rows). */
+    private val rowOrders = Array(sheetCount) { i -> IntOrder(parsed.workbook.sheets[i].rowCount) }
+
+    /** Per-sheet active structural row operations (pushed on redo, popped on undo). */
+    private val rowOps = Array(sheetCount) { ArrayList<RowOp>() }
+
+    private val nextRowIds = IntArray(sheetCount) { -1 }
+
+    /** Pre-converted original formulas keyed by stable `idKey(rowId, col)`. */
+    private val baseFormulas = Array(sheetCount) { i ->
+        HashMap<Long, String>(parsed.formulas[i].size * 2).apply {
+            for ((k, expr) in parsed.formulas[i]) {
+                put(idKey(XlsxSheetPatcher.keyRow(k), XlsxSheetPatcher.keyCol(k)), expr)
+            }
+        }
+    }
+
+    /** Sparse per-sheet cell edits keyed by stable `idKey(rowId, col)` (`""` means cleared). */
     private val edits = Array(sheetCount) { HashMap<Long, String>() }
 
-    /** Sparse per-sheet formatting overrides: `(row shl 20) or col -> CellStylePatch`. */
+    /** Sparse per-sheet formatting overrides keyed by stable `idKey(rowId, col)`. */
     private val stylePatches = Array(sheetCount) { HashMap<Long, CellStylePatch>() }
 
-    /** Per-sheet freshly computed formula caches (`null` = unsupported formula -> omit stale `<v>`). */
+    /** Per-sheet freshly computed formula caches keyed by final visual `cellKey(vr, vc)`. */
     private val formulaCaches = Array(sheetCount) { HashMap<Long, CachedValue?>() }
 
-    private fun baseStyleIdx(sheetIndex: Int, row: Int, col: Int): Int =
-        parsed.cellStyles[sheetIndex][XlsxSheetPatcher.cellKey(row, col)] ?: 0
+    private fun baseStyleIdxById(sheetIndex: Int, rowId: Int, col: Int): Int {
+        if (rowId < 0) return 0
+        return parsed.cellStyles[sheetIndex][XlsxSheetPatcher.cellKey(rowId, col)] ?: 0
+    }
 
-    private fun baseStyle(sheetIndex: Int, row: Int, col: Int): CellStyle =
-        parsed.styles.getOrNull(baseStyleIdx(sheetIndex, row, col)) ?: CellStyle.DEFAULT
+    private fun baseStyleById(sheetIndex: Int, rowId: Int, col: Int): CellStyle =
+        parsed.styles.getOrNull(baseStyleIdxById(sheetIndex, rowId, col)) ?: CellStyle.DEFAULT
+
+    private fun baseRawById(sheetIndex: Int, rowId: Int, col: Int): String {
+        if (rowId < 0) return ""
+        val k = idKey(rowId, col)
+        baseFormulas[sheetIndex][k]?.let { return it }
+        val cell = parsed.workbook.sheets[sheetIndex].cell(rowId, col) ?: return ""
+        return when {
+            cell.kind == CellKind.NUMBER && !cell.number.isNaN() -> XlsxSheetPatcher.formatXmlNumber(cell.number)
+            cell.kind == CellKind.EMPTY -> ""
+            else -> cell.text
+        }
+    }
 
     override fun cellStyle(sheetIndex: Int, row: Int, col: Int): CellStyle {
         if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return CellStyle.DEFAULT
-        val base = baseStyle(sheetIndex, row, col)
-        val patch = stylePatches[sheetIndex][XlsxSheetPatcher.cellKey(row, col)]
+        if (row >= rowOrders[sheetIndex].size) return CellStyle.DEFAULT
+        val rId = rowOrders[sheetIndex][row]
+        val base = baseStyleById(sheetIndex, rId, col)
+        val patch = stylePatches[sheetIndex][idKey(rId, col)]
         return patch?.applyTo(base) ?: base
     }
 
-    override fun updateCellStyle(sheetIndex: Int, row: Int, col: Int, patch: CellStylePatch): EditCommand? {
-        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0 || patch.isEmpty) return null
-        val k = XlsxSheetPatcher.cellKey(row, col)
-        val base = baseStyle(sheetIndex, row, col)
-        val oldPatch = stylePatches[sheetIndex][k]
-        val merged = oldPatch?.merge(patch) ?: patch
-        val nextPatch = if (merged.applyTo(base) == base) null else merged
-        if (nextPatch == oldPatch) return null
+    override fun rawCell(sheetIndex: Int, row: Int, col: Int): String {
+        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return ""
+        if (row >= rowOrders[sheetIndex].size) return ""
+        val rId = rowOrders[sheetIndex][row]
+        return edits[sheetIndex][idKey(rId, col)] ?: baseRawById(sheetIndex, rId, col)
+    }
+
+    override fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return null
+        val clean = if ('\r' in raw) raw.replace("\r\n", "\n").replace('\r', '\n') else raw
+        val old = rawCell(sheetIndex, row, col)
+        if (old == clean) return null
+
+        val order = rowOrders[sheetIndex]
+        val prevRows = order.size
+        val addedRowIds = if (row >= prevRows) IntArray(row - prevRows + 1) { nextRowIds[sheetIndex]-- } else EMPTY_INTS
+        val targetRowId = if (row < prevRows) order[row] else addedRowIds.last()
+
         val cmd = object : EditCommand {
             override fun undo() {
-                if (oldPatch == null) stylePatches[sheetIndex].remove(k) else stylePatches[sheetIndex][k] = oldPatch
+                putRawById(sheetIndex, targetRowId, col, old)
+                if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
                 rebuildSheet(sheetIndex)
             }
 
             override fun redo() {
+                for (id in addedRowIds) order.add(id)
+                putRawById(sheetIndex, targetRowId, col, clean)
+                rebuildSheet(sheetIndex)
+            }
+        }
+        cmd.redo()
+        return cmd
+    }
+
+    override fun updateCellStyle(sheetIndex: Int, row: Int, col: Int, patch: CellStylePatch): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0 || patch.isEmpty) return null
+        val order = rowOrders[sheetIndex]
+        val prevRows = order.size
+        val addedRowIds = if (row >= prevRows) IntArray(row - prevRows + 1) { nextRowIds[sheetIndex]-- } else EMPTY_INTS
+        val targetRowId = if (row < prevRows) order[row] else addedRowIds.last()
+        val k = idKey(targetRowId, col)
+        val base = baseStyleById(sheetIndex, targetRowId, col)
+        val oldPatch = stylePatches[sheetIndex][k]
+        val merged = oldPatch?.merge(patch) ?: patch
+        val nextPatch = if (merged.applyTo(base) == base) null else merged
+        if (nextPatch == oldPatch && addedRowIds.isEmpty()) return null
+
+        val cmd = object : EditCommand {
+            override fun undo() {
+                if (oldPatch == null) stylePatches[sheetIndex].remove(k) else stylePatches[sheetIndex][k] = oldPatch
+                if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
+                rebuildSheet(sheetIndex)
+            }
+
+            override fun redo() {
+                for (id in addedRowIds) order.add(id)
                 if (nextPatch == null) stylePatches[sheetIndex].remove(k) else stylePatches[sheetIndex][k] = nextPatch
                 rebuildSheet(sheetIndex)
             }
@@ -90,36 +176,25 @@ internal class XlsxEditSession(
         return cmd
     }
 
-    private fun baseRaw(sheetIndex: Int, row: Int, col: Int): String {
-        val k = XlsxSheetPatcher.cellKey(row, col)
-        parsed.formulas[sheetIndex][k]?.let { return it }
-        val cell = parsed.workbook.sheets[sheetIndex].cell(row, col) ?: return ""
-        return when {
-            cell.kind == CellKind.NUMBER && !cell.number.isNaN() -> XlsxSheetPatcher.formatXmlNumber(cell.number)
-            cell.kind == CellKind.EMPTY -> ""
-            else -> cell.text
-        }
-    }
-
-    override fun rawCell(sheetIndex: Int, row: Int, col: Int): String {
-        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return ""
-        val k = XlsxSheetPatcher.cellKey(row, col)
-        return edits[sheetIndex][k] ?: baseRaw(sheetIndex, row, col)
-    }
-
-    override fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): EditCommand? {
-        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return null
-        val clean = if ('\r' in raw) raw.replace("\r\n", "\n").replace('\r', '\n') else raw
-        val old = rawCell(sheetIndex, row, col)
-        if (old == clean) return null
+    override fun insertRow(sheetIndex: Int, at: Int): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount || at < 0) return null
+        val order = rowOrders[sheetIndex]
+        val idx = min(at, order.size)
+        val newId = nextRowIds[sheetIndex]--
+        val op = RowOp(idx, +1)
+        val shifted = computeFormulaShifts(sheetIndex, at = idx, delta = +1, excludedRowId = Int.MIN_VALUE)
         val cmd = object : EditCommand {
             override fun undo() {
-                putRaw(sheetIndex, row, col, old)
+                order.removeAt(idx)
+                rowOps[sheetIndex].removeAt(rowOps[sheetIndex].lastIndex)
+                for (s in shifted) putRawById(sheetIndex, s.rowId, s.col, s.oldFormula)
                 rebuildSheet(sheetIndex)
             }
 
             override fun redo() {
-                putRaw(sheetIndex, row, col, clean)
+                order.insert(idx, newId)
+                rowOps[sheetIndex].add(op)
+                for (s in shifted) putRawById(sheetIndex, s.rowId, s.col, s.newFormula)
                 rebuildSheet(sheetIndex)
             }
         }
@@ -127,63 +202,120 @@ internal class XlsxEditSession(
         return cmd
     }
 
-    private fun putRaw(sheetIndex: Int, row: Int, col: Int, raw: String) {
-        val k = XlsxSheetPatcher.cellKey(row, col)
-        if (raw == baseRaw(sheetIndex, row, col)) edits[sheetIndex].remove(k) else edits[sheetIndex][k] = raw
+    override fun deleteRow(sheetIndex: Int, at: Int): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount) return null
+        val order = rowOrders[sheetIndex]
+        if (at !in 0 until order.size) return null
+        val removedId = order[at]
+        val op = RowOp(at, -1)
+        val shifted = computeFormulaShifts(sheetIndex, at = at, delta = -1, excludedRowId = removedId)
+        val cmd = object : EditCommand {
+            override fun undo() {
+                order.insert(at, removedId)
+                rowOps[sheetIndex].removeAt(rowOps[sheetIndex].lastIndex)
+                for (s in shifted) putRawById(sheetIndex, s.rowId, s.col, s.oldFormula)
+                rebuildSheet(sheetIndex)
+            }
+
+            override fun redo() {
+                order.removeAt(at)
+                rowOps[sheetIndex].add(op)
+                for (s in shifted) putRawById(sheetIndex, s.rowId, s.col, s.newFormula)
+                rebuildSheet(sheetIndex)
+            }
+        }
+        cmd.redo()
+        return cmd
+    }
+
+    private class ShiftedFormula(val rowId: Int, val col: Int, val oldFormula: String, val newFormula: String)
+
+    private fun computeFormulaShifts(sheetIndex: Int, at: Int, delta: Int, excludedRowId: Int): List<ShiftedFormula> {
+        val out = ArrayList<ShiftedFormula>()
+        val visibleRows = rowOrders[sheetIndex].toSet()
+        fun visit(k: Long, raw: String) {
+            if (raw.length <= 1 || raw[0] != '=') return
+            val rId = keyRowId(k)
+            if (rId == excludedRowId || rId !in visibleRows) return
+            val next = FormulaShifter.shift(raw, isRow = true, at = at, delta = delta)
+            if (next != raw) out.add(ShiftedFormula(rId, keyCol(k), raw, next))
+        }
+        for ((k, raw) in baseFormulas[sheetIndex]) {
+            if (k !in edits[sheetIndex]) visit(k, raw)
+        }
+        for ((k, raw) in edits[sheetIndex]) {
+            visit(k, raw)
+        }
+        return out
+    }
+
+    private fun putRawById(sheetIndex: Int, rowId: Int, col: Int, raw: String) {
+        val k = idKey(rowId, col)
+        if (raw == baseRawById(sheetIndex, rowId, col)) edits[sheetIndex].remove(k) else edits[sheetIndex][k] = raw
     }
 
     private fun rebuildSheet(sheetIndex: Int) {
         val baseSheet = parsed.workbook.sheets[sheetIndex]
+        val order = rowOrders[sheetIndex]
+        val ops = rowOps[sheetIndex]
         val sheetEdits = edits[sheetIndex]
         val sheetStyles = stylePatches[sheetIndex]
         val cacheMap = formulaCaches[sheetIndex]
         cacheMap.clear()
 
-        if (sheetEdits.isEmpty() && sheetStyles.isEmpty()) {
+        if (sheetEdits.isEmpty() && sheetStyles.isEmpty() && ops.isEmpty() && order.size == baseSheet.rowCount && order.isIdentity()) {
             replaceSheet(sheetIndex, baseSheet)
             return
         }
 
-        var maxRow = baseSheet.rowCount - 1
+        val rowCount = order.size
         var maxCol = baseSheet.colCount - 1
-        val touchedRows = HashMap<Int, HashSet<Int>>()
+        val touchedColsByRowId = HashMap<Int, HashSet<Int>>()
         for ((k, raw) in sheetEdits) {
-            val r = XlsxSheetPatcher.keyRow(k)
-            val c = XlsxSheetPatcher.keyCol(k)
-            touchedRows.getOrPut(r) { HashSet() }.add(c)
-            if (raw.isNotEmpty()) {
-                if (r > maxRow) maxRow = r
-                if (c > maxCol) maxCol = c
-            }
+            val rId = keyRowId(k)
+            val c = keyCol(k)
+            touchedColsByRowId.getOrPut(rId) { HashSet() }.add(c)
+            if (raw.isNotEmpty() && c > maxCol) maxCol = c
         }
         for (k in sheetStyles.keys) {
-            val r = XlsxSheetPatcher.keyRow(k)
-            val c = XlsxSheetPatcher.keyCol(k)
-            touchedRows.getOrPut(r) { HashSet() }.add(c)
-            if (r > maxRow) maxRow = r
+            val rId = keyRowId(k)
+            val c = keyCol(k)
+            touchedColsByRowId.getOrPut(rId) { HashSet() }.add(c)
             if (c > maxCol) maxCol = c
         }
-        val rowCount = max(0, maxRow + 1)
+
         val colCount = max(0, maxCol + 1)
-        val rows = baseSheet.rows.copyOf(rowCount)
         val defaultColPt = SheetBuilder.charsToPt(8.43f + 0.71f)
         val colWidths = FloatArray(colCount) { c ->
             if (c < baseSheet.columnWidthsPt.size) baseSheet.columnWidthsPt[c] else defaultColPt
         }
-        val rowHeights = FloatArray(rowCount) { r ->
-            if (r < baseSheet.rowHeightsPt.size) baseSheet.rowHeightsPt[r] else 15f
-        }
+        val rowHeights = FloatArray(rowCount)
+        val rows = arrayOfNulls<SheetRow>(rowCount)
 
-        val stylesForSheet = parsed.cellStyles[sheetIndex]
-        for ((r, cols) in touchedRows) {
-            if (r >= rowCount) continue
-            val map = TreeMap<Int, SheetCell>()
-            baseSheet.rows.getOrNull(r)?.let { orig ->
-                for (i in orig.columns.indices) map[orig.columns[i]] = orig.cells[i]
+        for (vr in 0 until rowCount) {
+            val rId = order[vr]
+            val touchedCols = touchedColsByRowId[rId]
+            if (rId >= 0 && touchedCols == null) {
+                rows[vr] = baseSheet.rows.getOrNull(rId)
+                rowHeights[vr] = baseSheet.rowHeightsPt.getOrElse(rId) { 15f }
+                continue
             }
-            for (c in cols) {
-                val k = XlsxSheetPatcher.cellKey(r, c)
-                val styleIdx = stylesForSheet[k] ?: 0
+            if (rId < 0 && touchedCols == null) {
+                rows[vr] = null
+                rowHeights[vr] = 15f
+                continue
+            }
+
+            rowHeights[vr] = if (rId >= 0) baseSheet.rowHeightsPt.getOrElse(rId) { 15f } else 15f
+            val map = TreeMap<Int, SheetCell>()
+            if (rId >= 0) {
+                baseSheet.rows.getOrNull(rId)?.let { orig ->
+                    for (i in orig.columns.indices) map[orig.columns[i]] = orig.cells[i]
+                }
+            }
+            for (c in touchedCols!!) {
+                val k = idKey(rId, c)
+                val styleIdx = baseStyleIdxById(sheetIndex, rId, c)
                 val baseCellStyle = parsed.styles.getOrNull(styleIdx) ?: CellStyle.DEFAULT
                 val stylePatch = sheetStyles[k]
                 val cellStyle = stylePatch?.applyTo(baseCellStyle) ?: baseCellStyle
@@ -200,7 +332,7 @@ internal class XlsxEditSession(
                             }
                         }
                         is XlsxCellValue.Text -> {
-                            val effectiveStyle = if ('\n' in typed.text && !cellStyle.wrap) cellStyle.copy(wrap = true) else cellStyle
+                            val effectiveStyle = if ('\n' in typed.text && stylePatch?.wrap != false && !cellStyle.wrap) cellStyle.copy(wrap = true) else cellStyle
                             map[c] = SheetCell(NumberFormatter.formatText(typed.text, numFmt), CellKind.TEXT, effectiveStyle)
                         }
                         is XlsxCellValue.Number -> {
@@ -211,12 +343,10 @@ internal class XlsxEditSession(
                             map[c] = SheetCell(if (typed.value) "TRUE" else "FALSE", CellKind.BOOLEAN, cellStyle)
                         }
                         is XlsxCellValue.Formula -> {
-                            // Temporary placeholder until CfFormula evaluation below replaces it.
                             map[c] = SheetCell(typed.expr, CellKind.TEXT, cellStyle)
                         }
                     }
                 } else if (stylePatch != null) {
-                    // Style-only update on an existing or blank cell: keep value/number/bar untouched.
                     val existing = map[c]
                     map[c] = if (existing != null) {
                         SheetCell(existing.text, existing.kind, cellStyle, existing.formatColor, existing.number, existing.bar)
@@ -227,47 +357,61 @@ internal class XlsxEditSession(
                 val cellNow = map[c]
                 if (cellNow != null && '\n' in cellNow.text) {
                     val needH = ((1 + cellNow.text.count { it == '\n' }) * 15f).coerceAtMost(409f)
-                    if (needH > rowHeights[r]) rowHeights[r] = needH
+                    if (needH > rowHeights[vr]) rowHeights[vr] = needH
                 }
             }
-            rows[r] = buildRow(map)
+            rows[vr] = buildRow(map)
         }
 
-        // Collect all active formulas on this sheet only when values/formulas were edited.
-        val activeFormulas = HashMap<Long, String>()
-        if (sheetEdits.isNotEmpty()) {
-            for ((k, expr) in parsed.formulas[sheetIndex]) {
-                if (k !in sheetEdits) activeFormulas[k] = expr
+        // Collect all visible active formulas when values or row structure changed.
+        val activeFormulas = HashMap<Long, String>() // keyed by visual cellKey(vr, vc)
+        if (sheetEdits.isNotEmpty() || ops.isNotEmpty()) {
+            val rowIdToVisual = buildRowIdToVisual(order)
+            fun addIfFormula(k: Long, raw: String) {
+                if (raw.length <= 1 || raw[0] != '=') return
+                val vr = rowIdToVisual[keyRowId(k)] ?: return
+                activeFormulas[XlsxSheetPatcher.cellKey(vr, keyCol(k))] = raw
+            }
+            for ((k, expr) in baseFormulas[sheetIndex]) {
+                if (k !in sheetEdits) addIfFormula(k, expr)
             }
             for ((k, raw) in sheetEdits) {
-                if (raw.length > 1 && raw[0] == '=') activeFormulas[k] = raw
+                addIfFormula(k, raw)
             }
 
             // Clone untouched formula rows so evaluation never mutates parsed.workbook.
-            for (k in activeFormulas.keys) {
-                val r = XlsxSheetPatcher.keyRow(k)
-                if (r < rowCount && r !in touchedRows) {
-                    val orig = rows[r]
-                    if (orig != null && orig === baseSheet.rows.getOrNull(r)) {
-                        rows[r] = SheetRow(orig.columns, orig.cells.copyOf())
-                    }
+            for (vk in activeFormulas.keys) {
+                val vr = XlsxSheetPatcher.keyRow(vk)
+                val rId = order[vr]
+                val orig = rows[vr]
+                if (orig != null && rId >= 0 && orig === baseSheet.rows.getOrNull(rId)) {
+                    rows[vr] = SheetRow(orig.columns, orig.cells.copyOf())
                 }
             }
         }
+
+        // Shift row-dependent sheet structures cleanly for live rendering.
+        val merges = shiftMerges(baseSheet.merges, ops)
+        val links = shiftLinks(baseSheet.links, ops)
+        val comments = shiftComments(baseSheet.comments, ops)
+        val images = shiftImages(baseSheet.images, ops)
+        val charts = shiftCharts(baseSheet.charts, ops)
+        val diagrams = shiftDiagrams(baseSheet.diagrams, ops)
+        val frozenRows = shiftFrozenRows(baseSheet.frozenRows, ops)
 
         val sheet = Sheet(
             name = baseSheet.name,
             rows = rows,
             columnWidthsPt = colWidths,
             rowHeightsPt = rowHeights,
-            merges = baseSheet.merges,
+            merges = merges,
             showGridLines = baseSheet.showGridLines,
-            images = baseSheet.images,
-            charts = baseSheet.charts,
-            diagrams = baseSheet.diagrams,
-            links = baseSheet.links,
-            comments = baseSheet.comments,
-            frozenRows = baseSheet.frozenRows,
+            images = images,
+            charts = charts,
+            diagrams = diagrams,
+            links = links,
+            comments = comments,
+            frozenRows = frozenRows,
             frozenCols = baseSheet.frozenCols,
         )
 
@@ -287,7 +431,7 @@ internal class XlsxEditSession(
         val evalCache = HashMap<Long, Any?>(formulaMap.size)
         val visiting = HashSet<Long>()
         val today = todaySerial(parsed.date1904)
-        val stylesForSheet = parsed.cellStyles[sheetIndex]
+        val order = rowOrders[sheetIndex]
 
         fun parseAst(key: Long): CfFormula? = parsedAst.getOrPut(key) {
             try {
@@ -312,20 +456,20 @@ internal class XlsxEditSession(
             return cellToFormulaArg(cell)
         }
 
-        for ((k, _) in formulaMap) {
-            val r = XlsxSheetPatcher.keyRow(k)
-            val c = XlsxSheetPatcher.keyCol(k)
-            val ast = parseAst(k)
+        for ((vk, _) in formulaMap) {
+            val vr = XlsxSheetPatcher.keyRow(vk)
+            val vc = XlsxSheetPatcher.keyCol(vk)
+            val ast = parseAst(vk)
             if (ast == null) {
-                // Unsupported formula: omit stale <v> on save so Excel recalculates on open.
-                cacheOut[k] = null
+                cacheOut[vk] = null
                 continue
             }
-            val styleIdx = stylesForSheet[k] ?: 0
+            val rId = order[vr]
+            val styleIdx = baseStyleIdxById(sheetIndex, rId, vc)
             val baseSt = parsed.styles.getOrNull(styleIdx) ?: CellStyle.DEFAULT
-            val style = stylePatches[sheetIndex][k]?.applyTo(baseSt) ?: baseSt
+            val style = stylePatches[sheetIndex][idKey(rId, vc)]?.applyTo(baseSt) ?: baseSt
             val fmt = parsed.xfFormats.getOrNull(styleIdx)
-            val v = valueOf(r, c)
+            val v = valueOf(vr, vc)
             val (cell, cached) = when (v) {
                 null -> {
                     val f = NumberFormatter.format(0.0, fmt, parsed.date1904)
@@ -342,9 +486,9 @@ internal class XlsxEditSession(
                 CfFormula.CfError -> SheetCell("#VALUE!", CellKind.ERROR, style) to CachedValue.Err("#VALUE!")
                 else -> SheetCell(v.toString(), CellKind.TEXT, style) to CachedValue.Str(v.toString())
             }
-            cacheOut[k] = cached
-            val rowObj = sheet.rows.getOrNull(r) ?: continue
-            val idx = rowObj.columns.binarySearch(c)
+            cacheOut[vk] = cached
+            val rowObj = sheet.rows.getOrNull(vr) ?: continue
+            val idx = rowObj.columns.binarySearch(vc)
             if (idx >= 0) rowObj.cells[idx] = cell
         }
     }
@@ -356,11 +500,17 @@ internal class XlsxEditSession(
     }
 
     override fun writeTo(target: File) {
-        // 1. Collect all unique (baseStyleIdx, CellStylePatch) pairs across all sheets and patch styles.xml once.
+        // 1. Collect all unique (baseStyleIdx, CellStylePatch) pairs for visible styled cells and patch styles.xml once.
+        val rowMaps = Array(sheetCount) { i ->
+            if (edits[i].isEmpty() && stylePatches[i].isEmpty()) null else buildRowIdToVisual(rowOrders[i])
+        }
         val styleRequests = LinkedHashSet<Pair<Int, CellStylePatch>>()
         for (i in 0 until sheetCount) {
+            val rMap = rowMaps[i] ?: continue
             for ((k, patch) in stylePatches[i]) {
-                val baseIdx = parsed.cellStyles[i][k] ?: 0
+                val rId = keyRowId(k)
+                if (rId !in rMap) continue
+                val baseIdx = baseStyleIdxById(i, rId, keyCol(k))
                 styleRequests.add(baseIdx to patch)
             }
         }
@@ -375,30 +525,37 @@ internal class XlsxEditSession(
             }
         }
 
-        // 2. Build per-sheet surgical patches (cell edits + formula caches + resolved style indices).
+        // 2. Build per-sheet surgical patches in final visual coordinates.
         val patches = HashMap<String, SheetPatch>()
         for (i in 0 until sheetCount) {
-            if (edits[i].isEmpty() && stylePatches[i].isEmpty()) continue
+            if (edits[i].isEmpty() && stylePatches[i].isEmpty() && rowOps[i].isEmpty()) continue
             val part = parsed.sheetParts[i]
+            val rMap = rowMaps[i] ?: buildRowIdToVisual(rowOrders[i])
             val cellValues = HashMap<Long, XlsxCellValue>(edits[i].size * 2)
             for ((k, raw) in edits[i]) {
+                val vr = rMap[keyRowId(k)] ?: continue
+                val vc = keyCol(k)
+                val vk = XlsxSheetPatcher.cellKey(vr, vc)
                 val classified = classifyInput(raw)
-                cellValues[k] = if (classified is XlsxCellValue.Formula) {
-                    XlsxCellValue.Formula(classified.expr, formulaCaches[i][k])
+                cellValues[vk] = if (classified is XlsxCellValue.Formula) {
+                    XlsxCellValue.Formula(classified.expr, formulaCaches[i][vk])
                 } else {
                     classified
                 }
             }
             val uneditedCaches = HashMap<Long, CachedValue?>()
-            for ((k, cv) in formulaCaches[i]) {
-                if (k !in cellValues) uneditedCaches[k] = cv
+            for ((vk, cv) in formulaCaches[i]) {
+                if (vk !in cellValues) uneditedCaches[vk] = cv
             }
             val resolvedStyles = HashMap<Long, Int>(stylePatches[i].size * 2)
             for ((k, patch) in stylePatches[i]) {
-                val baseIdx = parsed.cellStyles[i][k] ?: 0
-                styleIndexMap[baseIdx to patch]?.let { resolvedStyles[k] = it }
+                val rId = keyRowId(k)
+                val vr = rMap[rId] ?: continue
+                val vc = keyCol(k)
+                val baseIdx = baseStyleIdxById(i, rId, vc)
+                styleIndexMap[baseIdx to patch]?.let { resolvedStyles[XlsxSheetPatcher.cellKey(vr, vc)] = it }
             }
-            patches[part] = SheetPatch(cellValues, uneditedCaches, resolvedStyles)
+            patches[part] = SheetPatch(cellValues, uneditedCaches, resolvedStyles, rowOps[i].toList())
         }
         XlsxSheetPatcher.save(workingFile, target, parsed.mainPart, patches, streamThresholdBytes, extraModified)
     }
@@ -407,7 +564,133 @@ internal class XlsxEditSession(
         workingFile.delete()
     }
 
+    private class IntOrder(initialCount: Int) {
+        private var data = IntArray(max(8, initialCount)) { if (it < initialCount) it else 0 }
+        var size = initialCount
+            private set
+
+        operator fun get(index: Int): Int = data[index]
+
+        fun add(value: Int) {
+            ensure(size + 1)
+            data[size++] = value
+        }
+
+        fun insert(index: Int, value: Int) {
+            ensure(size + 1)
+            if (index < size) System.arraycopy(data, index, data, index + 1, size - index)
+            data[index] = value
+            size++
+        }
+
+        fun removeAt(index: Int): Int {
+            val old = data[index]
+            val tail = size - index - 1
+            if (tail > 0) System.arraycopy(data, index + 1, data, index, tail)
+            size--
+            return old
+        }
+
+        fun truncate(newSize: Int) {
+            if (newSize < size) size = newSize
+        }
+
+        fun isIdentity(): Boolean {
+            for (i in 0 until size) if (data[i] != i) return false
+            return true
+        }
+
+        fun toSet(): HashSet<Int> {
+            val set = HashSet<Int>(size * 2)
+            for (i in 0 until size) set.add(data[i])
+            return set
+        }
+
+        private fun ensure(needed: Int) {
+            if (needed <= data.size) return
+            data = data.copyOf(max(needed, data.size * 2))
+        }
+    }
+
     companion object {
+        private val EMPTY_INTS = IntArray(0)
+
+        private fun idKey(rowId: Int, col: Int): Long = (rowId.toLong() shl 32) or (col.toLong() and 0xFFFFFFFFL)
+        private fun keyRowId(k: Long): Int = (k shr 32).toInt()
+        private fun keyCol(k: Long): Int = k.toInt()
+
+        private fun buildRowIdToVisual(order: IntOrder): HashMap<Int, Int> {
+            val map = HashMap<Int, Int>(order.size * 2)
+            for (vr in 0 until order.size) map[order[vr]] = vr
+            return map
+        }
+
+        private fun shiftMerges(base: List<CellRange>, ops: List<RowOp>): List<CellRange> {
+            if (ops.isEmpty() || base.isEmpty()) return base
+            var list = base
+            for (op in ops) list = list.mapNotNull { XlsxSheetPatcher.shiftRangeRows(it, op.at, op.delta) }
+            return list
+        }
+
+        private fun shiftLinks(base: List<SheetLink>, ops: List<RowOp>): List<SheetLink> {
+            if (ops.isEmpty() || base.isEmpty()) return base
+            var list = base
+            for (op in ops) {
+                list = list.mapNotNull { l -> XlsxSheetPatcher.shiftRangeRows(l.range, op.at, op.delta)?.let { SheetLink(it, l.target) } }
+            }
+            return list
+        }
+
+        private fun shiftComments(base: List<SheetComment>, ops: List<RowOp>): List<SheetComment> {
+            if (ops.isEmpty() || base.isEmpty()) return base
+            var list = base
+            for (op in ops) {
+                list = list.mapNotNull { cm ->
+                    XlsxSheetPatcher.shiftPointRow(cm.row, op.at, op.delta)?.let { nr ->
+                        SheetComment(nr, cm.col, cm.author, cm.text, cm.date)
+                    }
+                }
+            }
+            return list
+        }
+
+        private fun shiftImages(base: List<SheetImage>, ops: List<RowOp>): List<SheetImage> {
+            if (ops.isEmpty() || base.isEmpty()) return base
+            return base.map { img ->
+                var r = img.row
+                for (op in ops) r = XlsxSheetPatcher.shiftAnchorRow(r, op.at, op.delta)
+                if (r == img.row) img else SheetImage(img.image, r, img.col, img.offsetXPt, img.offsetYPt, img.widthPt, img.heightPt)
+            }
+        }
+
+        private fun shiftCharts(base: List<SheetChart>, ops: List<RowOp>): List<SheetChart> {
+            if (ops.isEmpty() || base.isEmpty()) return base
+            return base.map { ch ->
+                var r = ch.row
+                for (op in ops) r = XlsxSheetPatcher.shiftAnchorRow(r, op.at, op.delta)
+                if (r == ch.row) ch else SheetChart(ch.chart, r, ch.col, ch.offsetXPt, ch.offsetYPt, ch.widthPt, ch.heightPt)
+            }
+        }
+
+        private fun shiftDiagrams(base: List<SheetDiagram>, ops: List<RowOp>): List<SheetDiagram> {
+            if (ops.isEmpty() || base.isEmpty()) return base
+            return base.map { d ->
+                var r = d.row
+                for (op in ops) r = XlsxSheetPatcher.shiftAnchorRow(r, op.at, op.delta)
+                if (r == d.row) d else SheetDiagram(d.diagram, r, d.col, d.offsetXPt, d.offsetYPt, d.widthPt, d.heightPt)
+            }
+        }
+
+        private fun shiftFrozenRows(base: Int, ops: List<RowOp>): Int {
+            if (ops.isEmpty() || base <= 0) return base
+            var fr = base
+            for (op in ops) {
+                if (op.delta > 0 && op.at < fr) fr += op.delta
+                else if (op.delta < 0 && op.at < fr) fr = (fr + op.delta).coerceAtLeast(0)
+            }
+            return fr
+        }
+
         internal fun classifyInput(raw: String): XlsxCellValue {
             if (raw.isEmpty()) return XlsxCellValue.Clear
             if (raw.length > 1 && raw[0] == '=') return XlsxCellValue.Formula(raw, cached = null)
