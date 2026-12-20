@@ -201,12 +201,29 @@ class OfficeEditState(enabled: Boolean = true) {
         }
     }
 
+    internal val supportsStructureEdit: Boolean get() = sheetSession?.supportsStructureEdit == true
+
     internal fun rawCell(sheetIndex: Int, row: Int, col: Int): String =
         sheetSession?.rawCell(sheetIndex, row, col) ?: ""
 
-    internal fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): Boolean {
+    internal fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): Boolean =
+        applySheetCommand { it.setCell(sheetIndex, row, col, raw) }
+
+    internal fun insertRow(sheetIndex: Int, at: Int): Boolean =
+        applySheetCommand { it.insertRow(sheetIndex, at) }
+
+    internal fun deleteRow(sheetIndex: Int, at: Int): Boolean =
+        applySheetCommand { it.deleteRow(sheetIndex, at) }
+
+    internal fun insertCol(sheetIndex: Int, at: Int): Boolean =
+        applySheetCommand { it.insertCol(sheetIndex, at) }
+
+    internal fun deleteCol(sheetIndex: Int, at: Int): Boolean =
+        applySheetCommand { it.deleteCol(sheetIndex, at) }
+
+    private inline fun applySheetCommand(action: (SheetEditSession) -> com.officeviewer.internal.edit.EditCommand?): Boolean {
         val s = sheetSession ?: return false
-        val cmd = s.setCell(sheetIndex, row, col, raw) ?: return false
+        val cmd = action(s) ?: return false
         history.push(cmd)
         document = s.document
         revision++

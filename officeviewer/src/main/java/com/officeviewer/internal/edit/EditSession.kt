@@ -76,6 +76,11 @@ internal interface EditSession {
 /** Spreadsheet editing seam shared by CSV/TSV now and XLSX later. */
 internal interface SheetEditSession : EditSession {
     override val document: Workbook
+    val supportsStructureEdit: Boolean get() = false
     fun rawCell(sheetIndex: Int, row: Int, col: Int): String
     fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): EditCommand?
+    fun insertRow(sheetIndex: Int, at: Int): EditCommand? = null
+    fun deleteRow(sheetIndex: Int, at: Int): EditCommand? = null
+    fun insertCol(sheetIndex: Int, at: Int): EditCommand? = null
+    fun deleteCol(sheetIndex: Int, at: Int): EditCommand? = null
 }

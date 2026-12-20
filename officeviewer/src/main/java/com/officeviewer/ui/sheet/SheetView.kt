@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -40,7 +39,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
 import com.officeviewer.ui.OfficeEditState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -48,6 +46,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -249,6 +248,7 @@ internal fun WorkbookView(
             val sheet = book.sheets[index]
             if (editing && editCell != null) {
                 val (er, ec) = editCell!!
+                val canStructure = edit!!.supportsStructureEdit
                 FormulaBar(
                     cellRef = "${columnName(ec)}${er + 1}",
                     state = formulaText,
@@ -257,9 +257,42 @@ internal fun WorkbookView(
                         keyboard?.hide()
                     },
                     onCancel = {
-                        formulaText.setTextAndPlaceCursorAtEnd(edit!!.rawCell(index, er, ec))
+                        formulaText.setTextAndPlaceCursorAtEnd(edit.rawCell(index, er, ec))
                         editCell = null
                         keyboard?.hide()
+                    },
+                    showStructureActions = canStructure,
+                    canDeleteRow = er < sheet.rowCount,
+                    canDeleteCol = ec < sheet.colCount,
+                    onInsertRowAbove = {
+                        commitEditCell()
+                        edit.insertRow(index, er)
+                    },
+                    onInsertRowBelow = {
+                        commitEditCell()
+                        if (edit.insertRow(index, er + 1)) editCell = (er + 1) to ec
+                    },
+                    onDeleteRow = {
+                        commitEditCell()
+                        if (edit.deleteRow(index, er)) {
+                            val newRows = (edit.document as? Workbook)?.sheets?.getOrNull(index)?.rowCount ?: 0
+                            editCell = if (newRows <= 0) null else min(er, newRows - 1) to ec
+                        }
+                    },
+                    onInsertColLeft = {
+                        commitEditCell()
+                        edit.insertCol(index, ec)
+                    },
+                    onInsertColRight = {
+                        commitEditCell()
+                        if (edit.insertCol(index, ec + 1)) editCell = er to (ec + 1)
+                    },
+                    onDeleteCol = {
+                        commitEditCell()
+                        if (edit.deleteCol(index, ec)) {
+                            val newCols = (edit.document as? Workbook)?.sheets?.getOrNull(index)?.colCount ?: 0
+                            editCell = if (newCols <= 0) null else er to min(ec, newCols - 1)
+                        }
                     },
                 )
             }
@@ -324,6 +357,15 @@ private fun FormulaBar(
     state: androidx.compose.foundation.text.input.TextFieldState,
     onCommit: () -> Unit,
     onCancel: () -> Unit,
+    showStructureActions: Boolean = false,
+    canDeleteRow: Boolean = false,
+    canDeleteCol: Boolean = false,
+    onInsertRowAbove: () -> Unit = {},
+    onInsertRowBelow: () -> Unit = {},
+    onDeleteRow: () -> Unit = {},
+    onInsertColLeft: () -> Unit = {},
+    onInsertColRight: () -> Unit = {},
+    onDeleteCol: () -> Unit = {},
 ) {
     val green = Color(0xFF107C41)
     Column(Modifier.fillMaxWidth().background(Color(0xFFF7F9F8))) {
@@ -357,17 +399,60 @@ private fun FormulaBar(
                 BasicTextField(
                     state = state,
                     textStyle = TextStyle(color = Color(0xFF202124), fontSize = 14.sp),
-                    lineLimits = TextFieldLineLimits.SingleLine,
+                    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
                     cursorBrush = SolidColor(green),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    onKeyboardAction = { onCommit() },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             TextButton(onClick = onCancel) { Text("✕", color = Color(0xFF5F6368), fontSize = 16.sp) }
             TextButton(onClick = onCommit) { Text("✓", color = green, fontWeight = FontWeight.Bold, fontSize = 17.sp) }
         }
+        if (showStructureActions) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StructureChip("+ Hàng trên", onClick = onInsertRowAbove)
+                StructureChip("+ Hàng dưới", onClick = onInsertRowBelow)
+                StructureChip("− Hàng", enabled = canDeleteRow, danger = true, onClick = onDeleteRow)
+                StructureChip("+ Cột trái", onClick = onInsertColLeft)
+                StructureChip("+ Cột phải", onClick = onInsertColRight)
+                StructureChip("− Cột", enabled = canDeleteCol, danger = true, onClick = onDeleteCol)
+            }
+        }
         HorizontalDivider(color = Color(0xFFDADCE0))
+    }
+}
+
+@Composable
+private fun StructureChip(
+    label: String,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val bg = when {
+        !enabled -> Color(0xFFECEFF1)
+        danger -> Color(0xFFFCE8E6)
+        else -> Color(0xFFE6F4EA)
+    }
+    val fg = when {
+        !enabled -> Color(0xFF9AA0A6)
+        danger -> Color(0xFFC5221F)
+        else -> Color(0xFF137333)
+    }
+    Box(
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(6.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -849,12 +934,31 @@ private fun SheetCanvas(
             }
             // After the scrolling gestures in the chain, so it sees a tap before they use it up.
             .tapWhere(sheet) { pos ->
-                val (r, c) = cellUnder(pos, size.width.toFloat(), size.height.toFloat()) ?: return@tapWhere false
                 val editTap = editTapNow
+                val cell = cellUnder(pos, size.width.toFloat(), size.height.toFloat())
                 if (editTap != null) {
-                    editTap(geo.mergeStart(r, c))
-                    return@tapWhere true
+                    if (cell != null) {
+                        editTap(geo.mergeStart(cell.first, cell.second))
+                        return@tapWhere true
+                    }
+                    // Tapping a row header selects column A of that row; tapping a col header selects row 1.
+                    val s = base * zoom
+                    val x = pos.x / s - hdrW
+                    val y = pos.y / s - hdrH
+                    val (fr, fc) = panes(size.width / s - hdrW, size.height / s - hdrH)
+                    if (x < 0f && y >= 0f) {
+                        val sy = if (y < geo.rowTop(fr)) y else y + scrollY
+                        editTap(geo.rowAt(sy) to 0)
+                        return@tapWhere true
+                    }
+                    if (y < 0f && x >= 0f) {
+                        val sx = if (x < geo.colLeft(fc)) x else x + scrollX
+                        editTap(0 to geo.colAt(sx))
+                        return@tapWhere true
+                    }
+                    return@tapWhere false
                 }
+                val (r, c) = cell ?: return@tapWhere false
                 val link = geo.linkAt(r, c)
                 val hasComment = geo.hasComment(r, c)
                 if (link != null && hasComment) {

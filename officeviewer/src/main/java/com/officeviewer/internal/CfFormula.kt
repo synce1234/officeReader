@@ -479,6 +479,11 @@ internal class CfFormula private constructor(private val root: Node) {
                     }
                     return Lit(sb.toString())
                 }
+                ch == '#' -> {
+                    val m = ERROR.matchAt(s, i) ?: throw Unsupported("bad error")
+                    i = m.range.last + 1
+                    return Lit(CfError)
+                }
                 ch.isDigit() || ch == '.' -> {
                     val m = NUMBER.matchAt(s, i) ?: throw Unsupported("bad number")
                     i = m.range.last + 1
@@ -531,6 +536,7 @@ internal class CfFormula private constructor(private val root: Node) {
             val NUMBER = Regex("""\d*\.?\d+(?:[eE][+-]?\d+)?""")
             val WORD = Regex("""[A-Za-z_$][A-Za-z0-9_.$]*""")
             val REF = Regex("""(\$?)([A-Z]{1,3})(\$?)(\d+)""")
+            val ERROR = Regex("""#[A-Z0-9/]+[!?]|#N/A""", RegexOption.IGNORE_CASE)
         }
     }
 }
