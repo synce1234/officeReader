@@ -2,6 +2,11 @@ package com.officeviewer.ui.slide
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import com.officeviewer.model.SlideElement
+import com.officeviewer.model.source
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -332,9 +337,25 @@ internal fun PresentationView(
     var editTarget by remember { mutableStateOf<SlideEditTarget?>(null) }
     val editText = rememberTextFieldState()
     var notice by remember { mutableStateOf<String?>(null) }
+    // The item (slide, item) chosen with a tap, and the box it is being dragged to.
+    var chosen by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var moving by remember { mutableStateOf<ItemMove?>(null) }
+    // The slide being dragged by its grip, and how far (pixels of the list).
+    var draggedSlide by remember { mutableStateOf<Int?>(null) }
+    var dragY by remember { mutableStateOf(0f) }
     LaunchedEffect(editing) {
-        if (editing) notice = "Chạm đúp vào hình hoặc ô bảng để sửa chữ." else editTarget = null
+        if (editing) {
+            notice = "Chạm để chọn hình rồi kéo để di chuyển, kéo chấm tròn để đổi cỡ; chạm đúp để sửa chữ."
+        } else {
+            editTarget = null
+            chosen = null
+        }
     }
+    val chosenBox = chosen?.let { (si, item) -> edit?.slideItemFrame(si, item)?.let { EditBox.frame(it) } }
+    if (chosen != null && chosenBox == null) SideEffect { chosen = null }
+    // Read by the drag gesture, which outlives compositions.
+    val liveBox by rememberUpdatedState(chosenBox)
+    val liveEditing by rememberUpdatedState(editing)
     LaunchedEffect(notice) {
         if (notice != null) {
             delay(3000)
@@ -354,6 +375,34 @@ internal fun PresentationView(
         val hit = t.hit
         if (hit == null) e.setSlideNotes(t.slide, text) else e.setSlideText(t.slide, hit.source, hit.row, hit.col, text)
         editTarget = null
+    }
+    fun chooseAt(i: Int, x: Float, y: Float, slop: Float) {
+        val item = p.slides.getOrNull(i)?.let { slideItemAt(it, x, y, slop) }
+        chosen = item?.let { i to it }
+        if (item == null) {
+            val locked = p.slides.getOrNull(i)?.let { slideEditHit(it, synchronized(scenes) { scenes[i] }, x, y) } as? SlideEditHit.Locked
+            if (locked != null && locked.origin != com.officeviewer.model.SlideOrigin.SMARTART) notice = lockedMessage(locked.origin)
+        }
+    }
+    fun slideAction(done: Boolean, message: String) {
+        if (done) {
+            chosen = null
+            editTarget = null
+            notice = message
+        }
+    }
+    fun dropSlide(from: Int) {
+        val info = state.layoutInfo.visibleItemsInfo
+        val me = info.firstOrNull { it.index == from }
+        val slides = info.filter { it.index < p.slides.size }
+        if (me != null && slides.isNotEmpty()) {
+            val centre = me.offset + me.size / 2 + dragY
+            val to = slides.firstOrNull { centre >= it.offset && centre < it.offset + it.size }?.index
+                ?: if (centre < slides.first().offset) slides.first().index else slides.last().index
+            if (to != from) slideAction(edit?.moveSlide(from, to) == true, "Đã chuyển slide ${from + 1} tới vị trí ${to + 1}.")
+        }
+        draggedSlide = null
+        dragY = 0f
     }
     fun editAt(i: Int, scene: SlideScene?, x: Float, y: Float) {
         when (val hit = slideEditHit(p.slides.getOrNull(i) ?: return, scene, x, y)) {
@@ -402,6 +451,18 @@ internal fun PresentationView(
         modifier
             .background(Color(0xFFE3E3E3))
             .onGloballyPositioned { places.box = it }
+            .itemDragGestures(
+                places = places,
+                slideWidthPt = p.widthEmu / EMU_PT,
+                chosen = { chosen?.takeIf { liveEditing } },
+                box = { liveBox },
+                grip = { with(density) { 22.dp.toPx() } / zoom.scale },
+                onMove = { moving = it },
+                onDrop = { m ->
+                    moving = null
+                    edit?.setSlideItemFrame(m.slide, m.item, m.to.x * EMU_PT, m.to.y * EMU_PT, m.to.w * EMU_PT, m.to.h * EMU_PT)
+                },
+            )
             .selectionGestures(selector, onTouch = { touching = it })
             .pointerInput(Unit) {
                 // Seen before the list, whose double-tap zoom uses up taps.
@@ -435,7 +496,51 @@ internal fun PresentationView(
                 val marks = bySlide[i].orEmpty()
                 val notes = p.slides[i].notes?.takeIf { showNotes }
                 val cached = synchronized(scenes) { scenes[i] }
-                Column {
+                val lifted = draggedSlide == i
+                Column(
+                    Modifier
+                        .zIndex(if (lifted) 1f else 0f)
+                        .graphicsLayer {
+                            if (lifted) {
+                                translationY = dragY
+                                shadowElevation = 12.dp.toPx()
+                            }
+                        },
+                ) {
+                    if (editing) {
+                        SlideActionsBar(
+                            index = i,
+                            count = p.slides.size,
+                            grip = Modifier.pointerInput(i, p) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        chosen = null
+                                        draggedSlide = i
+                                        dragY = 0f
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragY += amount.y
+                                    },
+                                    onDragEnd = { dropSlide(i) },
+                                    onDragCancel = {
+                                        draggedSlide = null
+                                        dragY = 0f
+                                    },
+                                )
+                            },
+                            dragging = lifted,
+                            onUp = { slideAction(edit?.moveSlide(i, i - 1) == true, "Đã chuyển slide ${i + 1} lên.") },
+                            onDown = { slideAction(edit?.moveSlide(i, i + 1) == true, "Đã chuyển slide ${i + 1} xuống.") },
+                            onDuplicate = {
+                                slideAction(edit?.duplicateSlide(i) == true, "Đã nhân bản slide ${i + 1}.")
+                            },
+                            onDelete = {
+                                slideAction(edit?.deleteSlide(i) == true, "Đã xoá slide ${i + 1}. Bấm ↶ để hoàn tác.")
+                            },
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                    }
                     SlideCard(
                         p,
                         p.slides[i],
@@ -448,8 +553,16 @@ internal fun PresentationView(
                         handleRadius = { handleRadius / zoom.scale },
                         onScene = { synchronized(scenes) { scenes[i] = it } },
                         modifier = Modifier.onGloballyPositioned { places.set(i, it) },
-                        onEditTap = if (editing) { x, y, sc -> editAt(i, sc, x, y) } else null,
+                        onEditTap = if (editing) { x, y, sc, double, slop ->
+                            if (double) editAt(i, sc, x, y) else chooseAt(i, x, y, slop)
+                        } else {
+                            null
+                        },
                         outline = editTarget?.takeIf { it.slide == i }?.hit?.box,
+                        chosenBox = (moving?.takeIf { it.slide == i }?.to ?: chosenBox?.takeIf { chosen?.first == i })
+                            ?.takeIf { editTarget == null },
+                        move = moving?.takeIf { it.slide == i },
+                        gripRadius = { with(density) { 6.dp.toPx() } / zoom.scale },
                     )
                     if (notes != null) {
                         SlideNotes(
@@ -531,10 +644,19 @@ private fun SlideCard(
     handleRadius: () -> Float,
     onScene: (SlideScene) -> Unit,
     modifier: Modifier,
-    /** In edit mode: hears a double tap, in slide points, with the laid-out slide. */
-    onEditTap: ((Float, Float, SlideScene?) -> Unit)? = null,
+    /**
+     * In edit mode: hears a tap (double when the flag says so), in slide points, with the laid-out
+     * slide and a finger's slop in points.
+     */
+    onEditTap: ((Float, Float, SlideScene?, Boolean, Float) -> Unit)? = null,
     /** The box being edited, outlined on the slide. */
     outline: EditBox? = null,
+    /** The chosen item's box, drawn with its handles. */
+    chosenBox: EditBox? = null,
+    /** An item being dragged on this slide, drawn where it is going. */
+    move: ItemMove? = null,
+    /** Radius of the handles of [chosenBox], in pixels of the unzoomed slide. */
+    gripRadius: () -> Float = { 0f },
 ) {
     val follow by rememberUpdatedState(onLink)
     val editTap by rememberUpdatedState(onEditTap)
@@ -563,6 +685,8 @@ private fun SlideCard(
             .background(Color.White)
             .clipToBounds()
             .tapWhere(slide) { pos ->
+                // In edit mode a tap chooses an item instead of following a link.
+                if (editTap != null) return@tapWhere false
                 val s = size.width / wPt
                 val sc = scene ?: return@tapWhere false
                 val link = slideLinkAt(slide, sc, pos.x / s, pos.y / s, TAP_SLOP_DP * density / s) ?: return@tapWhere false
@@ -572,15 +696,21 @@ private fun SlideCard(
             .pointerInput(onEditTap != null) {
                 if (editTap == null) return@pointerInput
                 // Seen before the list's double tap zoom, which it replaces while editing.
-                detectTapGestures(onDoubleTap = { pos ->
-                    val s = size.width / wPt
-                    editTap?.invoke(pos.x / s, pos.y / s, scene)
-                })
+                detectTapGestures(
+                    onTap = { pos ->
+                        val s = size.width / wPt
+                        editTap?.invoke(pos.x / s, pos.y / s, scene, false, TAP_SLOP_DP * density / s)
+                    },
+                    onDoubleTap = { pos ->
+                        val s = size.width / wPt
+                        editTap?.invoke(pos.x / s, pos.y / s, scene, true, TAP_SLOP_DP * density / s)
+                    },
+                )
             }
             .drawWithCache {
                 val sc = scene
                 val s = size.width / wPt
-                val hasOverlay = marks.isNotEmpty() || selection != null
+                val hasOverlay = marks.isNotEmpty() || selection != null || move != null
                 if (sc != null && !hasOverlay) {
                     slideLayer.compositingStrategy = if (zoomed) CompositingStrategy.Auto else CompositingStrategy.Offscreen
                     slideLayer.record {
@@ -596,10 +726,11 @@ private fun SlideCard(
                     } else {
                         val hr = if (selection != null) handleRadius() / s else 0f
                         scale(s, s, Offset.Zero) {
-                            SlidePainter(cur, images, 1f / s, charts, marks, selection, hr).draw(this, slide, wPt, hPt)
+                            SlidePainter(cur, images, 1f / s, charts, marks, selection, hr, move).draw(this, slide, wPt, hPt)
                         }
                     }
                     outline?.let { drawEditOutline(it, s, EDIT_ACCENT) }
+                    chosenBox?.let { drawItemSelection(it, s, gripRadius(), EDIT_ACCENT) }
                 }
             },
     )
@@ -822,6 +953,8 @@ private class SlidePainter(
     /** Selected text to tint, with handles of radius [handleRadius] points at its ends. */
     val selection: SlideSelection? = null,
     val handleRadius: Float = 0f,
+    /** An item being dragged: its elements are drawn in its new box. */
+    val move: ItemMove? = null,
 ) {
     fun draw(scope: DrawScope, slide: Slide, wPt: Float, hPt: Float) {
         slide.background?.let { bg ->
@@ -829,6 +962,13 @@ private class SlidePainter(
             else scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt)
         }
         for (el in slide.elements) {
+            val m = move?.takeIf { el.source?.item == it.item }
+            if (m != null) scope.withTransform({ applyMove(m) }) { element(this, el) } else element(scope, el)
+        }
+    }
+
+    private fun element(scope: DrawScope, el: SlideElement) {
+        run {
             when (el) {
                 is ShapeElement -> drawShape(scope, el)
                 is PictureElement -> drawPicture(scope, el)

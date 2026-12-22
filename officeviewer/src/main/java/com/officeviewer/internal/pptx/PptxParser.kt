@@ -224,8 +224,8 @@ internal class PptxParser(
             val here = path?.plus(i)
             when (e.name) {
                 "sp" -> addShape(e, part, ctx, xf, out, SlideSource(origin, here))
-                "cxnSp" -> addShape(e, part, ctx, xf, out, SlideSource(origin, null))
-                "pic" -> picture(e, part, ctx, xf)?.let { out.add(it) }
+                "cxnSp" -> addShape(e, part, ctx, xf, out, SlideSource(origin, here))
+                "pic" -> picture(e, part, ctx, xf)?.let { out.add(it.also { p -> p.source = SlideSource(origin, here) }) }
                 "grpSp" -> shapes(e, part, ctx, xf.then(groupXf(e.path("grpSpPr", "xfrm"))), out, skipPlaceholders, origin, here)
                 "graphicFrame" -> graphicFrame(e, part, ctx, xf, out, SlideSource(origin, here))
             }
@@ -301,7 +301,7 @@ internal class PptxParser(
         }
     }
 
-    private fun picture(e: XElement, part: String, ctx: Ctx, xf: Xf): SlideElement? {
+    private fun picture(e: XElement, part: String, ctx: Ctx, xf: Xf): PictureElement? {
         val (lay, mas) = inherited(e, ctx)
         val spPr = e.child("spPr")
         val xfrm = spPr?.child("xfrm") ?: lay?.path("spPr", "xfrm") ?: mas?.path("spPr", "xfrm")
@@ -337,13 +337,15 @@ internal class PptxParser(
         val uri = data.attr("uri") ?: ""
         when {
             uri.endsWith("/table") -> data.child("tbl")?.let { out.add(table(it, t, part, ctx).also { tb -> tb.source = source }) }
-            uri.endsWith("/diagram") -> smartArt(data, part, ctx, t, out)
+            uri.endsWith("/diagram") -> smartArt(data, part, ctx, t, out, source.path)
             uri.endsWith("/chart") -> data.child("chart")?.relAttr("id")?.let { id ->
-                chart(pkg.relTarget(part, id), ctx)?.let { out.add(ChartElement(t, it)) }
+                chart(pkg.relTarget(part, id), ctx)?.let { out.add(ChartElement(t, it).also { c -> c.source = source }) }
             }
             else -> data.descendants("pic").firstOrNull()?.let { pic ->
                 // OLE objects carry a preview picture.
-                image(part, pic.descendants("blip").firstOrNull()?.relAttr("embed"))?.let { out.add(PictureElement(t, it)) }
+                image(part, pic.descendants("blip").firstOrNull()?.relAttr("embed"))?.let {
+                    out.add(PictureElement(t, it).also { p -> p.source = source })
+                }
             }
         }
     }
@@ -361,12 +363,20 @@ internal class PptxParser(
         }
     }
 
-    private fun smartArt(data: XElement, part: String, ctx: Ctx, frame: Transform, out: MutableList<SlideElement>) {
+    /** A SmartArt's shapes; [path] is its graphic frame's place in the slide's shape tree, if it is there. */
+    private fun smartArt(data: XElement, part: String, ctx: Ctx, frame: Transform, out: MutableList<SlideElement>, path: List<Int>?) {
         val relIds = data.child("relIds") ?: return
-        readSmartArt(relIds, part, ctx, frame, out)
+        readSmartArt(relIds, part, ctx, frame, out, path)
     }
 
-    private fun readSmartArt(relIds: XElement, part: String, ctx: Ctx, frame: Transform, out: MutableList<SlideElement>) {
+    private fun readSmartArt(
+        relIds: XElement,
+        part: String,
+        ctx: Ctx,
+        frame: Transform,
+        out: MutableList<SlideElement>,
+        path: List<Int>? = null,
+    ) {
         val dm = pkg.relTarget(part, relIds.relAttr("dm"))
         val drawingRelId = dm?.let { pkg.xml(it) }?.descendants("dataModelExt")?.firstOrNull()?.attr("relId")
         val drawingPart = pkg.relTarget(part, drawingRelId)
@@ -374,7 +384,20 @@ internal class PptxParser(
             ?: pkg.rels(part).values.firstOrNull { it.type.endsWith("/diagramDrawing") }?.target
             ?: return
         val tree = pkg.xml(drawingPart)?.descendants("spTree")?.firstOrNull() ?: return
+        val before = out.size
         shapes(tree, drawingPart, ctx, Xf(1f, 1f, frame.x, frame.y), out, false, SlideOrigin.SMARTART, null)
+        // Its shapes move with the frame: they carry the frame's path.
+        if (path != null) {
+            val source = SlideSource(SlideOrigin.SMARTART, path)
+            for (k in before until out.size) {
+                when (val el = out[k]) {
+                    is ShapeElement -> el.source = source
+                    is PictureElement -> el.source = source
+                    is TableElement -> el.source = source
+                    is ChartElement -> el.source = source
+                }
+            }
+        }
     }
 
     private fun table(tbl: XElement, t: Transform, part: String, ctx: Ctx): TableElement {

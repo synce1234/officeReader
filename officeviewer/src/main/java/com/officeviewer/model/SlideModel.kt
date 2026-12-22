@@ -50,13 +50,19 @@ class PictureElement(
     val cropBottom: Float = 0f,
     val line: LineStyle? = null,
     val geometry: Geometry = Geometry(),
-) : SlideElement
+) : SlideElement {
+    /** Where the picture comes from in the source file, for editing. */
+    internal var source: SlideSource? = null
+}
 
 /** A chart in a graphic frame. */
 class ChartElement(
     override val xf: Transform,
     val chart: Chart,
-) : SlideElement
+) : SlideElement {
+    /** Where the chart's frame comes from in the source file, for editing. */
+    internal var source: SlideSource? = null
+}
 
 /** A SmartArt diagram laid out from Office's precomputed drawing part (EMU coordinates). */
 class Diagram(
@@ -88,11 +94,28 @@ internal enum class SlideOrigin { SLIDE, LAYOUT, MASTER, SMARTART }
 /**
  * Where a slide element comes from. [path] holds, for an element of the slide's own shape tree, the
  * index of each element on the way down from `p:cSld/p:spTree` (groups included), counted as the
- * reader sees them, with markup-compatibility choices resolved; it is null for anything else.
+ * reader sees them, with markup-compatibility choices resolved. For a shape of a SmartArt on the
+ * slide it is the path of the SmartArt's graphic frame. It is null for anything else.
  */
 internal class SlideSource(val origin: SlideOrigin, val path: List<Int>?) {
+    /** Whether the element's text can be edited. */
     val editable: Boolean get() = origin == SlideOrigin.SLIDE && path != null
+
+    /**
+     * The index in the slide's shape tree of the top-level item (shape, picture, frame or whole
+     * group) the element belongs to, which can be moved and resized; null when it cannot.
+     */
+    val item: Int? get() = path?.firstOrNull()?.takeIf { origin == SlideOrigin.SLIDE || origin == SlideOrigin.SMARTART }
 }
+
+/** Where a slide element comes from, for the elements that record it. */
+internal val SlideElement.source: SlideSource?
+    get() = when (this) {
+        is ShapeElement -> source
+        is PictureElement -> source
+        is TableElement -> source
+        is ChartElement -> source
+    }
 
 class SlideTableRow(val heightEmu: Float, val cells: List<SlideTableCell>)
 

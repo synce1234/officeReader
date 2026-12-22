@@ -8,19 +8,25 @@ import com.officeviewer.internal.edit.SlideEditSession
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Presentation
+import com.officeviewer.model.SlideOrigin
 import com.officeviewer.model.SlideSource
+import com.officeviewer.model.Transform
+import com.officeviewer.model.source
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.File
+import kotlin.math.roundToLong
 
 /**
  * Surgical PPTX editing session backed by an immutable baseline copy ([workingFile]) of the source.
  *
- * Edits are kept as the new text of each changed text body (shapes and table cells of the slides'
- * own shape trees, and speaker's notes). Each change rebuilds the patched parts from the baseline,
- * lays them over the package (see [OpcPackage.setOverlay]) and reads the changed slide again, so the
- * viewer shows what will be saved. On save only those parts are written; every other part, and
- * every untouched element of a changed part, stays as it was.
+ * Edits are kept per slide part: the new text of each changed text body (shapes and table cells of
+ * the slide's own shape tree, and speaker's notes), the new box of each moved or resized item, and
+ * the order of the slides, copies included. Each change rebuilds the patched parts from the
+ * baseline, lays them over the package (see [OpcPackage.setOverlay]) and reads the changed slides
+ * again, so the viewer shows what will be saved. On save only those parts are written (and the
+ * parts deleted slides leave behind removed); every other part, and every untouched element of a
+ * changed part, stays as it was.
  */
 internal class PptxEditSession(private val workingFile: File) : SlideEditSession {
 
@@ -29,30 +35,84 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
     override val suggestedMimeType: String = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
     private val pkg = OpcPackage(workingFile)
+
+    /** Baseline relationships by part (lowercase), read once: the baseline never changes. */
+    private val baseRelsCache = HashMap<String, List<PptxRel>>()
     private val main: String
     private val parser: PptxParser
 
     override var document: Presentation
         private set
 
+    /**
+     * An entry of the slide list: a slide of the baseline ([origIndex] is its place in `p:sldIdLst`)
+     * or a copy, which has a part of its own ([part]) made from the baseline slide [base].
+     */
+    private class SlideRef(
+        val part: String,
+        val base: String,
+        val visible: Boolean,
+        val origIndex: Int,
+        val sldId: Long,
+        /** The baseline slide's id this one comes from (itself for a baseline slide). */
+        val rootId: Long,
+    ) {
+        val copy: Boolean get() = origIndex < 0
+    }
+
+    private val originalOrder: List<SlideRef>
+    private var order: List<SlideRef>
+    private var shownRefs: List<SlideRef>
+    private val copyParts = LinkedHashSet<String>()
+    private var nextSldId: Long
+
     init {
         try {
             main = pkg.mainPart() ?: throw OfficeReadException("Missing presentation part")
             parser = PptxParser(pkg, main)
             document = parser.parse()
+            originalOrder = readSlideList()
+            order = originalOrder
+            shownRefs = order.filter { it.visible }
+            nextSldId = maxOf(256L, (originalOrder.maxOfOrNull { it.sldId } ?: 0L) + 1)
         } catch (e: Throwable) {
             pkg.close()
             throw e
         }
     }
 
-    /** A text body: of a shape at [path] ([row] < 0) or of the cell ([row], [col]) of the table there. */
-    private data class TextKey(val slide: Int, val path: List<Int>, val row: Int, val col: Int)
+    private fun readSlideList(): List<SlideRef> {
+        val doc = originalDoc(main) ?: return emptyList()
+        val lst = XmlDom.firstChild(doc.documentElement, "sldIdLst") ?: return emptyList()
+        val byId = baseRels(main).associateBy { it.id }
+        return XmlDom.childElements(lst, "sldId").mapIndexed { i, el ->
+            val rel = byId[el.getAttributeNS(XmlDom.REL_NS, "id")]?.takeIf { !it.external }
+            val part = rel?.target?.takeIf { pkg.hasOriginal(it) }
+            val id = el.getAttribute("id").toLongOrNull() ?: 0L
+            val visible = part != null && pkg.xml(part)?.attr("show") != "0"
+            SlideRef(part ?: "#missing$i", part ?: "#missing$i", visible, i, id, id)
+        }
+    }
+
+    /** The text body of a shape at [path] ([row] < 0) or of the cell ([row], [col]) of the table there, on slide [part]. */
+    private data class TextKey(val part: String, val path: List<Int>, val row: Int, val col: Int)
+
+    /** The top-level item [item] of the shape tree of slide [part]. */
+    private data class FrameKey(val part: String, val item: Int)
 
     private val textEdits = LinkedHashMap<TextKey, String>()
-    private val notesEdits = LinkedHashMap<Int, String>()
+    private val notesEdits = LinkedHashMap<String, String>()
+    private val frameEdits = LinkedHashMap<FrameKey, EmuFrame>()
+
+    /** Baseline values, keyed by baseline slide part. */
     private val baseTexts = HashMap<TextKey, String?>()
-    private val baseNotes = HashMap<Int, String?>()
+    private val baseNotes = HashMap<String, String?>()
+    private val baseFrames = HashMap<FrameKey, Transform?>()
+
+    /** Copies' parts and the baseline slide each is made from. */
+    private val bases = HashMap<String, String>()
+
+    private fun baseOf(part: String) = bases[part] ?: part
 
     // ------------------------------------------------------------------ text of shapes and cells
 
@@ -70,7 +130,7 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         if ((before ?: base) == clean) return null
         fun put(value: String?) {
             if (value == null || value == base) textEdits.remove(key) else textEdits[key] = value
-            refresh(slide)
+            refresh(key.part)
         }
         put(clean)
         return object : EditCommand {
@@ -81,17 +141,19 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
 
     private fun keyOf(slide: Int, source: SlideSource, row: Int, col: Int): TextKey? {
         val path = source.path
-        if (!source.editable || path == null || slide !in document.slides.indices) return null
+        val ref = shownRefs.getOrNull(slide) ?: return null
+        if (!source.editable || path == null) return null
         val cell = row >= 0 && col >= 0
-        return TextKey(slide, path, if (cell) row else -1, if (cell) col else -1)
+        return TextKey(ref.part, path, if (cell) row else -1, if (cell) col else -1)
     }
 
     private fun baseText(key: TextKey): String? {
-        if (baseTexts.containsKey(key)) return baseTexts[key]
-        val text = parser.slidePart(key.slide)?.let { originalDoc(it) }?.let { doc ->
+        val baseKey = key.copy(part = baseOf(key.part))
+        if (baseTexts.containsKey(baseKey)) return baseTexts[baseKey]
+        val text = originalDoc(baseKey.part)?.let { doc ->
             target(doc, key)?.let { PptxTextPatcher.textOf(PptxTextPatcher.txBodyOf(it)) }
         }
-        baseTexts[key] = text
+        baseTexts[baseKey] = text
         return text
     }
 
@@ -109,20 +171,20 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
     // ------------------------------------------------------------------ speaker's notes
 
     override fun notesText(slide: Int): String? {
-        if (slide !in document.slides.indices) return null
-        val base = baseNotesText(slide) ?: return null
-        return notesEdits[slide] ?: base
+        val ref = shownRefs.getOrNull(slide) ?: return null
+        val base = baseNotesText(ref.base) ?: return null
+        return notesEdits[ref.part] ?: base
     }
 
     override fun setNotes(slide: Int, text: String): EditCommand? {
-        if (slide !in document.slides.indices) return null
-        val base = baseNotesText(slide) ?: return null
+        val ref = shownRefs.getOrNull(slide) ?: return null
+        val base = baseNotesText(ref.base) ?: return null
         val clean = PptxTextPatcher.normalize(text)
-        val before = notesEdits[slide]
+        val before = notesEdits[ref.part]
         if ((before ?: base) == clean) return null
         fun put(value: String?) {
-            if (value == null || value == base) notesEdits.remove(slide) else notesEdits[slide] = value
-            refresh(slide)
+            if (value == null || value == base) notesEdits.remove(ref.part) else notesEdits[ref.part] = value
+            refresh(ref.part)
         }
         put(clean)
         return object : EditCommand {
@@ -131,19 +193,21 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         }
     }
 
-    private fun baseNotesText(slide: Int): String? {
-        if (baseNotes.containsKey(slide)) return baseNotes[slide]
-        val text = parser.slidePart(slide)?.let { part ->
-            val notesPart = originalRelTarget(part, REL_NOTES_SLIDE)?.takeIf { pkg.hasOriginal(it) }
-            if (notesPart == null) {
-                ""
-            } else {
-                originalDoc(notesPart)?.let { doc -> PptxTextPatcher.textOf(notesBody(doc)?.let { PptxTextPatcher.txBodyOf(it) }) }
-            }
+    private fun baseNotesText(base: String): String? {
+        if (baseNotes.containsKey(base)) return baseNotes[base]
+        val notesPart = notesPartOf(base)
+        val text = if (notesPart == null) {
+            ""
+        } else {
+            originalDoc(notesPart)?.let { doc -> PptxTextPatcher.textOf(notesBody(doc)?.let { PptxTextPatcher.txBodyOf(it) }) }
         }
-        baseNotes[slide] = text
+        baseNotes[base] = text
         return text
     }
+
+    /** The baseline notes page of the baseline slide [base], if it has one. */
+    private fun notesPartOf(base: String): String? =
+        baseRels(base).firstOrNull { !it.external && it.type == REL_NOTES_SLIDE }?.target?.takeIf { pkg.hasOriginal(it) }
 
     /** The first body placeholder shape of a notes page, as the reader finds it. */
     private fun notesBody(doc: Document): Element? {
@@ -163,99 +227,330 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         return ph.getAttribute("type").ifEmpty { "body" }
     }
 
+    // ------------------------------------------------------------------ position and size of items
+
+    override fun itemFrame(slide: Int, item: Int): Transform? {
+        val ref = shownRefs.getOrNull(slide) ?: return null
+        val base = baseFrame(ref, slide, item) ?: return null
+        val e = frameEdits[FrameKey(ref.part, item)] ?: return base
+        return base.copy(x = e.x.toFloat(), y = e.y.toFloat(), w = e.cx.toFloat(), h = e.cy.toFloat())
+    }
+
+    override fun setItemFrame(slide: Int, item: Int, x: Float, y: Float, w: Float, h: Float): EditCommand? {
+        val ref = shownRefs.getOrNull(slide) ?: return null
+        val base = baseFrame(ref, slide, item) ?: return null
+        val key = FrameKey(ref.part, item)
+        val baseEmu = base.emu()
+        val clean = EmuFrame(x.roundToLong(), y.roundToLong(), w.roundToLong().coerceAtLeast(0), h.roundToLong().coerceAtLeast(0))
+        val before = frameEdits[key]
+        if ((before ?: baseEmu) == clean) return null
+        fun put(value: EmuFrame?) {
+            if (value == null || value == baseEmu) frameEdits.remove(key) else frameEdits[key] = value
+            refresh(ref.part)
+        }
+        put(clean)
+        return object : EditCommand {
+            override fun undo() = put(before)
+            override fun redo() = put(clean)
+        }
+    }
+
+    private fun Transform.emu() = EmuFrame(x.roundToLong(), y.roundToLong(), w.roundToLong(), h.roundToLong())
+
+    /**
+     * The box of [item] in the baseline slide [ref] comes from: its own transform, or, for a
+     * placeholder that has none, the place it takes from the layout, as the slide shows it.
+     */
+    private fun baseFrame(ref: SlideRef, slide: Int, item: Int): Transform? {
+        val key = FrameKey(ref.base, item)
+        if (baseFrames.containsKey(key)) return baseFrames[key]
+        val el = originalDoc(ref.base)?.let { PptxTextPatcher.locate(it, listOf(item)) }
+        val frame = when {
+            el == null || !PptxFramePatcher.movable(el) -> null
+            else -> PptxFramePatcher.xfrmOf(el)?.let { PptxFramePatcher.frameOf(it) }
+                ?: if (XmlDom.localNameOf(el) == "grpSp") null else shownFrame(slide, item)
+        }
+        baseFrames[key] = frame
+        return frame
+    }
+
+    /** The box the slide shows for the (ungrouped) item [item]. */
+    private fun shownFrame(slide: Int, item: Int): Transform? =
+        document.slides.getOrNull(slide)?.elements?.firstOrNull { el ->
+            el.source?.let { it.origin == SlideOrigin.SLIDE && it.path == listOf(item) } == true
+        }?.xf
+
+    // ------------------------------------------------------------------ the slide list
+
+    override fun moveSlide(from: Int, to: Int): EditCommand? {
+        val ref = shownRefs.getOrNull(from) ?: return null
+        val anchor = shownRefs.getOrNull(to) ?: return null
+        if (from == to) return null
+        val list = order.toMutableList()
+        list.remove(ref)
+        list.add(list.indexOf(anchor) + if (to > from) 1 else 0, ref)
+        return structural(list)
+    }
+
+    override fun duplicateSlide(slide: Int): EditCommand? {
+        val src = shownRefs.getOrNull(slide) ?: return null
+        val part = copyPartName(src.base)
+        copyParts.add(part)
+        bases[part] = src.base
+        val copy = SlideRef(part, src.base, true, -1, nextSldId++, src.rootId)
+        // The copy starts as the slide shows now.
+        for ((k, v) in textEdits.entries.filter { it.key.part == src.part }) textEdits[k.copy(part = part)] = v
+        for ((k, v) in frameEdits.entries.filter { it.key.part == src.part }) frameEdits[k.copy(part = part)] = v
+        notesEdits[src.part]?.let { notesEdits[part] = it }
+        val list = order.toMutableList()
+        list.add(list.indexOf(src) + 1, copy)
+        return structural(list)
+    }
+
+    override fun deleteSlide(slide: Int): EditCommand? {
+        val ref = shownRefs.getOrNull(slide) ?: return null
+        if (shownRefs.size <= 1) return null
+        return structural(order.filter { it !== ref })
+    }
+
+    /** A slide part name for a copy of [base], which no part of the baseline or other copy has. */
+    private fun copyPartName(base: String): String {
+        val dir = base.substringBeforeLast('/', "ppt/slides")
+        var n = 1
+        while (true) {
+            val name = "$dir/slide$n.xml"
+            if (!pkg.hasOriginal(name) && copyParts.none { it.equals(name, ignoreCase = true) }) return name
+            n++
+        }
+    }
+
+    private fun structural(after: List<SlideRef>): EditCommand {
+        val before = order
+        fun set(list: List<SlideRef>) {
+            order = list
+            shownRefs = list.filter { it.visible }
+            pkg.setOverlay(buildPatch().modified)
+            document = parser.parse()
+        }
+        set(after)
+        return object : EditCommand {
+            override fun undo() = set(before)
+            override fun redo() = set(after)
+        }
+    }
+
+    private val structureChanged: Boolean
+        get() = order.size != originalOrder.size || order.indices.any { order[it] !== originalOrder[it] }
+
     // ------------------------------------------------------------------ building the patched parts
 
-    /** Re-lays the patched parts over the package and reads [slide] again. */
-    private fun refresh(slide: Int) {
-        pkg.setOverlay(buildParts())
-        val updated = parser.slide(slide) ?: return
+    /** Re-lays the patched parts over the package and reads slide [part] again. */
+    private fun refresh(part: String) {
+        pkg.setOverlay(buildPatch().modified)
+        val index = shownRefs.indexOfFirst { it.part == part }
+        val updated = parser.slide(index) ?: return
         val slides = document.slides.toMutableList()
-        slides[slide] = updated
+        slides[index] = updated
         document = Presentation(document.format, document.widthEmu, document.heightEmu, slides)
     }
 
     override fun writeTo(target: File) {
-        OpcPatcher.patch(workingFile, target, modifiedParts = buildParts())
+        val patch = buildPatch()
+        OpcPatcher.patch(workingFile, target, modifiedParts = patch.modified, deletedParts = patch.deleted)
     }
 
     override fun close() {
         pkg.close()
     }
 
-    /** Every part the current edits change or add, built from the baseline. */
-    internal fun buildParts(): Map<String, ByteArray> {
-        val out = LinkedHashMap<String, ByteArray>()
-        val b = Build()
-        for ((slide, edits) in textEdits.entries.groupBy { it.key.slide }) {
-            val part = parser.slidePart(slide) ?: continue
-            val doc = originalDoc(part) ?: continue
-            for ((key, text) in edits) {
-                val owner = target(doc, key) ?: continue
-                PptxTextPatcher.setText(PptxTextPatcher.ensureTxBody(owner), text)
-            }
-            out[part] = XmlDom.serialize(doc)
+    /** Every part the current edits change or add. */
+    internal fun buildParts(): Map<String, ByteArray> = buildPatch().modified
+
+    /** Every part the current edits change, add or remove, built from the baseline. */
+    internal fun buildPatch(): PptxPatch {
+        val b = PptxPackageBuild(pkg, main, copyParts, ::baseRels)
+        val live = order.associateBy { it.part }
+        val docs = LinkedHashMap<String, Document>()
+        fun docOf(ref: SlideRef): Document? = docs[ref.part] ?: originalDoc(ref.base)?.also { docs[ref.part] = it }
+
+        for ((key, text) in textEdits) {
+            val doc = docOf(live[key.part] ?: continue) ?: continue
+            val owner = target(doc, key) ?: continue
+            PptxTextPatcher.setText(PptxTextPatcher.ensureTxBody(owner), text)
         }
-        for ((slide, text) in notesEdits) {
-            val slidePart = parser.slidePart(slide) ?: continue
-            val notesPart = originalRelTarget(slidePart, REL_NOTES_SLIDE)?.takeIf { pkg.hasOriginal(it) }
+        for ((key, frame) in frameEdits) {
+            val ref = live[key.part] ?: continue
+            val doc = docOf(ref) ?: continue
+            val item = PptxTextPatcher.locate(doc, listOf(key.item))?.takeIf { PptxFramePatcher.movable(it) } ?: continue
+            PptxFramePatcher.setFrame(item, frame, baseFrames[FrameKey(ref.base, key.item)])
+        }
+        for (ref in order) if (ref.copy) {
+            docOf(ref)
+            copySlide(b, ref)
+        }
+        for (ref in order) if (!ref.copy) {
+            val text = notesEdits[ref.part] ?: continue
+            val notesPart = notesPartOf(ref.base)
             if (notesPart != null) {
                 val doc = originalDoc(notesPart) ?: continue
                 val sp = notesBody(doc) ?: addNotesBody(doc)
                 PptxTextPatcher.setText(PptxTextPatcher.ensureTxBody(sp), text)
-                out[notesPart] = XmlDom.serialize(doc)
+                b.out[notesPart] = XmlDom.serialize(doc)
             } else if (text.isNotEmpty()) {
-                addNotesSlide(b, out, slidePart, text)
+                addNotesSlide(b, ref.part, text)
             }
         }
-        b.flush(out)
-        return out
+
+        val removed = originalOrder.filter { ref -> order.none { it === ref } && pkg.hasOriginal(ref.part) }
+        if (removed.isNotEmpty()) {
+            val gone = removed.mapTo(HashSet()) { it.part.lowercase() }
+            for (ref in order) unlinkSlides(b, ref, gone) { docOf(ref) }
+        }
+        if (structureChanged) writeSlideList(b, removed)
+        for ((part, doc) in docs) b.out[part] = XmlDom.serialize(doc)
+        if (removed.isNotEmpty()) b.collectGarbage(baselineReachable)
+        return b.finish()
     }
 
-    /** Package-level documents and part names shared by one [buildParts]. */
-    private inner class Build {
-        private val rels = LinkedHashMap<String, Document>()
-        private var contentTypes: Document? = null
-        private var presentation: Document? = null
-        private val allocated = HashSet<String>()
-        var notesMaster: String? = null
-
-        /** The `.rels` of [part] as the baseline has it (or empty), to be written by [flush]. */
-        fun relsOf(part: String): Document = rels.getOrPut(part) {
-            pkg.originalBytes(OpcPatcher.relsPathFor(part))?.let { XmlDom.parse(it) } ?: OpcPatcher.emptyRelationships()
+    /** Gives the copy [ref] its relationships, its own charts, diagrams and notes page, and its content type. */
+    private fun copySlide(b: PptxPackageBuild, ref: SlideRef) {
+        val copies = HashMap<String, String>()
+        copies[ref.base] = ref.part
+        val notesPart = notesPartOf(ref.base)
+        b.copyRels(ref.base, ref.part, copies) { rel ->
+            if (rel.type == REL_NOTES_SLIDE && notesPart != null && rel.target == notesPart) copyNotes(b, notesPart, ref, copies) else null
         }
+        if (!b.copyContentType(ref.base, ref.part)) OpcPatcher.addContentTypeOverride(b.contentTypes(), ref.part, CT_SLIDE)
+        if (notesPart == null) {
+            notesEdits[ref.part]?.takeIf { it.isNotEmpty() }?.let { addNotesSlide(b, ref.part, it) }
+        }
+    }
 
-        fun contentTypes(): Document = contentTypes
-            ?: (pkg.originalBytes(OpcPatcher.CONTENT_TYPES)?.let { XmlDom.parse(it) } ?: throw IllegalStateException("No [Content_Types].xml"))
-                .also { contentTypes = it }
+    /** A notes page of the copy [ref], made from the baseline notes page [notesPart], with the copy's notes. */
+    private fun copyNotes(b: PptxPackageBuild, notesPart: String, ref: SlideRef, copies: MutableMap<String, String>): String {
+        copies[notesPart]?.let { return it }
+        val dst = b.allocateLike(notesPart)
+        copies[notesPart] = dst
+        val doc = originalDoc(notesPart) ?: return notesPart
+        notesEdits[ref.part]?.let { text ->
+            val sp = notesBody(doc) ?: addNotesBody(doc)
+            PptxTextPatcher.setText(PptxTextPatcher.ensureTxBody(sp), text)
+        }
+        b.out[dst] = XmlDom.serialize(doc)
+        if (!b.copyContentType(notesPart, dst)) OpcPatcher.addContentTypeOverride(b.contentTypes(), dst, CT_NOTES_SLIDE)
+        b.copyRels(notesPart, dst, copies) { rel -> if (rel.type == REL_SLIDE && rel.target == ref.base) ref.part else null }
+        return dst
+    }
 
-        fun presentation(): Document = presentation
-            ?: (originalDoc(main) ?: throw IllegalStateException("No $main")).also { presentation = it }
+    /**
+     * Drops the links of slide [ref] to the slides in [gone] (lowercase parts): their relationships,
+     * and the hyperlinks that use them, so no relationship points at a removed part.
+     */
+    private fun unlinkSlides(b: PptxPackageBuild, ref: SlideRef, gone: Set<String>, doc: () -> Document?) {
+        val ids = b.relationships(ref.part)
+            .filter { !it.external && it.type == REL_SLIDE && it.target.lowercase() in gone }
+            .mapTo(HashSet()) { it.id }
+        if (ids.isEmpty()) return
+        val rels = b.relsOf(ref.part).documentElement
+        for (el in XmlDom.childElements(rels, "Relationship")) if (el.getAttribute("Id") in ids) rels.removeChild(el)
+        val d = doc() ?: return
+        val all = d.getElementsByTagNameNS("*", "*")
+        val users = (0 until all.length).map { all.item(it) as Element }.filter { el ->
+            el.getAttributeNS(XmlDom.REL_NS, "id") in ids
+        }
+        for (el in users) {
+            if (XmlDom.localNameOf(el).startsWith("hlink")) el.parentNode?.removeChild(el) else el.removeAttributeNS(XmlDom.REL_NS, "id")
+        }
+    }
 
-        /** First `prefix{n}suffix` (n >= 1) the baseline does not hold and this build has not handed out. */
-        fun allocate(prefix: String, suffix: String): String {
-            var n = 1
-            while (true) {
-                val name = "$prefix$n$suffix"
-                if (!pkg.hasOriginal(name) && allocated.add(name.lowercase())) return name
-                n++
+    /**
+     * Writes the slide list in its new order: baseline entries kept as they are, copies given new
+     * entries and relationships; removed slides lose their relationship and their places in custom
+     * shows, and sections follow the new order.
+     */
+    private fun writeSlideList(b: PptxPackageBuild, removed: List<SlideRef>) {
+        val doc = b.presentation()
+        val root = doc.documentElement
+        val lst = XmlDom.firstChild(root, "sldIdLst") ?: return
+        val entries = XmlDom.childElements(lst, "sldId")
+        entries.forEach { lst.removeChild(it) }
+        val r = PptxTextPatcher.prefixOf(doc, XmlDom.REL_NS, "r")
+        if (root.lookupNamespaceURI(r) == null) root.setAttributeNS(XMLNS_NS, "xmlns:$r", XmlDom.REL_NS)
+        for (ref in order) {
+            if (!ref.copy) {
+                entries.getOrNull(ref.origIndex)?.let { lst.appendChild(it) }
+                continue
+            }
+            val relId = OpcPatcher.addRelationship(b.relsOf(main), main, REL_SLIDE, ref.part)
+            val el = doc.createElementNS(lst.namespaceURI ?: PptxTextPatcher.P_NS, qualified(lst, "sldId"))
+            el.setAttribute("id", ref.sldId.toString())
+            el.setAttributeNS(XmlDom.REL_NS, "$r:id", relId)
+            lst.appendChild(el)
+        }
+        val goneIds = removed.mapNotNullTo(HashSet()) { entries.getOrNull(it.origIndex)?.getAttributeNS(XmlDom.REL_NS, "id") }
+        if (goneIds.isNotEmpty()) {
+            val relsRoot = b.relsOf(main).documentElement
+            for (el in XmlDom.childElements(relsRoot, "Relationship")) if (el.getAttribute("Id") in goneIds) relsRoot.removeChild(el)
+            XmlDom.firstChild(root, "custShowLst")?.let { shows ->
+                val all = shows.getElementsByTagNameNS("*", "sld")
+                (0 until all.length).map { all.item(it) as Element }
+                    .filter { it.getAttributeNS(XmlDom.REL_NS, "id") in goneIds }
+                    .forEach { it.parentNode?.removeChild(it) }
             }
         }
+        fixSections(doc)
+    }
 
-        fun flush(out: MutableMap<String, ByteArray>) {
-            for ((part, doc) in rels) out[OpcPatcher.relsPathFor(part)] = XmlDom.serialize(doc)
-            contentTypes?.let { out[OpcPatcher.CONTENT_TYPES] = XmlDom.serialize(it) }
-            presentation?.let { out[main] = XmlDom.serialize(it) }
+    /**
+     * Makes the sections (`p14:sectionLst`) list the slides in their new order, copies in their
+     * slide's section. When the new order splits a section, the sections are dropped rather than
+     * left disagreeing with the slide list.
+     */
+    private fun fixSections(doc: Document) {
+        val found = doc.getElementsByTagNameNS("*", "sectionLst")
+        for (sl in (0 until found.length).map { found.item(it) as Element }) {
+            val sections = XmlDom.childElements(sl, "section")
+            val member = HashMap<Long, Int>()
+            sections.forEachIndexed { si, s ->
+                XmlDom.firstChild(s, "sldIdLst")?.let { ids ->
+                    XmlDom.childElements(ids, "sldId").forEach { e -> e.getAttribute("id").toLongOrNull()?.let { member[it] = si } }
+                }
+            }
+            val groups = List(sections.size) { ArrayList<Long>() }
+            var ok = true
+            for (ref in order) {
+                val si = member[ref.sldId] ?: member[ref.rootId]
+                if (si == null) {
+                    ok = false
+                    break
+                }
+                groups[si].add(ref.sldId)
+            }
+            if (!ok || groups.flatten() != order.map { it.sldId }) {
+                val parent = sl.parentNode
+                val drop = if (parent is Element && XmlDom.localNameOf(parent) == "ext") parent else sl
+                drop.parentNode?.removeChild(drop)
+                continue
+            }
+            sections.forEachIndexed { si, s ->
+                val ids = XmlDom.firstChild(s, "sldIdLst")
+                    ?: doc.createElementNS(s.namespaceURI, qualified(s, "sldIdLst")).also { s.insertBefore(it, s.firstChild) }
+                XmlDom.childElements(ids, "sldId").forEach { ids.removeChild(it) }
+                for (id in groups[si]) {
+                    ids.appendChild(doc.createElementNS(ids.namespaceURI, qualified(ids, "sldId")).also { it.setAttribute("id", id.toString()) })
+                }
+            }
         }
     }
 
     /** Makes a notes page holding [text] for [slidePart], and the notes master if the file has none. */
-    private fun addNotesSlide(b: Build, out: MutableMap<String, ByteArray>, slidePart: String, text: String) {
-        val master = notesMaster(b, out)
+    private fun addNotesSlide(b: PptxPackageBuild, slidePart: String, text: String) {
+        val master = notesMaster(b)
         val notesPart = b.allocate("ppt/notesSlides/notesSlide", ".xml")
         val doc = XmlDom.parse(NOTES_SLIDE_XML.toByteArray())
         val sp = notesBody(doc) ?: return
         PptxTextPatcher.setText(PptxTextPatcher.ensureTxBody(sp), text)
-        out[notesPart] = XmlDom.serialize(doc)
+        b.out[notesPart] = XmlDom.serialize(doc)
         val notesRels = b.relsOf(notesPart)
         OpcPatcher.addRelationship(notesRels, notesPart, REL_NOTES_MASTER, master)
         OpcPatcher.addRelationship(notesRels, notesPart, REL_SLIDE, slidePart)
@@ -264,7 +559,7 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
     }
 
     /** The notes master part, made with its own copy of the slide master's theme when the file has none. */
-    private fun notesMaster(b: Build, out: MutableMap<String, ByteArray>): String {
+    private fun notesMaster(b: PptxPackageBuild): String {
         b.notesMaster?.let { return it }
         originalRelTarget(main, REL_NOTES_MASTER)?.takeIf { pkg.hasOriginal(it) }?.let { existing ->
             b.notesMaster = existing
@@ -273,14 +568,14 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
 
         val master = b.allocate("ppt/notesMasters/notesMaster", ".xml")
         b.notesMaster = master
-        out[master] = NOTES_MASTER_XML.toByteArray()
+        b.out[master] = NOTES_MASTER_XML.toByteArray()
         val ct = b.contentTypes()
         OpcPatcher.addContentTypeOverride(ct, master, CT_NOTES_MASTER)
         val themeSource = originalRelTarget(main, REL_SLIDE_MASTER)?.let { originalRelTarget(it, REL_THEME) }
             ?: originalRelTarget(main, REL_THEME)
         themeSource?.let { pkg.originalBytes(it) }?.let { bytes ->
             val theme = b.allocate("ppt/theme/theme", ".xml")
-            out[theme] = bytes
+            b.out[theme] = bytes
             OpcPatcher.addRelationship(b.relsOf(master), master, REL_THEME, theme)
             OpcPatcher.addContentTypeOverride(ct, theme, CT_THEME)
         }
@@ -317,18 +612,24 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         return sp
     }
 
+    private fun qualified(owner: Element, local: String): String =
+        owner.prefix?.takeIf { it.isNotEmpty() }?.let { "$it:$local" } ?: local
+
     // ------------------------------------------------------------------ baseline access
 
     private fun originalDoc(part: String): Document? = pkg.originalBytes(part)?.let { XmlDom.parse(it) }
 
-    /** The baseline target of [part]'s first relationship of type [type], as a package path. */
-    private fun originalRelTarget(part: String, type: String): String? {
-        val doc = pkg.originalBytes(OpcPatcher.relsPathFor(part))?.let { XmlDom.parse(it) } ?: return null
-        val rel = XmlDom.childElements(doc.documentElement, "Relationship").firstOrNull {
-            it.getAttribute("Type") == type && !it.getAttribute("TargetMode").equals("External", ignoreCase = true)
-        } ?: return null
-        return OpcPackage.resolve(part.trimStart('/').substringBeforeLast('/', ""), rel.getAttribute("Target"))
+    /** Relationships of [part] in the baseline package. */
+    private fun baseRels(part: String): List<PptxRel> = baseRelsCache.getOrPut(part.lowercase()) {
+        pkg.originalBytes(OpcPatcher.relsPathFor(part))?.let { PptxPackageBuild.readRels(part, XmlDom.parse(it)) } ?: emptyList()
     }
+
+    /** Parts the baseline package reaches through its relationships (lowercase). */
+    private val baselineReachable: Set<String> by lazy { PptxPackageBuild.reachableFrom(::baseRels) }
+
+    /** The baseline target of [part]'s first relationship of type [type], as a package path. */
+    private fun originalRelTarget(part: String, type: String): String? =
+        baseRels(part).firstOrNull { it.type == type && !it.external }?.target
 
     private companion object {
         const val XMLNS_NS = "http://www.w3.org/2000/xmlns/"
@@ -338,6 +639,7 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         const val REL_SLIDE = "$REL/slide"
         const val REL_SLIDE_MASTER = "$REL/slideMaster"
         const val REL_THEME = "$REL/theme"
+        const val CT_SLIDE = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
         const val CT_NOTES_SLIDE = "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"
         const val CT_NOTES_MASTER = "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"
         const val CT_THEME = "application/vnd.openxmlformats-officedocument.theme+xml"

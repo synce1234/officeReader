@@ -6,6 +6,7 @@ import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.SlideSource
+import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import java.io.File
@@ -179,4 +180,22 @@ internal interface SlideEditSession : EditSession {
 
     /** Replaces the speaker's notes of [slide], making the notes page if it has none; null when nothing changed. */
     fun setNotes(slide: Int, text: String): EditCommand?
+
+    /**
+     * The box, in EMU on the slide, of the top-level item [item] of [slide]'s shape tree (see
+     * [SlideSource.item]), with its rotation and flips; null when it cannot be moved.
+     */
+    fun itemFrame(slide: Int, item: Int): Transform?
+
+    /** Moves and resizes an item (see [itemFrame]) to the box [x], [y], [w], [h] in EMU; null when nothing changed. */
+    fun setItemFrame(slide: Int, item: Int, x: Float, y: Float, w: Float, h: Float): EditCommand?
+
+    /** Moves slide [from] to the place of slide [to]; null when nothing changed. */
+    fun moveSlide(from: Int, to: Int): EditCommand?
+
+    /** Puts a copy of [slide] right after it; null when it cannot be copied. */
+    fun duplicateSlide(slide: Int): EditCommand?
+
+    /** Removes [slide]; null when it cannot be removed, such as the only slide shown. */
+    fun deleteSlide(slide: Int): EditCommand?
 }

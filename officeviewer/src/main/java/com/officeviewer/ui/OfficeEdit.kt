@@ -265,6 +265,23 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     internal fun setSlideNotes(slide: Int, text: String): Boolean =
         applySlideCommand { it.setNotes(slide, text) }
 
+    /** The box, in EMU, of top-level item [item] of a slide's shape tree, or null when it cannot be moved. */
+    internal fun slideItemFrame(slide: Int, item: Int): com.officeviewer.model.Transform? =
+        slideSession?.itemFrame(slide, item)
+
+    /** Moves and resizes a slide item to a box in EMU. Returns true if anything changed. */
+    internal fun setSlideItemFrame(slide: Int, item: Int, x: Float, y: Float, w: Float, h: Float): Boolean =
+        applySlideCommand { it.setItemFrame(slide, item, x, y, w, h) }
+
+    /** Moves slide [from] to the place of slide [to]. Returns true if anything changed. */
+    internal fun moveSlide(from: Int, to: Int): Boolean = applySlideCommand { it.moveSlide(from, to) }
+
+    /** Puts a copy of a slide right after it. Returns true if it was copied. */
+    internal fun duplicateSlide(slide: Int): Boolean = applySlideCommand { it.duplicateSlide(slide) }
+
+    /** Removes a slide, unless it is the only one shown. Returns true if it was removed. */
+    internal fun deleteSlide(slide: Int): Boolean = applySlideCommand { it.deleteSlide(slide) }
+
     private inline fun applySlideCommand(action: (SlideEditSession) -> com.officeviewer.internal.edit.EditCommand?): Boolean {
         val s = slideSession ?: return false
         return push(s, action(s))
