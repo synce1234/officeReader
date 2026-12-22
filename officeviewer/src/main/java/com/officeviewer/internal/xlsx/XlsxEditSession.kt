@@ -49,6 +49,8 @@ internal class XlsxEditSession(
 
     override val supportsStyleEdit: Boolean = true
 
+    override val supportsCommentEdit: Boolean = true
+
     override val suggestedMimeType: String = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     override var document: Workbook = parsed.workbook
@@ -78,6 +80,18 @@ internal class XlsxEditSession(
 
     /** Sparse per-sheet formatting overrides keyed by stable `idKey(rowId, col)`. */
     private val stylePatches = Array(sheetCount) { HashMap<Long, CellStylePatch>() }
+
+    /** Original comments grouped per cell (thread order kept), keyed by stable `idKey(rowId, col)`. */
+    private val baseComments = Array(sheetCount) { i ->
+        LinkedHashMap<Long, MutableList<SheetComment>>().apply {
+            for (cm in parsed.workbook.sheets[i].comments) getOrPut(idKey(cm.row, cm.col)) { ArrayList(1) }.add(cm)
+        }
+    }
+
+    /** Sparse per-sheet comment changes keyed by stable `idKey(rowId, col)` (`text == null` means deleted). */
+    private val commentEdits = Array(sheetCount) { HashMap<Long, CommentEdit>() }
+
+    private data class CommentEdit(val text: String?, val author: String)
 
     /** Per-sheet freshly computed formula caches keyed by final visual `cellKey(vr, vc)`. */
     private val formulaCaches = Array(sheetCount) { HashMap<Long, CachedValue?>() }
@@ -176,6 +190,45 @@ internal class XlsxEditSession(
         return cmd
     }
 
+    override fun cellComment(sheetIndex: Int, row: Int, col: Int): String? {
+        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return null
+        if (row >= rowOrders[sheetIndex].size) return null
+        val k = idKey(rowOrders[sheetIndex][row], col)
+        commentEdits[sheetIndex][k]?.let { return it.text }
+        return baseComments[sheetIndex][k]?.firstOrNull()?.text
+    }
+
+    override fun setComment(sheetIndex: Int, row: Int, col: Int, text: String?, author: String): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return null
+        val clean = text?.replace("\r\n", "\n")?.replace('\r', '\n')?.takeIf { it.isNotBlank() }
+        if (clean == cellComment(sheetIndex, row, col)) return null
+
+        val order = rowOrders[sheetIndex]
+        val prevRows = order.size
+        val addedRowIds = if (row >= prevRows) IntArray(row - prevRows + 1) { nextRowIds[sheetIndex]-- } else EMPTY_INTS
+        val targetRowId = if (row < prevRows) order[row] else addedRowIds.last()
+        val k = idKey(targetRowId, col)
+        val old = commentEdits[sheetIndex][k]
+        val baseText = baseComments[sheetIndex][k]?.firstOrNull()?.text
+        val next = if (clean == baseText) null else CommentEdit(clean, author)
+
+        val cmd = object : EditCommand {
+            override fun undo() {
+                if (old == null) commentEdits[sheetIndex].remove(k) else commentEdits[sheetIndex][k] = old
+                if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
+                rebuildSheet(sheetIndex)
+            }
+
+            override fun redo() {
+                for (id in addedRowIds) order.add(id)
+                if (next == null) commentEdits[sheetIndex].remove(k) else commentEdits[sheetIndex][k] = next
+                rebuildSheet(sheetIndex)
+            }
+        }
+        cmd.redo()
+        return cmd
+    }
+
     override fun insertRow(sheetIndex: Int, at: Int): EditCommand? {
         if (sheetIndex !in 0 until sheetCount || at < 0) return null
         val order = rowOrders[sheetIndex]
@@ -263,7 +316,8 @@ internal class XlsxEditSession(
         val cacheMap = formulaCaches[sheetIndex]
         cacheMap.clear()
 
-        if (sheetEdits.isEmpty() && sheetStyles.isEmpty() && ops.isEmpty() && order.size == baseSheet.rowCount && order.isIdentity()) {
+        val sheetComments = commentEdits[sheetIndex]
+        if (sheetEdits.isEmpty() && sheetStyles.isEmpty() && sheetComments.isEmpty() && ops.isEmpty() && order.size == baseSheet.rowCount && order.isIdentity()) {
             replaceSheet(sheetIndex, baseSheet)
             return
         }
@@ -393,7 +447,7 @@ internal class XlsxEditSession(
         // Shift row-dependent sheet structures cleanly for live rendering.
         val merges = shiftMerges(baseSheet.merges, ops)
         val links = shiftLinks(baseSheet.links, ops)
-        val comments = shiftComments(baseSheet.comments, ops)
+        val comments = if (sheetComments.isEmpty()) shiftComments(baseSheet.comments, ops) else mergeComments(sheetIndex)
         val images = shiftImages(baseSheet.images, ops)
         val charts = shiftCharts(baseSheet.charts, ops)
         val diagrams = shiftDiagrams(baseSheet.diagrams, ops)
@@ -419,6 +473,31 @@ internal class XlsxEditSession(
             evaluateSheetFormulas(sheet, sheetIndex, activeFormulas, cacheMap)
         }
         replaceSheet(sheetIndex, sheet)
+    }
+
+    /** Live comments: originals mapped to their current rows with edits applied, then newly added ones. */
+    private fun mergeComments(sheetIndex: Int): List<SheetComment> {
+        val rowIdToVisual = buildRowIdToVisual(rowOrders[sheetIndex])
+        val changes = commentEdits[sheetIndex]
+        val out = ArrayList<SheetComment>()
+        for ((k, list) in baseComments[sheetIndex]) {
+            val vr = rowIdToVisual[keyRowId(k)] ?: continue
+            val c = keyCol(k)
+            val change = changes[k]
+            if (change == null) {
+                for (cm in list) out.add(SheetComment(vr, c, cm.author, cm.text, cm.date))
+            } else if (change.text != null) {
+                val first = list.first()
+                out.add(SheetComment(vr, c, first.author, change.text, first.date))
+                for (cm in list.drop(1)) out.add(SheetComment(vr, c, cm.author, cm.text, cm.date))
+            }
+        }
+        for ((k, change) in changes) {
+            if (change.text == null || k in baseComments[sheetIndex]) continue
+            val vr = rowIdToVisual[keyRowId(k)] ?: continue
+            out.add(SheetComment(vr, keyCol(k), change.author, change.text))
+        }
+        return out
     }
 
     private fun evaluateSheetFormulas(
@@ -528,9 +607,14 @@ internal class XlsxEditSession(
         // 2. Build per-sheet surgical patches in final visual coordinates.
         val patches = HashMap<String, SheetPatch>()
         for (i in 0 until sheetCount) {
-            if (edits[i].isEmpty() && stylePatches[i].isEmpty() && rowOps[i].isEmpty()) continue
+            if (edits[i].isEmpty() && stylePatches[i].isEmpty() && rowOps[i].isEmpty() && commentEdits[i].isEmpty()) continue
             val part = parsed.sheetParts[i]
             val rMap = rowMaps[i] ?: buildRowIdToVisual(rowOrders[i])
+            val commentChanges = HashMap<Long, CommentChange>(commentEdits[i].size * 2)
+            for ((k, change) in commentEdits[i]) {
+                val vr = rMap[keyRowId(k)] ?: continue
+                commentChanges[XlsxSheetPatcher.cellKey(vr, keyCol(k))] = CommentChange(change.text, change.author)
+            }
             val cellValues = HashMap<Long, XlsxCellValue>(edits[i].size * 2)
             for ((k, raw) in edits[i]) {
                 val vr = rMap[keyRowId(k)] ?: continue
@@ -555,7 +639,7 @@ internal class XlsxEditSession(
                 val baseIdx = baseStyleIdxById(i, rId, vc)
                 styleIndexMap[baseIdx to patch]?.let { resolvedStyles[XlsxSheetPatcher.cellKey(vr, vc)] = it }
             }
-            patches[part] = SheetPatch(cellValues, uneditedCaches, resolvedStyles, rowOps[i].toList())
+            patches[part] = SheetPatch(cellValues, uneditedCaches, resolvedStyles, rowOps[i].toList(), commentChanges)
         }
         XlsxSheetPatcher.save(workingFile, target, parsed.mainPart, patches, streamThresholdBytes, extraModified)
     }

@@ -32,7 +32,8 @@ internal object XmlDom {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             isExpandEntityReferences = false
-            isXIncludeAware = false
+            // Android's DocumentBuilderFactory throws UnsupportedOperationException for any XInclude setting.
+            runCatching { isXIncludeAware = false }
             runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }

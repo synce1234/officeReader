@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
@@ -123,6 +124,7 @@ import com.officeviewer.model.SheetCell
 import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
+import com.officeviewer.ui.CommentEditorPanel
 import com.officeviewer.ui.CommentItem
 import com.officeviewer.ui.CommentPanel
 import com.officeviewer.ui.drawImageRect
@@ -185,9 +187,15 @@ internal fun WorkbookView(
     val editing = edit != null && edit.enabled && edit.isEditable
     var editCell by remember(edit, index) { mutableStateOf<Pair<Int, Int>?>(null) }
     val formulaText = rememberTextFieldState()
+    // The cell whose comment is being written in the comment editor card (edit mode only).
+    var commentEditCell by remember(edit, index) { mutableStateOf<Pair<Int, Int>?>(null) }
+    val commentText = rememberTextFieldState()
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(editing) {
-        if (!editing) editCell = null
+        if (!editing) {
+            editCell = null
+            commentEditCell = null
+        }
     }
     LaunchedEffect(editCell, edit?.revision, index, editing) {
         if (editing && editCell != null) {
@@ -258,6 +266,10 @@ internal fun WorkbookView(
                 val currentCellStyle = remember(edit, edit.revision, index, er, ec, canStyle) {
                     if (canStyle) edit.cellStyle(index, er, ec) else CellStyle.DEFAULT
                 }
+                val canComment = edit.supportsCommentEdit
+                val hasComment = remember(edit, edit.revision, index, er, ec, canComment) {
+                    canComment && edit.cellComment(index, er, ec) != null
+                }
                 FormulaBar(
                     cellRef = "${columnName(ec)}${er + 1}",
                     state = formulaText,
@@ -310,6 +322,13 @@ internal fun WorkbookView(
                         commitEditCell()
                         edit.updateCellStyle(index, er, ec, patch)
                     },
+                    showCommentAction = canComment,
+                    hasComment = hasComment,
+                    onComment = {
+                        commitEditCell()
+                        commentText.setTextAndPlaceCursorAtEnd(edit.cellComment(index, er, ec).orEmpty())
+                        commentEditCell = er to ec
+                    },
                 )
             }
             val openComments = remember(sheet, commentCell) {
@@ -343,6 +362,7 @@ internal fun WorkbookView(
                                 if (editCell != null && editCell != cell) commitEditCell()
                                 picked = null
                                 commentCell = null
+                                commentEditCell = null
                                 editCell = cell
                             }
                         } else {
@@ -350,7 +370,32 @@ internal fun WorkbookView(
                         },
                     )
                 }
-                if (openComments.isNotEmpty() && commentCell != null) {
+                val editingComment = commentEditCell?.takeIf { editing }
+                if (editingComment != null) {
+                    val (r, c) = editingComment
+                    val existing = remember(sheet, r, c) { sheet.comments.firstOrNull { it.row == r && it.col == c } }
+                    fun closeEditor() {
+                        commentEditCell = null
+                        keyboard?.hide()
+                    }
+                    CommentEditorPanel(
+                        title = (if (existing != null) "Sửa bình luận · " else "Thêm bình luận · ") + "${columnName(c)}${r + 1}",
+                        author = existing?.author ?: edit!!.commentAuthor,
+                        state = commentText,
+                        accent = COMMENT_TRIANGLE,
+                        canDelete = existing != null,
+                        onSave = {
+                            edit!!.setComment(index, r, c, commentText.text.toString())
+                            closeEditor()
+                        },
+                        onDelete = {
+                            edit!!.setComment(index, r, c, null)
+                            closeEditor()
+                        },
+                        onDismiss = { closeEditor() },
+                        modifier = Modifier.align(Alignment.BottomCenter).imePadding(),
+                    )
+                } else if (openComments.isNotEmpty() && commentCell != null) {
                     val (r, c) = commentCell!!
                     val ref = "${columnName(c)}${r + 1}"
                     CommentPanel(
@@ -386,6 +431,9 @@ private fun FormulaBar(
     showStyleActions: Boolean = false,
     cellStyle: CellStyle = CellStyle.DEFAULT,
     onStyleChange: (CellStylePatch) -> Unit = {},
+    showCommentAction: Boolean = false,
+    hasComment: Boolean = false,
+    onComment: () -> Unit = {},
 ) {
     val green = Color(0xFF107C41)
     var colorPicker by remember(cellRef) { mutableIntStateOf(0) } // 0 = closed, 1 = text color, 2 = fill color
@@ -506,7 +554,7 @@ private fun FormulaBar(
                 }
             }
         }
-        if (showRowActions || showColActions) {
+        if (showRowActions || showColActions || showCommentAction) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -515,6 +563,9 @@ private fun FormulaBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (showCommentAction) {
+                    StructureChip(if (hasComment) "💬 Sửa bình luận" else "💬 Thêm bình luận", onClick = onComment)
+                }
                 if (showRowActions) {
                     StructureChip("+ Hàng trên", onClick = onInsertRowAbove)
                     StructureChip("+ Hàng dưới", onClick = onInsertRowBelow)

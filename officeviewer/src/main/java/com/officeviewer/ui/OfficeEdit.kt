@@ -41,9 +41,12 @@ sealed interface SaveResult {
  * multi-step Undo/Redo, dirty tracking against the last save point, and safe staged saving.
  */
 @Stable
-class OfficeEditState(enabled: Boolean = true) {
+class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     /** Whether interactive editing controls (such as the Formula Bar) are currently active. */
     var enabled by mutableStateOf(enabled)
+
+    /** Author name written on comments added from now on; a blank name writes the comment without one. */
+    var commentAuthor by mutableStateOf(commentAuthor)
 
     /** Whether the currently loaded document supports editing. */
     var isEditable by mutableStateOf(false)
@@ -209,6 +212,16 @@ class OfficeEditState(enabled: Boolean = true) {
 
     internal val supportsStyleEdit: Boolean get() = sheetSession?.supportsStyleEdit == true
 
+    internal val supportsCommentEdit: Boolean get() = sheetSession?.supportsCommentEdit == true
+
+    /** Text of the comment on a cell, or null when it has none. */
+    internal fun cellComment(sheetIndex: Int, row: Int, col: Int): String? =
+        sheetSession?.cellComment(sheetIndex, row, col)
+
+    /** Adds or edits the comment on a cell; a null or blank [text] deletes it. Returns true if anything changed. */
+    internal fun setComment(sheetIndex: Int, row: Int, col: Int, text: String?): Boolean =
+        applySheetCommand { it.setComment(sheetIndex, row, col, text, commentAuthor.trim()) }
+
     internal fun rawCell(sheetIndex: Int, row: Int, col: Int): String =
         sheetSession?.rawCell(sheetIndex, row, col) ?: ""
 
@@ -293,4 +306,5 @@ class OfficeEditState(enabled: Boolean = true) {
 
 /** An [OfficeEditState] kept across recompositions. */
 @Composable
-fun rememberOfficeEditState(enabled: Boolean = true): OfficeEditState = remember { OfficeEditState(enabled) }
+fun rememberOfficeEditState(enabled: Boolean = true, commentAuthor: String = ""): OfficeEditState =
+    remember { OfficeEditState(enabled, commentAuthor) }

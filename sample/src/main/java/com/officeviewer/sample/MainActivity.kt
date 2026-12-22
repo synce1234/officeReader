@@ -139,7 +139,7 @@ private fun App(
     }
     // A new find and edit session for each opened document.
     val find = remember(opened) { OfficeFindState() }
-    val edit = remember(opened) { OfficeEditState(enabled = false) }
+    val edit = remember(opened) { OfficeEditState(enabled = false, commentAuthor = "Người dùng") }
     var pendingLeave by remember(opened) { mutableStateOf<(() -> Unit)?>(null) }
     var afterSaveAs by remember(opened) { mutableStateOf<(() -> Unit)?>(null) }
 

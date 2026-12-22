@@ -144,4 +144,14 @@ internal interface SheetEditSession : EditSession {
     fun deleteRow(sheetIndex: Int, at: Int): EditCommand? = null
     fun insertCol(sheetIndex: Int, at: Int): EditCommand? = null
     fun deleteCol(sheetIndex: Int, at: Int): EditCommand? = null
+    val supportsCommentEdit: Boolean get() = false
+
+    /** Text of the cell's comment (the first one of a thread), or null when the cell has none. */
+    fun cellComment(sheetIndex: Int, row: Int, col: Int): String? = null
+
+    /**
+     * Adds, edits or (with a null or blank [text]) deletes the comment on a cell. [author] names a
+     * newly added comment; an edited comment keeps its original author.
+     */
+    fun setComment(sheetIndex: Int, row: Int, col: Int, text: String?, author: String): EditCommand? = null
 }

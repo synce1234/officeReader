@@ -26,6 +26,9 @@ internal class OpcPackage(file: File) : Closeable {
 
     fun has(part: String) = entries.containsKey(part.trimStart('/').lowercase())
 
+    /** Names of all file parts in the package, as stored in the ZIP. */
+    fun partNames(): List<String> = entries.values.map { it.name.trimStart('/') }
+
     fun open(part: String): InputStream? {
         val e = entries[part.trimStart('/').lowercase()] ?: return null
         if (e.size > MAX_PART_BYTES) throw OfficeReadException("Part $part is too large", reason = OfficeReadException.Reason.TOO_LARGE)

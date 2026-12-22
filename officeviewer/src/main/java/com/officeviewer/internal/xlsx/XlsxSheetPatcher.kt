@@ -51,7 +51,12 @@ internal class SheetPatch(
     val styleOverrides: Map<Long, Int> = emptyMap(),
     /** Structural row inserts/deletes applied in order before cell edits & style overrides. */
     val rowOps: List<RowOp> = emptyList(),
-)
+    /** Comment adds/edits/deletes keyed by final visual `cellKey(row, col)`, applied after [rowOps]. */
+    val comments: Map<Long, CommentChange> = emptyMap(),
+) {
+    val hasCellWork: Boolean
+        get() = edits.isNotEmpty() || formulaCaches.isNotEmpty() || styleOverrides.isNotEmpty() || rowOps.isNotEmpty()
+}
 
 /**
  * Surgically patches modified worksheets, `xl/workbook.xml` (`fullCalcOnLoad="1"`), and removes
@@ -144,32 +149,37 @@ internal object XlsxSheetPatcher {
         var hasValueOrFormulaEdits = false
 
         OpcPackage(sourceZip).use { pkg ->
+            val pkgEdits = PackageEdits(pkg)
             // 1. Patch each modified worksheet (DOM for normal sheets or rowOps, streaming for very large cell-only sheets).
             for ((part, patch) in sheetPatches) {
-                if (patch.edits.isEmpty() && patch.formulaCaches.isEmpty() && patch.styleOverrides.isEmpty() && patch.rowOps.isEmpty()) continue
+                if (!patch.hasCellWork && patch.comments.isEmpty()) continue
                 if (patch.edits.isNotEmpty() || patch.formulaCaches.isNotEmpty() || patch.rowOps.isNotEmpty()) hasValueOrFormulaEdits = true
-                if (patch.rowOps.isNotEmpty() || pkg.size(part) <= streamThresholdBytes) {
-                    val bytes = pkg.bytes(part) ?: continue
-                    modified[part] = patchSheetDom(bytes, patch)
-                } else {
-                    streamed[part] = { input, output -> patchSheetStream(input, output, patch) }
+
+                // Comments, threaded comments and their VML note shapes follow row ops, then take the comment edits.
+                var legacyRelId: String? = null
+                if (patch.rowOps.isNotEmpty() || patch.comments.isNotEmpty()) {
+                    val result = XlsxCommentsPatcher.patch(pkg, mainPart, part, patch.rowOps, patch.comments, pkgEdits)
+                    modified.putAll(result.parts)
+                    legacyRelId = result.legacyDrawingRelId
                 }
                 if (patch.rowOps.isNotEmpty()) {
-                    pkg.relByType(part, "/comments")?.let { cPart ->
-                        pkg.bytes(cPart)?.let { cBytes ->
-                            modified[cPart] = patchCommentsXml(cBytes, patch.rowOps, listTag = "commentList", itemTag = "comment")
-                        }
-                    }
-                    pkg.relByType(part, "/threadedComment")?.let { tcPart ->
-                        pkg.bytes(tcPart)?.let { tcBytes ->
-                            modified[tcPart] = patchCommentsXml(tcBytes, patch.rowOps, listTag = null, itemTag = "threadedComment")
-                        }
-                    }
                     pkg.relByType(part, "/drawing")?.let { dPart ->
                         pkg.bytes(dPart)?.let { dBytes ->
                             modified[dPart] = patchDrawingXml(dBytes, patch.rowOps)
                         }
                     }
+                }
+
+                if (patch.hasCellWork) {
+                    if (patch.rowOps.isNotEmpty() || legacyRelId != null || pkg.size(part) <= streamThresholdBytes) {
+                        val bytes = pkg.bytes(part) ?: continue
+                        val patched = patchSheetDom(bytes, patch)
+                        modified[part] = if (legacyRelId != null) XlsxCommentsPatcher.ensureLegacyDrawing(patched, legacyRelId) else patched
+                    } else {
+                        streamed[part] = { input, output -> patchSheetStream(input, output, patch) }
+                    }
+                } else if (legacyRelId != null) {
+                    pkg.bytes(part)?.let { modified[part] = XlsxCommentsPatcher.ensureLegacyDrawing(it, legacyRelId) }
                 }
             }
 
@@ -191,14 +201,12 @@ internal object XlsxSheetPatcher {
                             modified[wbRels] = XmlDom.serialize(relsDoc)
                         }
                     }
-                    pkg.bytes("[Content_Types].xml")?.let { ctBytes ->
-                        val ctDoc = XmlDom.parse(ctBytes)
-                        if (OpcPatcher.removeContentTypeOverride(ctDoc, calcChain)) {
-                            modified["[Content_Types].xml"] = XmlDom.serialize(ctDoc)
-                        }
+                    pkgEdits.contentTypes()?.let { ctDoc ->
+                        if (OpcPatcher.removeContentTypeOverride(ctDoc, calcChain)) pkgEdits.contentTypesChanged = true
                     }
                 }
             }
+            pkgEdits.serializedContentTypes()?.let { modified[PackageEdits.CONTENT_TYPES] = it }
         }
 
         OpcPatcher.patch(sourceZip, targetZip, modified, deleted, streamed)
@@ -575,22 +583,6 @@ internal object XlsxSheetPatcher {
         if (maxR >= 0 && maxC >= 0) {
             dim.setAttribute("ref", formatRange(CellRange(minR, minC, maxR, maxC)))
         }
-    }
-
-    /** Shifts `<comment ref="..."/>` or `<threadedComment ref="..."/>` coordinates for [rowOps]. */
-    internal fun patchCommentsXml(bytes: ByteArray, rowOps: List<RowOp>, listTag: String?, itemTag: String): ByteArray {
-        val doc = XmlDom.parse(bytes)
-        val root = doc.documentElement ?: return bytes
-        val container = if (listTag != null) XmlDom.firstChild(root, listTag) ?: return bytes else root
-        for (op in rowOps) {
-            for (item in XmlDom.childElements(container, itemTag)) {
-                val ref = item.getAttribute("ref")
-                val (r, c) = SheetBuilder.parseRef(ref) ?: continue
-                val nr = shiftPointRow(r, op.at, op.delta)
-                if (nr == null) container.removeChild(item) else item.setAttribute("ref", cellRef(nr, c))
-            }
-        }
-        return XmlDom.serialize(doc)
     }
 
     /** Shifts `<xdr:from>/<xdr:row>` and `<xdr:to>/<xdr:row>` anchors in `xl/drawings/drawingN.xml`. */
