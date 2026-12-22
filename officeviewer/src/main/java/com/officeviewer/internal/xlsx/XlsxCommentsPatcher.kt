@@ -311,40 +311,14 @@ internal object XlsxCommentsPatcher {
     // ---------------------------------------------------------------------- rels & content types
 
     /** Adds a relationship from [ownerPart] to [targetPart] and returns its new unique id. */
-    private fun addRelationship(relsDoc: Document, ownerPart: String, type: String, targetPart: String): String {
-        val root = relsDoc.documentElement
-        val used = XmlDom.childElements(root, "Relationship").mapTo(HashSet()) { it.getAttribute("Id") }
-        var n = used.size + 1
-        while ("rId$n" in used) n++
-        val id = "rId$n"
-        val el = relsDoc.createElementNS(root.namespaceURI ?: XmlDom.PKG_REL_NS, if (root.prefix.isNullOrEmpty()) "Relationship" else "${root.prefix}:Relationship")
-        el.setAttribute("Id", id)
-        el.setAttribute("Type", type)
-        el.setAttribute("Target", relativeTarget(ownerPart.substringBeforeLast('/', ""), targetPart))
-        root.appendChild(el)
-        return id
-    }
+    private fun addRelationship(relsDoc: Document, ownerPart: String, type: String, targetPart: String): String =
+        OpcPatcher.addRelationship(relsDoc, ownerPart, type, targetPart)
 
     /** Relative path from [fromDir] to [target], both package paths without a leading slash. */
-    internal fun relativeTarget(fromDir: String, target: String): String {
-        val from = fromDir.split('/').filter { it.isNotEmpty() }
-        val to = target.trimStart('/').split('/').filter { it.isNotEmpty() }
-        var common = 0
-        while (common < from.size && common < to.size - 1 && from[common] == to[common]) common++
-        val sb = StringBuilder()
-        repeat(from.size - common) { sb.append("../") }
-        sb.append(to.drop(common).joinToString("/"))
-        return sb.toString()
-    }
+    internal fun relativeTarget(fromDir: String, target: String): String = OpcPatcher.relativeTarget(fromDir, target)
 
     private fun addOverride(ct: Document, part: String, contentType: String) {
-        val root = ct.documentElement
-        val name = "/" + part.trimStart('/')
-        if (XmlDom.childElements(root, "Override").any { it.getAttribute("PartName").equals(name, ignoreCase = true) }) return
-        val el = ct.createElementNS(root.namespaceURI ?: XmlDom.CONTENT_TYPES_NS, if (root.prefix.isNullOrEmpty()) "Override" else "${root.prefix}:Override")
-        el.setAttribute("PartName", name)
-        el.setAttribute("ContentType", contentType)
-        root.appendChild(el)
+        OpcPatcher.addContentTypeOverride(ct, part, contentType)
     }
 
     /** Makes sure [part] resolves to the VML content type; returns true if `[Content_Types].xml` changed. */

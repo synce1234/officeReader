@@ -4,6 +4,8 @@ import com.officeviewer.model.CellHAlign
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.Presentation
+import com.officeviewer.model.SlideSource
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import java.io.File
@@ -154,4 +156,27 @@ internal interface SheetEditSession : EditSession {
      * newly added comment; an edited comment keeps its original author.
      */
     fun setComment(sheetIndex: Int, row: Int, col: Int, text: String?, author: String): EditCommand? = null
+}
+
+/**
+ * Presentation editing seam: the text of the slide's own shapes and table cells, and the speaker's
+ * notes. Slides are counted as [Presentation.slides] lists them (hidden slides left out).
+ */
+internal interface SlideEditSession : EditSession {
+    override val document: Presentation
+
+    /**
+     * Text of the shape [source] stands for on [slide] (or of its table cell at [row], [col]), as
+     * the editor shows it; null when it cannot be edited.
+     */
+    fun shapeText(slide: Int, source: SlideSource, row: Int = -1, col: Int = -1): String?
+
+    /** Replaces the text of a shape or table cell (see [shapeText]); null when nothing changed. */
+    fun setShapeText(slide: Int, source: SlideSource, row: Int, col: Int, text: String): EditCommand?
+
+    /** Text of the speaker's notes of [slide] ("" when it has none), or null when they cannot be edited. */
+    fun notesText(slide: Int): String?
+
+    /** Replaces the speaker's notes of [slide], making the notes page if it has none; null when nothing changed. */
+    fun setNotes(slide: Int, text: String): EditCommand?
 }

@@ -119,6 +119,58 @@ internal object OpcPatcher {
         return changed
     }
 
+    const val CONTENT_TYPES = "[Content_Types].xml"
+
+    /** An empty `.rels` document. */
+    fun emptyRelationships(): Document = XmlDom.parse(
+        """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${XmlDom.PKG_REL_NS}"/>""".toByteArray(),
+    )
+
+    /** Adds a relationship of [type] from [ownerPart] to [targetPart] to [relsDoc]; returns its new id. */
+    fun addRelationship(relsDoc: Document, ownerPart: String, type: String, targetPart: String): String {
+        val root = relsDoc.documentElement
+        val used = XmlDom.childElements(root, "Relationship").mapTo(HashSet()) { it.getAttribute("Id") }
+        var n = used.size + 1
+        while ("rId$n" in used) n++
+        val id = "rId$n"
+        val el = relsDoc.createElementNS(
+            root.namespaceURI ?: XmlDom.PKG_REL_NS,
+            if (root.prefix.isNullOrEmpty()) "Relationship" else "${root.prefix}:Relationship",
+        )
+        el.setAttribute("Id", id)
+        el.setAttribute("Type", type)
+        el.setAttribute("Target", relativeTarget(ownerPart.trimStart('/').substringBeforeLast('/', ""), targetPart))
+        root.appendChild(el)
+        return id
+    }
+
+    /** Relative path from [fromDir] to [target], both package paths without a leading slash. */
+    fun relativeTarget(fromDir: String, target: String): String {
+        val from = fromDir.split('/').filter { it.isNotEmpty() }
+        val to = target.trimStart('/').split('/').filter { it.isNotEmpty() }
+        var common = 0
+        while (common < from.size && common < to.size - 1 && from[common] == to[common]) common++
+        val sb = StringBuilder()
+        repeat(from.size - common) { sb.append("../") }
+        sb.append(to.drop(common).joinToString("/"))
+        return sb.toString()
+    }
+
+    /** Adds `<Override PartName="/[part]" ContentType="[contentType]"/>` unless there is one; returns true if added. */
+    fun addContentTypeOverride(ct: Document, part: String, contentType: String): Boolean {
+        val root = ct.documentElement
+        val name = "/" + part.trimStart('/')
+        if (XmlDom.childElements(root, "Override").any { it.getAttribute("PartName").equals(name, ignoreCase = true) }) return false
+        val el = ct.createElementNS(
+            root.namespaceURI ?: XmlDom.CONTENT_TYPES_NS,
+            if (root.prefix.isNullOrEmpty()) "Override" else "${root.prefix}:Override",
+        )
+        el.setAttribute("PartName", name)
+        el.setAttribute("ContentType", contentType)
+        root.appendChild(el)
+        return true
+    }
+
     private fun writeDeflated(zos: ZipOutputStream, name: String, bytes: ByteArray) {
         val out = ZipEntry(name).apply { method = ZipEntry.DEFLATED }
         zos.putNextEntry(out)

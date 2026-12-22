@@ -11,6 +11,7 @@ import com.officeviewer.internal.doc.DocParser
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ppt.PptParser
+import com.officeviewer.internal.pptx.PptxEditSession
 import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.internal.xls.XlsParser
 import com.officeviewer.internal.xlsx.XlsxEditSession
@@ -235,8 +236,25 @@ object OfficeReader {
                 OpenedDocument(session.document, session, name)
             }
             main.startsWith("word/") -> OpenedDocument(DocxParser(pkg, main).parse(), session = null, fileName = name)
-            main.startsWith("ppt/") -> OpenedDocument(PptxParser(pkg, main).parse(), session = null, fileName = name)
+            main.startsWith("ppt/") -> {
+                val baseline = baselineCopy(file, workingFile, workDir, ".pptx")
+                val session = try {
+                    PptxEditSession(baseline)
+                } catch (e: Exception) {
+                    if (baseline != workingFile) baseline.delete()
+                    throw e
+                }
+                OpenedDocument(session.document, session, name)
+            }
             else -> throw OfficeReadException("Unsupported Office package: $main", reason = Reason.NOT_OFFICE)
+        }
+    }
+
+    /** [workingFile], or a fresh copy of [file] in [workDir]: the immutable baseline an edit session reads. */
+    private fun baselineCopy(file: File, workingFile: File?, workDir: File?, suffix: String): File = workingFile ?: run {
+        val dir = (workDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")).apply { mkdirs() }
+        File.createTempFile("work_", suffix, dir).also { copy ->
+            file.inputStream().use { src -> copy.outputStream().use { out -> src.copyTo(out) } }
         }
     }
 

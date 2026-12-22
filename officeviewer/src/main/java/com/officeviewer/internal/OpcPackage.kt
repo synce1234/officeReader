@@ -22,21 +22,50 @@ internal class OpcPackage(file: File) : Closeable {
     private val relsCache = HashMap<String, Map<String, Relationship>>()
     private val xmlCache = HashMap<String, XElement?>()
 
+    /** Parts that replace (or add to) the ZIP's own, keyed by lowercase name; see [setOverlay]. */
+    private var overlay: Map<String, Pair<String, ByteArray>> = emptyMap()
+
     data class Relationship(val id: String, val type: String, val target: String, val external: Boolean)
 
-    fun has(part: String) = entries.containsKey(part.trimStart('/').lowercase())
+    fun has(part: String) = part.trimStart('/').lowercase().let { it in overlay || entries.containsKey(it) }
 
-    /** Names of all file parts in the package, as stored in the ZIP. */
-    fun partNames(): List<String> = entries.values.map { it.name.trimStart('/') }
+    /** Whether the ZIP itself holds [part], whatever the overlay says. */
+    fun hasOriginal(part: String) = entries.containsKey(part.trimStart('/').lowercase())
+
+    /** Names of all file parts in the package, as stored in the ZIP, then parts only the overlay adds. */
+    fun partNames(): List<String> =
+        entries.values.map { it.name.trimStart('/') } + overlay.filterKeys { it !in entries }.values.map { it.first }
+
+    /**
+     * Makes [parts] read in place of the ZIP's own parts (and adds the new ones), replacing any
+     * earlier overlay. Cached XML and relationships are dropped so readers see the new bytes.
+     */
+    fun setOverlay(parts: Map<String, ByteArray>) {
+        overlay = parts.entries.associate { (name, bytes) -> name.trimStart('/').lowercase() to (name.trimStart('/') to bytes) }
+        xmlCache.clear()
+        relsCache.clear()
+    }
+
+    /** The ZIP's own bytes of [part], ignoring the overlay. */
+    fun originalBytes(part: String): ByteArray? = openOriginal(part)?.use { it.readBytes() }
 
     fun open(part: String): InputStream? {
+        overlay[part.trimStart('/').lowercase()]?.let { return it.second.inputStream() }
+        return openOriginal(part)
+    }
+
+    private fun openOriginal(part: String): InputStream? {
         val e = entries[part.trimStart('/').lowercase()] ?: return null
         if (e.size > MAX_PART_BYTES) throw OfficeReadException("Part $part is too large", reason = OfficeReadException.Reason.TOO_LARGE)
         return LimitedInputStream(zip.getInputStream(e), MAX_PART_BYTES)
     }
 
     /** Uncompressed size of a part in bytes, 0 when missing or unknown. */
-    fun size(part: String): Long = entries[part.trimStart('/').lowercase()]?.size?.coerceAtLeast(0) ?: 0
+    fun size(part: String): Long {
+        val key = part.trimStart('/').lowercase()
+        overlay[key]?.let { return it.second.size.toLong() }
+        return entries[key]?.size?.coerceAtLeast(0) ?: 0
+    }
 
     fun bytes(part: String): ByteArray? = open(part)?.use { it.readBytes() }
 

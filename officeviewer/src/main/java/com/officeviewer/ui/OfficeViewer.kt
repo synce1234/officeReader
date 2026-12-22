@@ -340,7 +340,7 @@ fun OfficeDocumentView(
         when (document) {
             is WordDocument -> WordView(document, modifier, findState)
             is Workbook -> WorkbookView(document, modifier, findState, editState)
-            is Presentation -> PresentationView(document, modifier, findState, showSlideNotes)
+            is Presentation -> PresentationView(document, modifier, findState, showSlideNotes, editState)
         }
     }
 }

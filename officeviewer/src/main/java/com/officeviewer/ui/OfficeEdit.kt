@@ -13,10 +13,12 @@ import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.EditSession
 import com.officeviewer.internal.edit.SafeFileSaver
 import com.officeviewer.internal.edit.SheetEditSession
+import com.officeviewer.internal.edit.SlideEditSession
 import com.officeviewer.internal.edit.UndoStack
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.SlideSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -37,7 +39,7 @@ sealed interface SaveResult {
  * Optional editing session attached to [OfficeViewer].
  *
  * When not passed to [OfficeViewer], the viewer stays strictly read-only with zero extra memory or
- * temporary files. When passed, supported formats (currently CSV and TSV) expose cell editing,
+ * temporary files. When passed, supported formats (CSV, TSV, XLSX and PPTX) expose editing,
  * multi-step Undo/Redo, dirty tracking against the last save point, and safe staged saving.
  */
 @Stable
@@ -96,6 +98,8 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         private set
 
     internal val sheetSession: SheetEditSession? get() = session as? SheetEditSession
+
+    internal val slideSession: SlideEditSession? get() = session as? SlideEditSession
 
     /** Flushes any active inline editor (e.g. uncommitted Formula Bar text) right before saving. */
     internal var beforeSaveHook: (() -> Unit)? = null
@@ -246,9 +250,33 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     internal fun deleteCol(sheetIndex: Int, at: Int): Boolean =
         applySheetCommand { it.deleteCol(sheetIndex, at) }
 
+    /** Text of a slide's shape or table cell, or null when it cannot be edited. */
+    internal fun slideText(slide: Int, source: SlideSource, row: Int = -1, col: Int = -1): String? =
+        slideSession?.shapeText(slide, source, row, col)
+
+    /** Replaces the text of a slide's shape or table cell. Returns true if anything changed. */
+    internal fun setSlideText(slide: Int, source: SlideSource, row: Int, col: Int, text: String): Boolean =
+        applySlideCommand { it.setShapeText(slide, source, row, col, text) }
+
+    /** Speaker's notes of a slide ("" for none), or null when they cannot be edited. */
+    internal fun slideNotes(slide: Int): String? = slideSession?.notesText(slide)
+
+    /** Replaces the speaker's notes of a slide. Returns true if anything changed. */
+    internal fun setSlideNotes(slide: Int, text: String): Boolean =
+        applySlideCommand { it.setNotes(slide, text) }
+
+    private inline fun applySlideCommand(action: (SlideEditSession) -> com.officeviewer.internal.edit.EditCommand?): Boolean {
+        val s = slideSession ?: return false
+        return push(s, action(s))
+    }
+
     private inline fun applySheetCommand(action: (SheetEditSession) -> com.officeviewer.internal.edit.EditCommand?): Boolean {
         val s = sheetSession ?: return false
-        val cmd = action(s) ?: return false
+        return push(s, action(s))
+    }
+
+    private fun push(s: EditSession, cmd: com.officeviewer.internal.edit.EditCommand?): Boolean {
+        cmd ?: return false
         history.push(cmd)
         document = s.document
         revision++

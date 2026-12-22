@@ -35,7 +35,10 @@ class ShapeElement(
     val fill: Fill?,
     val line: LineStyle?,
     val text: TextBody?,
-) : SlideElement
+) : SlideElement {
+    /** Where the shape comes from in the source file, for editing; null for formats that cannot be edited. */
+    internal var source: SlideSource? = null
+}
 
 class PictureElement(
     override val xf: Transform,
@@ -74,7 +77,22 @@ class TableElement(
     override val xf: Transform,
     val columnWidthsEmu: List<Float>,
     val rows: List<SlideTableRow>,
-) : SlideElement
+) : SlideElement {
+    /** Where the table comes from in the source file, for editing; rows and cells follow its `a:tr` and `a:tc`. */
+    internal var source: SlideSource? = null
+}
+
+/** Which part of a presentation drew a slide element. */
+internal enum class SlideOrigin { SLIDE, LAYOUT, MASTER, SMARTART }
+
+/**
+ * Where a slide element comes from. [path] holds, for an element of the slide's own shape tree, the
+ * index of each element on the way down from `p:cSld/p:spTree` (groups included), counted as the
+ * reader sees them, with markup-compatibility choices resolved; it is null for anything else.
+ */
+internal class SlideSource(val origin: SlideOrigin, val path: List<Int>?) {
+    val editable: Boolean get() = origin == SlideOrigin.SLIDE && path != null
+}
 
 class SlideTableRow(val heightEmu: Float, val cells: List<SlideTableCell>)
 

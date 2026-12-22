@@ -1,6 +1,13 @@
 package com.officeviewer.ui.slide
 
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import com.officeviewer.ui.CommentEditorPanel
+import com.officeviewer.ui.OfficeEditState
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -248,6 +255,7 @@ internal fun PresentationView(
     modifier: Modifier = Modifier,
     find: OfficeFindState? = null,
     showNotes: Boolean = true,
+    edit: OfficeEditState? = null,
 ) {
     val state = rememberLazyListState()
     // Find: start at the first match on or after the slide in view, and scroll to the match shown.
@@ -318,6 +326,60 @@ internal fun PresentationView(
         )
     }
     val copyText = rememberCopyText()
+
+    // Editing: a double tap on a shape or table cell, or the notes' button, opens the editor panel.
+    val editing = edit != null && edit.enabled && edit.slideSession != null
+    var editTarget by remember { mutableStateOf<SlideEditTarget?>(null) }
+    val editText = rememberTextFieldState()
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(editing) {
+        if (editing) notice = "Chạm đúp vào hình hoặc ô bảng để sửa chữ." else editTarget = null
+    }
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(3000)
+            notice = null
+        }
+    }
+    fun openEditor(target: SlideEditTarget, text: String) {
+        selection = null
+        editText.setTextAndPlaceCursorAtEnd(text)
+        editTarget = target
+        scope.launch { state.animateScrollToItem(target.slide) }
+    }
+    fun commitEditor() {
+        val t = editTarget ?: return
+        val e = edit ?: return
+        val text = editText.text.toString()
+        val hit = t.hit
+        if (hit == null) e.setSlideNotes(t.slide, text) else e.setSlideText(t.slide, hit.source, hit.row, hit.col, text)
+        editTarget = null
+    }
+    fun editAt(i: Int, scene: SlideScene?, x: Float, y: Float) {
+        when (val hit = slideEditHit(p.slides.getOrNull(i) ?: return, scene, x, y)) {
+            is SlideEditHit.Text -> {
+                val text = edit?.slideText(i, hit.source, hit.row, hit.col)
+                if (text == null) {
+                    notice = lockedMessage(com.officeviewer.model.SlideOrigin.SLIDE)
+                } else {
+                    val what = if (hit.row >= 0) "Ô bảng (hàng ${hit.row + 1}, cột ${hit.col + 1})" else "Sửa chữ"
+                    openEditor(SlideEditTarget(i, hit, "Slide ${i + 1} · $what"), text)
+                }
+            }
+            is SlideEditHit.Locked -> notice = lockedMessage(hit.origin)
+            null -> Unit
+        }
+    }
+    fun editNotes(i: Int) {
+        val text = edit?.slideNotes(i) ?: return
+        openEditor(SlideEditTarget(i, null, "Slide ${i + 1} · Ghi chú thuyết trình"), text)
+    }
+    DisposableEffect(edit, editing) {
+        val hook = { commitEditor() }
+        if (edit != null && editing) edit.beforeSaveHook = hook
+        onDispose { if (edit?.beforeSaveHook === hook) edit.beforeSaveHook = null }
+    }
+
     SelectionToolbar(
         visible = selection != null && !touching && !state.isScrollInProgress,
         key = selection,
@@ -386,6 +448,8 @@ internal fun PresentationView(
                         handleRadius = { handleRadius / zoom.scale },
                         onScene = { synchronized(scenes) { scenes[i] = it } },
                         modifier = Modifier.onGloballyPositioned { places.set(i, it) },
+                        onEditTap = if (editing) { x, y, sc -> editAt(i, sc, x, y) } else null,
+                        outline = editTarget?.takeIf { it.slide == i }?.hit?.box,
                     )
                     if (notes != null) {
                         SlideNotes(
@@ -396,13 +460,46 @@ internal fun PresentationView(
                             notesReset,
                             onTouch = { selection = null },
                             modifier = Modifier.padding(top = 6.dp),
+                            onEdit = if (editing) ({ editNotes(i) }) else null,
                         )
+                    } else if (editing && showNotes) {
+                        AddNotesCard({ editNotes(i) }, Modifier.padding(top = 6.dp))
                     }
                 }
             }
         }
         val current by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
-        if (p.slides.isNotEmpty()) {
+        val target = editTarget
+        if (target != null) {
+            CommentEditorPanel(
+                title = target.title,
+                author = null,
+                state = editText,
+                accent = EDIT_ACCENT,
+                canDelete = false,
+                onSave = { commitEditor() },
+                onDelete = {},
+                onDismiss = { editTarget = null },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .imePadding(),
+                placeholder = if (target.hit == null) "Nhập ghi chú thuyết trình…" else "Nhập chữ…",
+                maxLines = 8,
+            )
+        }
+        notice?.let { msg ->
+            Text(
+                text = msg,
+                color = Color.White,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(12.dp)
+                    .background(Color(0xE0303030), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+        if (p.slides.isNotEmpty() && target == null) {
             Text(
                 text = "$current / ${p.slides.size}",
                 color = Color.White,
@@ -434,15 +531,24 @@ private fun SlideCard(
     handleRadius: () -> Float,
     onScene: (SlideScene) -> Unit,
     modifier: Modifier,
+    /** In edit mode: hears a double tap, in slide points, with the laid-out slide. */
+    onEditTap: ((Float, Float, SlideScene?) -> Unit)? = null,
+    /** The box being edited, outlined on the slide. */
+    outline: EditBox? = null,
 ) {
     val follow by rememberUpdatedState(onLink)
+    val editTap by rememberUpdatedState(onEditTap)
     val resolver = LocalFontFamilyResolver.current
+    // The slide the scene was laid out for: an edit gives the card a new slide, laid out again.
+    val builtFor = remember { arrayOfNulls<Slide>(1) }
     val scene by produceState(cachedScene, slide, resolver) {
-        if (value == null) {
+        val current = value != null && (builtFor[0] == null || builtFor[0] === slide)
+        if (!current) {
             value = withContext(Dispatchers.Default) {
                 SlideSceneBuilder(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).build(slide)
             }
         }
+        builtFor[0] = slide
     }
     scene?.let { sc -> SideEffect { onScene(sc) } }
     val images = rememberImages(scene?.images ?: emptyList())
@@ -462,6 +568,14 @@ private fun SlideCard(
                 val link = slideLinkAt(slide, sc, pos.x / s, pos.y / s, TAP_SLOP_DP * density / s) ?: return@tapWhere false
                 follow(link)
                 true
+            }
+            .pointerInput(onEditTap != null) {
+                if (editTap == null) return@pointerInput
+                // Seen before the list's double tap zoom, which it replaces while editing.
+                detectTapGestures(onDoubleTap = { pos ->
+                    val s = size.width / wPt
+                    editTap?.invoke(pos.x / s, pos.y / s, scene)
+                })
             }
             .drawWithCache {
                 val sc = scene
@@ -485,6 +599,7 @@ private fun SlideCard(
                             SlidePainter(cur, images, 1f / s, charts, marks, selection, hr).draw(this, slide, wPt, hPt)
                         }
                     }
+                    outline?.let { drawEditOutline(it, s, EDIT_ACCENT) }
                 }
             },
     )

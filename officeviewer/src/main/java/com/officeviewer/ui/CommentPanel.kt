@@ -146,7 +146,8 @@ internal fun CommentPanel(
 @Composable
 internal fun CommentEditorPanel(
     title: String,
-    author: String,
+    /** Shown above the field ("Ẩn danh" when blank); null shows no author line. */
+    author: String?,
     state: TextFieldState,
     accent: Color,
     canDelete: Boolean,
@@ -154,6 +155,9 @@ internal fun CommentEditorPanel(
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    placeholder: String = "Nhập bình luận…",
+    deleteLabel: String = "Xoá bình luận",
+    maxLines: Int = 6,
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
@@ -200,14 +204,16 @@ internal fun CommentEditorPanel(
                 Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = author.ifBlank { "Ẩn danh" },
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF202020),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (author != null) {
+                    Text(
+                        text = author.ifBlank { "Ẩn danh" },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF202020),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -215,12 +221,12 @@ internal fun CommentEditorPanel(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     if (state.text.isEmpty()) {
-                        Text("Nhập bình luận…", color = Color(0xFF9AA0A6), fontSize = 14.sp)
+                        Text(placeholder, color = Color(0xFF9AA0A6), fontSize = 14.sp)
                     }
                     BasicTextField(
                         state = state,
                         textStyle = TextStyle(color = Color(0xFF333333), fontSize = 14.sp, lineHeight = 20.sp),
-                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 6),
+                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = maxLines),
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -230,7 +236,7 @@ internal fun CommentEditorPanel(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (canDelete) {
                         TextButton(onClick = onDelete) {
-                            Text("Xoá bình luận", fontSize = 13.sp, color = Color(0xFFC5221F))
+                            Text(deleteLabel, fontSize = 13.sp, color = Color(0xFFC5221F))
                         }
                     }
                     Spacer(Modifier.weight(1f))

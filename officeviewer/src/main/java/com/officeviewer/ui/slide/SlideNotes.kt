@@ -5,6 +5,9 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -51,6 +54,8 @@ internal fun SlideNotes(
     resetKey: Int,
     onTouch: () -> Unit,
     modifier: Modifier = Modifier,
+    /** In edit mode: opens the notes editor. */
+    onEdit: (() -> Unit)? = null,
 ) {
     val touch by rememberUpdatedState(onTouch)
     // The match last brought into view, kept when [resetKey] makes the paragraphs again.
@@ -69,7 +74,11 @@ internal fun SlideNotes(
             .border(1.dp, Color(0xFFD0D0D0))
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Text("Ghi chú", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF707070))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Ghi chú", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF707070))
+            Spacer(Modifier.weight(1f))
+            if (onEdit != null) EditChip("✎ Sửa ghi chú", onEdit)
+        }
         val link by rememberUpdatedState(onLink)
         // A new [resetKey] clears the selection: one selection at a time in the whole presentation.
         key(resetKey) {

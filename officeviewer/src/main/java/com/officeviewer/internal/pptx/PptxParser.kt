@@ -29,6 +29,8 @@ import com.officeviewer.model.Presentation
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.Slide
 import com.officeviewer.model.SlideElement
+import com.officeviewer.model.SlideOrigin
+import com.officeviewer.model.SlideSource
 import com.officeviewer.model.SlideTableCell
 import com.officeviewer.model.SlideTableRow
 import com.officeviewer.model.Spacing
@@ -79,6 +81,9 @@ internal class PptxParser(
     private var defaultTextStyle: XElement? = null
     private var hasTableStyles = false
 
+    /** Slides shown, in order: their part and their number among all slides. */
+    private val shown = ArrayList<Pair<String, Int>>()
+
     fun parse(): Presentation {
         val pres = pkg.xml(main) ?: throw OfficeReadException("Missing $main")
         val sz = pres.child("sldSz")
@@ -87,7 +92,9 @@ internal class PptxParser(
         defaultTextStyle = pres.child("defaultTextStyle")
         hasTableStyles = pkg.relByType(main, "/tableStyles") != null
         val slides = ArrayList<Slide>()
-        val shown = ArrayList<Triple<String, XElement, Int>>()
+        val roots = ArrayList<XElement>()
+        shown.clear()
+        slideIndex.clear()
         var number = 0
         pres.child("sldIdLst")?.children("sldId")?.forEach { s ->
             val part = pkg.relTarget(main, s.relAttr("id")) ?: return@forEach
@@ -95,10 +102,21 @@ internal class PptxParser(
             number++
             if (root.attr("show") == "0") return@forEach
             slideIndex[part.lowercase()] = shown.size
-            shown.add(Triple(part, root, number))
+            shown.add(part to number)
+            roots.add(root)
         }
-        for ((part, root, n) in shown) slides.add(readSlide(part, root, n, slides.size))
+        shown.forEachIndexed { i, (part, n) -> slides.add(readSlide(part, roots[i], n, i)) }
         return Presentation(OfficeFormat.PPTX, w, h, slides)
+    }
+
+    /** The part of the [index]th slide shown, after [parse]. */
+    fun slidePart(index: Int): String? = shown.getOrNull(index)?.first
+
+    /** Reads the [index]th slide shown again, as the package now holds it (see [OpcPackage.setOverlay]). */
+    fun slide(index: Int): Slide? {
+        val (part, n) = shown.getOrNull(index) ?: return null
+        val root = pkg.xml(part) ?: return null
+        return readSlide(part, root, n, index)
     }
 
     private fun placeholdersOf(root: XElement): List<XElement> =
@@ -128,12 +146,12 @@ internal class PptxParser(
         val elements = ArrayList<SlideElement>()
         val showMaster = root.attr("showMasterSp") != "0"
         if (showMaster && layout?.showMasterSp != false) {
-            shapes(master.tpl.root.path("cSld", "spTree"), master.tpl.part, ctx, Xf.IDENTITY, elements, true)
+            shapes(master.tpl.root.path("cSld", "spTree"), master.tpl.part, ctx, Xf.IDENTITY, elements, true, SlideOrigin.MASTER, null)
         }
         if (showMaster && layout != null) {
-            shapes(layout.root.path("cSld", "spTree"), layout.part, ctx, Xf.IDENTITY, elements, true)
+            shapes(layout.root.path("cSld", "spTree"), layout.part, ctx, Xf.IDENTITY, elements, true, SlideOrigin.LAYOUT, null)
         }
-        shapes(root.path("cSld", "spTree"), part, ctx, Xf.IDENTITY, elements, false)
+        shapes(root.path("cSld", "spTree"), part, ctx, Xf.IDENTITY, elements, false, SlideOrigin.SLIDE, emptyList())
 
         val bg = background(root.path("cSld", "bg"), part, colors)
             ?: layout?.let { background(it.bg, it.part, colors) }
@@ -185,16 +203,31 @@ internal class PptxParser(
         return list.firstOrNull { norm(phOf(it)?.attr("type") ?: "body") == norm(type) }
     }
 
-    private fun shapes(tree: XElement?, part: String, ctx: Ctx, xf: Xf, out: MutableList<SlideElement>, skipPlaceholders: Boolean) {
+    /**
+     * Reads the shapes of [tree]. [origin] says which part drew them; [path] is the tree's place in
+     * the slide's own shape tree (see [SlideSource]), null when the shapes cannot be edited.
+     */
+    private fun shapes(
+        tree: XElement?,
+        part: String,
+        ctx: Ctx,
+        xf: Xf,
+        out: MutableList<SlideElement>,
+        skipPlaceholders: Boolean,
+        origin: SlideOrigin,
+        path: List<Int>?,
+    ) {
         tree ?: return
-        for (e in tree.children) {
-            if (isHidden(e)) continue
-            if (skipPlaceholders && phOf(e) != null) continue
+        tree.children.forEachIndexed { i, e ->
+            if (isHidden(e)) return@forEachIndexed
+            if (skipPlaceholders && phOf(e) != null) return@forEachIndexed
+            val here = path?.plus(i)
             when (e.name) {
-                "sp", "cxnSp" -> addShape(e, part, ctx, xf, out)
+                "sp" -> addShape(e, part, ctx, xf, out, SlideSource(origin, here))
+                "cxnSp" -> addShape(e, part, ctx, xf, out, SlideSource(origin, null))
                 "pic" -> picture(e, part, ctx, xf)?.let { out.add(it) }
-                "grpSp" -> shapes(e, part, ctx, xf.then(groupXf(e.path("grpSpPr", "xfrm"))), out, skipPlaceholders)
-                "graphicFrame" -> graphicFrame(e, part, ctx, xf, out)
+                "grpSp" -> shapes(e, part, ctx, xf.then(groupXf(e.path("grpSpPr", "xfrm"))), out, skipPlaceholders, origin, here)
+                "graphicFrame" -> graphicFrame(e, part, ctx, xf, out, SlideSource(origin, here))
             }
         }
     }
@@ -242,7 +275,7 @@ internal class PptxParser(
 
     private fun hasFill(spPr: XElement?) = spPr?.children?.any { it.name in FILL_NAMES } == true
 
-    private fun addShape(e: XElement, part: String, ctx: Ctx, xf: Xf, out: MutableList<SlideElement>) {
+    private fun addShape(e: XElement, part: String, ctx: Ctx, xf: Xf, out: MutableList<SlideElement>, source: SlideSource) {
         val (lay, mas) = inherited(e, ctx)
         val spPr = e.child("spPr")
         val xfrm = spPr?.child("xfrm") ?: lay?.path("spPr", "xfrm") ?: mas?.path("spPr", "xfrm")
@@ -261,10 +294,10 @@ internal class PptxParser(
         // SmartArt shapes may place and rotate text independently via dsp:txXfrm.
         val txT = e.child("txXfrm")?.let { transform(it, xf) }
         if (txT != null && text != null) {
-            out.add(ShapeElement(t, geometry, fill, line, null))
-            out.add(ShapeElement(txT.copy(rotation = t.rotation + txT.rotation), Geometry(), null, null, text))
+            out.add(ShapeElement(t, geometry, fill, line, null).also { it.source = source })
+            out.add(ShapeElement(txT.copy(rotation = t.rotation + txT.rotation), Geometry(), null, null, text).also { it.source = source })
         } else {
-            out.add(ShapeElement(t, geometry, fill, line, text))
+            out.add(ShapeElement(t, geometry, fill, line, text).also { it.source = source })
         }
     }
 
@@ -298,12 +331,12 @@ internal class PptxParser(
 
     // ---------------------------------------------------------------- graphic frames (tables, SmartArt, OLE)
 
-    private fun graphicFrame(e: XElement, part: String, ctx: Ctx, xf: Xf, out: MutableList<SlideElement>) {
+    private fun graphicFrame(e: XElement, part: String, ctx: Ctx, xf: Xf, out: MutableList<SlideElement>, source: SlideSource) {
         val t = transform(e.child("xfrm"), xf) ?: return
         val data = e.path("graphic", "graphicData") ?: return
         val uri = data.attr("uri") ?: ""
         when {
-            uri.endsWith("/table") -> data.child("tbl")?.let { out.add(table(it, t, part, ctx)) }
+            uri.endsWith("/table") -> data.child("tbl")?.let { out.add(table(it, t, part, ctx).also { tb -> tb.source = source }) }
             uri.endsWith("/diagram") -> smartArt(data, part, ctx, t, out)
             uri.endsWith("/chart") -> data.child("chart")?.relAttr("id")?.let { id ->
                 chart(pkg.relTarget(part, id), ctx)?.let { out.add(ChartElement(t, it)) }
@@ -341,10 +374,10 @@ internal class PptxParser(
             ?: pkg.rels(part).values.firstOrNull { it.type.endsWith("/diagramDrawing") }?.target
             ?: return
         val tree = pkg.xml(drawingPart)?.descendants("spTree")?.firstOrNull() ?: return
-        shapes(tree, drawingPart, ctx, Xf(1f, 1f, frame.x, frame.y), out, false)
+        shapes(tree, drawingPart, ctx, Xf(1f, 1f, frame.x, frame.y), out, false, SlideOrigin.SMARTART, null)
     }
 
-    private fun table(tbl: XElement, t: Transform, part: String, ctx: Ctx): SlideElement {
+    private fun table(tbl: XElement, t: Transform, part: String, ctx: Ctx): TableElement {
         val colors = ctx.colors
         val tblPr = tbl.child("tblPr")
         val firstRow = tblPr?.attr("firstRow") == "1"

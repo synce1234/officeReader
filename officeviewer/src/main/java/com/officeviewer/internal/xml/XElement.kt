@@ -94,7 +94,7 @@ object Xml {
     }
 
     /** Markup-compatibility namespaces whose Choice branches we can read. */
-    private val understood = setOf("wps", "wpg", "wpc", "wp14", "w14", "w15", "a14", "p14", "p15", "v", "o")
+    internal val understood = setOf("wps", "wpg", "wpc", "wp14", "w14", "w15", "a14", "p14", "p15", "v", "o")
 
     fun parse(input: InputStream): XElement {
         val p = newParser(input)
