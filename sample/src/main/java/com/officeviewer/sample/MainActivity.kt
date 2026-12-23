@@ -26,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -42,11 +43,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.ui.OfficeEditState
 import com.officeviewer.ui.OfficeFindState
+import com.officeviewer.ui.OfficePasswordDialog
 import com.officeviewer.ui.OfficeViewer
 import com.officeviewer.ui.SaveResult
 import kotlinx.coroutines.launch
@@ -146,6 +150,7 @@ private fun App(
     val find = remember(opened) { OfficeFindState() }
     val edit = remember(opened) { OfficeEditState(enabled = false, commentAuthor = "Người dùng") }
     var pendingLeave by remember(opened) { mutableStateOf<(() -> Unit)?>(null) }
+    var askPassword by remember(opened) { mutableStateOf(false) }
     var afterSaveAs by remember(opened) { mutableStateOf<(() -> Unit)?>(null) }
 
     val saveAsLauncher = rememberLauncherForActivityResult(CreateDocumentWithMime()) { uri ->
@@ -194,6 +199,8 @@ private fun App(
         }
     }
 
+    if (askPassword) OfficePasswordDialog(edit, onDismiss = { askPassword = false })
+
     if (pendingLeave != null) {
         val action = pendingLeave!!
         AlertDialog(
@@ -231,8 +238,13 @@ private fun App(
                 },
                 actions = {
                     if (opened != null && edit.isEditable && edit.enabled) {
-                        TextButton(onClick = { edit.undo() }, enabled = edit.canUndo) { Text("↶") }
-                        TextButton(onClick = { edit.redo() }, enabled = edit.canRedo) { Text("↷") }
+                        IconButton(onClick = { edit.undo() }, enabled = edit.canUndo) { Text("↶") }
+                        IconButton(onClick = { edit.redo() }, enabled = edit.canRedo) { Text("↷") }
+                        if (edit.canSetPassword) {
+                            IconButton(onClick = { askPassword = true }) {
+                                Text(if (edit.hasPassword) "🔒" else "🔓", Modifier.semantics { contentDescription = "Mật khẩu" })
+                            }
+                        }
                         TextButton(onClick = { launchSave() }, enabled = !edit.isSaving && (edit.isDirty || !edit.hasFile)) { Text("Lưu") }
                         TextButton(onClick = { edit.enabled = false }) { Text("Xong") }
                     } else {

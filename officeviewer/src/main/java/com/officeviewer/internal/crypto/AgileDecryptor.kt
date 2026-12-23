@@ -2,12 +2,16 @@ package com.officeviewer.internal.crypto
 
 import com.officeviewer.OfficeReadException
 import com.officeviewer.OfficeReadException.Reason
+import com.officeviewer.internal.crypto.AgileSpec.derive
+import com.officeviewer.internal.crypto.AgileSpec.fit
+import com.officeviewer.internal.crypto.AgileSpec.le32
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
 import java.io.ByteArrayInputStream
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -46,32 +50,24 @@ internal object AgileDecryptor {
             ?: throw unsupported("The file is not protected by a password (certificate encryption)")
         val keyParams = Params.of(encryptor)
 
-        // Password key: H0 = H(salt + password), then spinCount rounds of H(iterator + H).
         val md = keyParams.digest()
-        var h = md.digest(keyParams.salt + password.toByteArray(Charsets.UTF_16LE))
         val spin = encryptor.attr("spinCount")?.toIntOrNull() ?: 100_000
         if (spin !in 0..10_000_000) throw damaged("Bad spinCount $spin")
-        for (i in 0 until spin) {
-            md.update(le32(i))
-            md.update(h)
-            h = md.digest()
-        }
-        fun keyFor(block: ByteArray): ByteArray {
-            md.update(h)
-            md.update(block)
-            return fit(md.digest(), keyParams.keyBytes)
-        }
+        val h = AgileSpec.passwordHash(md, keyParams.salt, password, spin)
+        fun keyFor(block: ByteArray): ByteArray = derive(md, h, block, keyParams.keyBytes)
         val iv = fit(keyParams.salt, keyParams.blockSize)
 
-        val verifierInput = keyParams.decrypt(keyFor(BLOCK_VERIFIER_INPUT), iv, b64(encryptor, "encryptedVerifierHashInput"))
+        val verifierInput = keyParams.decrypt(keyFor(AgileSpec.BLOCK_VERIFIER_INPUT), iv, b64(encryptor, "encryptedVerifierHashInput"))
             .copyOf(keyParams.salt.size)
-        val verifierHash = keyParams.decrypt(keyFor(BLOCK_VERIFIER_HASH), iv, b64(encryptor, "encryptedVerifierHashValue"))
+        val verifierHash = keyParams.decrypt(keyFor(AgileSpec.BLOCK_VERIFIER_HASH), iv, b64(encryptor, "encryptedVerifierHashValue"))
             .copyOf(keyParams.hashSize)
         if (!MessageDigest.isEqual(keyParams.digest().digest(verifierInput), verifierHash)) {
             throw OfficeReadException("Wrong password", reason = Reason.WRONG_PASSWORD)
         }
-        val secretKey = keyParams.decrypt(keyFor(BLOCK_KEY), iv, b64(encryptor, "encryptedKeyValue"))
+        val secretKey = keyParams.decrypt(keyFor(AgileSpec.BLOCK_KEY), iv, b64(encryptor, "encryptedKeyValue"))
             .copyOf(keyData.keyBytes)
+
+        root.child("dataIntegrity")?.let { checkIntegrity(it, keyData, secretKey, pkg) }
 
         // The package: an 8-byte size, then 4096-byte segments, each with its own IV.
         if (pkg.size < 8) throw damaged("EncryptedPackage is too short")
@@ -83,12 +79,10 @@ internal object AgileDecryptor {
         var dst = 0
         var segment = 0
         while (dst < out.size && src < pkg.size) {
-            var len = minOf(SEGMENT, pkg.size - src)
+            var len = minOf(AgileSpec.SEGMENT, pkg.size - src)
             len -= len % keyData.blockSize
             if (len <= 0) break
-            segMd.update(keyData.salt)
-            segMd.update(le32(segment))
-            val segIv = fit(segMd.digest(), keyData.blockSize)
+            val segIv = derive(segMd, keyData.salt, le32(segment), keyData.blockSize)
             val plain = keyData.cipher(secretKey, segIv).doFinal(pkg, src, len)
             val n = minOf(plain.size, out.size - dst)
             System.arraycopy(plain, 0, out, dst, n)
@@ -100,6 +94,16 @@ internal object AgileDecryptor {
         return out
     }
 
+    /** Refuses a package that was changed or damaged after it was encrypted, as Office does (2.3.4.14). */
+    private fun checkIntegrity(e: XElement, keyData: Params, secretKey: ByteArray, pkg: ByteArray) {
+        fun value(block: ByteArray, attr: String): ByteArray =
+            keyData.decrypt(secretKey, derive(keyData.digest(), keyData.salt, block, keyData.blockSize), b64(e, attr)).copyOf(keyData.hashSize)
+        val mac = keyData.mac(value(AgileSpec.BLOCK_HMAC_KEY, "encryptedHmacKey"))
+        if (!MessageDigest.isEqual(mac.doFinal(pkg), value(AgileSpec.BLOCK_HMAC_VALUE, "encryptedHmacValue"))) {
+            throw damaged("The encrypted package does not match its integrity data")
+        }
+    }
+
     /** Cipher and hash settings of keyData or a password key encryptor. */
     private class Params(
         val salt: ByteArray,
@@ -109,6 +113,11 @@ internal object AgileDecryptor {
         private val hashName: String,
     ) {
         fun digest(): MessageDigest = MessageDigest.getInstance(hashName)
+
+        fun mac(key: ByteArray): Mac {
+            val name = "Hmac" + hashName.replace("-", "")
+            return Mac.getInstance(name).apply { init(SecretKeySpec(key, name)) }
+        }
 
         fun cipher(key: ByteArray, iv: ByteArray): Cipher =
             Cipher.getInstance("AES/CBC/NoPadding").apply {
@@ -149,20 +158,7 @@ internal object AgileDecryptor {
         }
     }
 
-    private const val SEGMENT = 4096
-    private val BLOCK_VERIFIER_INPUT = bytes(0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79)
-    private val BLOCK_VERIFIER_HASH = bytes(0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e)
-    private val BLOCK_KEY = bytes(0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6)
-
-    private fun bytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
-
-    /** Truncates [b] to [n] bytes, or pads it with 0x36 (MS-OFFCRYPTO 2.3.4.11). */
-    private fun fit(b: ByteArray, n: Int): ByteArray =
-        if (b.size >= n) b.copyOf(n) else b + ByteArray(n - b.size) { 0x36 }
-
     private fun u16(b: ByteArray, o: Int) = (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
-
-    private fun le32(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
 
     private fun le64(b: ByteArray, o: Int): Long {
         var v = 0L
@@ -179,8 +175,20 @@ internal object AgileDecryptor {
         OfficeReadException(msg, cause, Reason.ENCRYPTION_UNSUPPORTED)
 }
 
-/** Standard base64 decoding; java.util.Base64 needs API 26 and android.util.Base64 is absent in unit tests. */
+/** Standard base64; java.util.Base64 needs API 26 and android.util.Base64 is absent in unit tests. */
 internal object Base64 {
+    fun encode(b: ByteArray): String = buildString(b.size * 4 / 3 + 4) {
+        for (i in b.indices step 3) {
+            fun at(k: Int) = if (k < b.size) b[k].toInt() and 0xFF else 0
+            val v = (at(i) shl 16) or (at(i + 1) shl 8) or at(i + 2)
+            append(ALPHABET[v shr 18]).append(ALPHABET[(v shr 12) and 63])
+            append(if (i + 1 < b.size) ALPHABET[(v shr 6) and 63] else '=')
+            append(if (i + 2 < b.size) ALPHABET[v and 63] else '=')
+        }
+    }
+
+    private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
     fun decode(s: String): ByteArray? {
         val out = java.io.ByteArrayOutputStream(s.length * 3 / 4)
         var buf = 0

@@ -52,7 +52,8 @@ OfficeViewer(uri, passwordPrompt = { request ->
 
 Hoặc đọc trực tiếp: `OfficeReader.read(file, password = "...")`. Việc giải mã chạy ngay trên máy, không cần mạng.
 Mật khẩu chỉ nằm trong bộ nhớ khi trình xem đang mở. Nội dung giải mã được ghi tạm vào thư mục cache của app
-trong lúc đọc rồi xoá ngay.
+trong lúc đọc rồi xoá ngay (khi sửa thì xem mục Mật khẩu bên dưới). Tệp DOCX, XLSX, PPTX mã hoá mà nội dung không khớp mã kiểm tra
+toàn vẹn (HMAC) đi kèm thì bị coi là hỏng (`DAMAGED`), như Office.
 
 ### Tìm chữ
 
@@ -167,6 +168,20 @@ when (edit.save(context)) {         // gọi trong coroutine
 }
 ```
 
+### Mật khẩu
+
+DOCX, XLSX và PPTX mở bằng mật khẩu thì khi lưu vẫn được mã hoá bằng mật khẩu đó (kiểu Agile của Office 2010 trở lên: AES-256,
+SHA-512). Muốn đổi, đặt mới hoặc gỡ:
+
+```kotlin
+edit.setPassword("mật khẩu mới")    // null để gỡ; có hiệu lực từ lần lưu tới
+edit.hasPassword                    // lần lưu tới có mã hoá không
+OfficePasswordDialog(edit, onDismiss = { … })   // hộp thoại có sẵn, dùng khi edit.canSetPassword
+```
+
+Hoàn tác không đổi lại mật khẩu. CSV và TSV không đặt được mật khẩu. Trong lúc sửa, bản đã giải mã nằm trong thư mục cache riêng của
+app và được xoá khi đóng tệp; nếu app bị tắt đột ngột thì bản này có thể còn lại trong cache.
+
 ### Tệp DOC, XLS, PPT cũ
 
 Tệp cũ được sửa trên một bản sao `.docx`, `.xlsx` hoặc `.pptx`; tệp gốc không bao giờ bị ghi. Khi `edit.enabled` bật lên
@@ -185,7 +200,7 @@ Chuyển đổi không cần giao diện (gọi ở luồng nền): `OfficeWrite
 
 Bản sao giữ chữ và định dạng, danh sách, bảng, ảnh, chú thích, bình luận, đầu/chân trang (Word); giá trị, công thức, định dạng
 số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Không giữ:
-biểu đồ, SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS, mật khẩu. Công thức mảng và công thức
+biểu đồ, SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
 trỏ sang tệp khác thành giá trị; ảnh đặt nổi trong DOC thành ảnh cùng dòng chữ; hình trang trí của slide master thành hình
 trên từng slide.
 

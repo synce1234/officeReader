@@ -113,6 +113,8 @@ object OfficeReader {
         val document: OfficeDocument,
         val session: EditSession?,
         val fileName: String?,
+        /** What the file was opened with, to protect it again when it is saved; null for an open file. */
+        val password: String? = null,
     )
 
     internal fun readEditable(
@@ -146,11 +148,13 @@ object OfficeReader {
      * Opens a copy of the DOC, XLS or PPT [file] made in today's format for editing, named as the
      * file with its new extension. The file itself is only read.
      */
-    internal fun convertEditable(file: File, password: String?, workDir: File, name: String? = file.name): OpenedDocument =
-        openMade(workDir) { work ->
+    internal fun convertEditable(file: File, password: String?, workDir: File, name: String? = file.name): OpenedDocument {
+        val opened = openMade(workDir) { work ->
             val format = OfficeWriter.convert(file, work, password)
             (name?.substringBeforeLast('.')?.ifBlank { null } ?: "document") + "." + format.name.lowercase()
         }
+        return OpenedDocument(opened.document, opened.session, opened.fileName, password?.ifEmpty { null })
+    }
 
     internal fun convertEditable(context: Context, uri: Uri, password: String?): OpenedDocument {
         val workDir = File(context.cacheDir, "office_edit").apply { mkdirs() }
@@ -230,31 +234,31 @@ object OfficeReader {
         val isZip = n >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()
         val isOle = n >= 8 && head.copyOf(8).contentEquals(OLE_MAGIC)
         if (isZip) {
-            return try {
-                readPackageEditable(file, progress, name, workingFile, workDir)
-            } catch (e: OfficeReadException) {
-                throw e
-            } catch (e: java.util.concurrent.CancellationException) {
-                throw e
-            } catch (e: OutOfMemoryError) {
-                throw OfficeReadException("The file is too large to open", e, Reason.TOO_LARGE)
-            } catch (e: Exception) {
-                throw OfficeReadException("The file is damaged or not supported: ${e.message}", e, Reason.DAMAGED)
-            }
+            return readable { readPackageEditable(file, progress, name, workingFile, workDir) }
         }
         if (!isOle && text != null && FormatSniffer.isText(head.copyOf(n))) {
-            return try {
+            return readable {
                 val parsed = CsvParser(file, name.orEmpty().substringBeforeLast('.'), text.separator, progress).parseEditable()
                 val session = CsvEditSession(parsed.workbook.sheets.single(), parsed.meta, parsed.rawOverrides, workingFile)
                 OpenedDocument(session.document, session, name)
-            } catch (e: OfficeReadException) {
-                throw e
-            } catch (e: java.util.concurrent.CancellationException) {
-                throw e
-            } catch (e: OutOfMemoryError) {
-                throw OfficeReadException("The file is too large to open", e, Reason.TOO_LARGE)
-            } catch (e: Exception) {
-                throw OfficeReadException("The file is damaged or not supported: ${e.message}", e, Reason.DAMAGED)
+            }
+        }
+        if (isOle) {
+            return readable {
+                val cf = CompoundFile(file.readBytes())
+                if (!cf.has("EncryptedPackage")) return@readable OpenedDocument(readCompound(cf, password, progress), session = null, fileName = name)
+                val dir = (workDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")).apply { mkdirs() }
+                val work = File.createTempFile("work_", ".tmp", dir)
+                try {
+                    work.writeBytes(decryptPackage(cf, password))
+                    val opened = readPackageEditable(work, progress, name, workingFile = work, workDir = workDir)
+                    // The session reads the decrypted copy from here on.
+                    workingFile?.delete()
+                    OpenedDocument(opened.document, opened.session, name, password)
+                } catch (e: Throwable) {
+                    work.delete()
+                    throw e
+                }
             }
         }
         return OpenedDocument(readFile(file, password, progress, name, mime), session = null, fileName = name)
@@ -328,10 +332,10 @@ object OfficeReader {
             throw OfficeReadException("No permission to read $file", e, Reason.CANNOT_OPEN)
         }
         if (n < (if (text != null) 1 else 8)) throw OfficeReadException("The file is empty or too short", reason = Reason.EMPTY)
-        return try {
+        return readable {
             when {
                 n >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> readPackage(file, progress)
-                n >= 8 && head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(file, password, progress)
+                n >= 8 && head.copyOf(8).contentEquals(OLE_MAGIC) -> readCompound(CompoundFile(file.readBytes()), password, progress)
                 text != null && FormatSniffer.isText(head.copyOf(n)) ->
                     CsvParser(file, name.orEmpty().substringBeforeLast('.'), text.separator, progress).parse()
                 else -> {
@@ -339,14 +343,6 @@ object OfficeReader {
                     throw OfficeReadException("Not an Office file (${actual ?: "unknown"})", null, Reason.NOT_OFFICE, actual)
                 }
             }
-        } catch (e: OfficeReadException) {
-            throw e
-        } catch (e: java.util.concurrent.CancellationException) {
-            throw e
-        } catch (e: OutOfMemoryError) {
-            throw OfficeReadException("The file is too large to open", e, Reason.TOO_LARGE)
-        } catch (e: Exception) {
-            throw OfficeReadException("The file is damaged or not supported: ${e.message}", e, Reason.DAMAGED)
         }
     }
 
@@ -433,30 +429,34 @@ object OfficeReader {
         }
     }
 
-    private fun readCompound(file: File, password: String?, progress: ReadProgress?): OfficeDocument {
-        val cf = CompoundFile(file.readBytes())
-        return when {
+    /** Runs [read], turning what goes wrong into an [OfficeReadException]. */
+    private inline fun <T> readable(read: () -> T): T = try {
+        read()
+    } catch (e: OfficeReadException) {
+        throw e
+    } catch (e: java.util.concurrent.CancellationException) {
+        throw e
+    } catch (e: OutOfMemoryError) {
+        throw OfficeReadException("The file is too large to open", e, Reason.TOO_LARGE)
+    } catch (e: Exception) {
+        throw OfficeReadException("The file is damaged or not supported: ${e.message}", e, Reason.DAMAGED)
+    }
+
+    private fun readCompound(cf: CompoundFile, password: String?, progress: ReadProgress?): OfficeDocument =
+        when {
             cf.has("EncryptedPackage") -> readEncrypted(cf, password, progress)
             cf.has("WordDocument") -> DocParser(cf, password).parse()
             cf.has("Workbook") || cf.has("Book") -> XlsParser(cf, password).parse()
             cf.has("PowerPoint Document") -> PptParser(cf, password).parse()
             else -> throw OfficeReadException("Unsupported legacy Office file", reason = Reason.NOT_OFFICE)
         }
-    }
 
     /**
      * A password-protected DOCX, XLSX or PPTX. The decrypted ZIP is written to a temporary file
      * in the app's cache directory (java.io.tmpdir), read, and deleted straight away.
      */
     private fun readEncrypted(cf: CompoundFile, password: String?, progress: ReadProgress?): OfficeDocument {
-        if (password.isNullOrEmpty()) {
-            throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
-        }
-        val info = cf.stream("EncryptionInfo")
-            ?: throw OfficeReadException("Missing EncryptionInfo stream", reason = Reason.DAMAGED)
-        val data = cf.stream("EncryptedPackage")
-            ?: throw OfficeReadException("Missing EncryptedPackage stream", reason = Reason.DAMAGED)
-        val zip = AgileDecryptor.decrypt(info, data, password)
+        val zip = decryptPackage(cf, password)
         val tmp = File.createTempFile("office", ".tmp")
         try {
             tmp.writeBytes(zip)
@@ -464,6 +464,18 @@ object OfficeReader {
         } finally {
             tmp.delete()
         }
+    }
+
+    /** The ZIP in a password-protected DOCX, XLSX or PPTX. */
+    private fun decryptPackage(cf: CompoundFile, password: String?): ByteArray {
+        if (password.isNullOrEmpty()) {
+            throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
+        }
+        val info = cf.stream("EncryptionInfo")
+            ?: throw OfficeReadException("Missing EncryptionInfo stream", reason = Reason.DAMAGED)
+        val data = cf.stream("EncryptedPackage")
+            ?: throw OfficeReadException("Missing EncryptedPackage stream", reason = Reason.DAMAGED)
+        return AgileDecryptor.decrypt(info, data, password)
     }
 
     /** Whether a file starting with [head] is one of the containers DOC, XLS and PPT files are. */

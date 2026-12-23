@@ -94,7 +94,7 @@ class PasswordRequest(val wrongPassword: Boolean, val submit: (String) -> Unit)
 class ConvertRequest(
     val from: OfficeFormat,
     val to: OfficeFormat,
-    /** The file was opened with a password; the copy has none. */
+    /** The file was opened with a password, which the copy keeps. */
     val hasPassword: Boolean,
     val isConverting: Boolean,
     val error: Throwable?,
@@ -244,6 +244,7 @@ private fun SourceViewer(
                     overwriteAllowed = result.writable,
                     appCacheDir = source.workDir.parentFile,
                     legacy = result.opened.session == null && result.opened.document.format.isLegacy,
+                    password = result.opened.password,
                 )
                 if (source is NewSource) editState.enabled = true
             }
@@ -277,7 +278,7 @@ private fun Conversion(
         val result = loadEditable({}) { source.convert(password) to false }
         val opened = result.opened
         if (opened?.session != null) {
-            editState.attach(opened.session, null, null, opened.fileName, false, source.workDir.parentFile)
+            editState.attach(opened.session, null, null, opened.fileName, false, source.workDir.parentFile, password = opened.password)
         } else {
             failure = (result.loadState as? OfficeLoadState.Failed)?.error ?: IllegalStateException("The copy cannot be edited")
             confirmed = false
@@ -537,7 +538,7 @@ private fun DefaultConvertPrompt(request: ConvertRequest) {
                     else -> "Biểu đồ, SmartArt và macro"
                 }
                 Text("$left không được chuyển sang bản sao.", modifier = Modifier.padding(top = 8.dp))
-                if (request.hasPassword) Text("Bản sao sẽ không có mật khẩu.", modifier = Modifier.padding(top = 8.dp))
+                if (request.hasPassword) Text("Bản sao giữ mật khẩu của tệp gốc.", modifier = Modifier.padding(top = 8.dp))
                 if (request.isConverting) LinearProgressIndicator(Modifier.padding(top = 16.dp).fillMaxWidth())
                 request.error?.let {
                     Text(

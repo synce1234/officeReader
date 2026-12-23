@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.officeviewer.model.CellRange
+import com.officeviewer.internal.crypto.AgileEncryptor
 import com.officeviewer.internal.edit.WordTableEdit
 import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.EditSession
@@ -84,6 +85,17 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     var isDirty by mutableStateOf(false)
         internal set
 
+    /** True when the document can be given a password: DOCX, XLSX and PPTX. */
+    val canSetPassword: Boolean
+        get() = isEditable && (format == OfficeFormat.DOCX || format == OfficeFormat.XLSX || format == OfficeFormat.PPTX)
+
+    /**
+     * True when the document is saved with a password. A file opened with one keeps it, and so does
+     * the copy of an old one, until [setPassword] says otherwise.
+     */
+    var hasPassword by mutableStateOf(false)
+        private set
+
     /** True when there is at least one edit to undo. */
     var canUndo by mutableStateOf(false)
         internal set
@@ -139,6 +151,39 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     private var targetFile: File? = null
     private var targetUri: Uri? = null
     private var cacheDir: File? = null
+    private var password: String? = null
+    private var savedPassword: String? = null
+
+    /**
+     * Protects the document with [password] from the next save on, or takes its password away when
+     * null or empty. Undo does not change it back. Returns false, changing nothing, when the
+     * document cannot have a password or it is over [MAX_PASSWORD_LENGTH] characters long.
+     */
+    fun setPassword(password: String?): Boolean {
+        if (!canSetPassword || (password?.length ?: 0) > MAX_PASSWORD_LENGTH) return false
+        this.password = password?.ifEmpty { null }
+        syncHistory()
+        return true
+    }
+
+    /** Writes the document to [staged], encrypted with [password] if there is one. */
+    private fun write(s: EditSession, staged: File, password: String?) {
+        if (password == null) return s.writeTo(staged)
+        // The readable document only touches the app's own cache, never the folder saved to.
+        val plain = File.createTempFile("office_plain_", ".tmp", cacheDir)
+        try {
+            s.writeTo(plain)
+            AgileEncryptor.encrypt(plain, staged, password, cacheDir)
+        } finally {
+            plain.delete()
+        }
+    }
+
+    private fun markSaved(password: String?) {
+        history.markSaved()
+        savedPassword = password
+        syncHistory()
+    }
 
     fun undo(): Boolean {
         val s = session ?: return false
@@ -173,17 +218,17 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         if (uri == null && file == null) return SaveResult.NeedsSaveAs
         val appContext = context.applicationContext
         isSaving = true
+        val secret = password
         return try {
             val result = withContext(Dispatchers.IO) {
                 when {
-                    uri != null -> SafeFileSaver.saveToUri(appContext, uri) { staged -> s.writeTo(staged) }
-                    file != null -> SafeFileSaver.saveToFile(file, appContext.cacheDir) { staged -> s.writeTo(staged) }
+                    uri != null -> SafeFileSaver.saveToUri(appContext, uri) { staged -> write(s, staged, secret) }
+                    file != null -> SafeFileSaver.saveToFile(file, appContext.cacheDir) { staged -> write(s, staged, secret) }
                     else -> SaveResult.NeedsSaveAs
                 }
             }
             if (result is SaveResult.Saved) {
-                history.markSaved()
-                syncHistory()
+                markSaved(secret)
             } else if (result is SaveResult.NeedsSaveAs) {
                 canOverwrite = false
             }
@@ -203,17 +248,17 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         if (isSaving) return SaveResult.Failed(IllegalStateException("Save already in progress"))
         val appContext = context.applicationContext
         isSaving = true
+        val secret = password
         return try {
             val result = withContext(Dispatchers.IO) {
-                SafeFileSaver.saveToUri(appContext, uri) { staged -> s.writeTo(staged) }
+                SafeFileSaver.saveToUri(appContext, uri) { staged -> write(s, staged, secret) }
             }
             if (result is SaveResult.Saved) {
                 targetUri = uri
                 targetFile = null
                 hasFile = true
                 canOverwrite = true
-                history.markSaved()
-                syncHistory()
+                markSaved(secret)
             }
             result
         } finally {
@@ -227,17 +272,17 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         val s = session ?: return SaveResult.Failed(IllegalStateException("No active edit session"))
         if (isSaving) return SaveResult.Failed(IllegalStateException("Save already in progress"))
         isSaving = true
+        val secret = password
         return try {
             val result = withContext(Dispatchers.IO) {
-                SafeFileSaver.saveToFile(file, stageDir) { staged -> s.writeTo(staged) }
+                SafeFileSaver.saveToFile(file, stageDir) { staged -> write(s, staged, secret) }
             }
             if (result is SaveResult.Saved) {
                 targetFile = file
                 targetUri = null
                 hasFile = true
                 canOverwrite = true
-                history.markSaved()
-                syncHistory()
+                markSaved(secret)
             }
             result
         } finally {
@@ -430,6 +475,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         overwriteAllowed: Boolean,
         appCacheDir: File?,
         legacy: Boolean = false,
+        password: String? = null,
     ) {
         if (session === newSession && targetFile == file && targetUri == uri) return
         session?.close()
@@ -437,6 +483,8 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         targetFile = file
         targetUri = uri
         cacheDir = appCacheDir
+        this.password = password
+        savedPassword = password
         history.clear()
         document = newSession?.document
         isEditable = newSession != null
@@ -455,6 +503,8 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         session = null
         targetFile = null
         targetUri = null
+        password = null
+        savedPassword = null
         history.clear()
         document = null
         isEditable = false
@@ -472,7 +522,13 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     private fun syncHistory() {
         canUndo = history.canUndo
         canRedo = history.canRedo
-        isDirty = history.isDirty
+        hasPassword = password != null
+        isDirty = history.isDirty || password != savedPassword
+    }
+
+    companion object {
+        /** The longest password Office takes. */
+        const val MAX_PASSWORD_LENGTH: Int = AgileEncryptor.MAX_PASSWORD
     }
 }
 
