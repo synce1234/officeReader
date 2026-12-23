@@ -21,6 +21,7 @@ import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.internal.FormatSniffer
 import com.officeviewer.internal.crypto.AgileDecryptor
 import com.officeviewer.model.OfficeDocument
+import com.officeviewer.model.OfficeFormat
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -124,6 +125,72 @@ object OfficeReader {
     internal fun readEditable(context: Context, uri: Uri, password: String? = null, progress: ReadProgress? = null): OpenedDocument {
         val workDir = File(context.cacheDir, "office_edit").apply { mkdirs() }
         if (uri.scheme == "file") uri.path?.let { return readEditable(File(it), password, progress, workDir) }
+        val name = displayName(context, uri)
+        val mime = try {
+            context.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
+        val tmp = copyToWork(context, uri, workDir)
+        var keepWorking = false
+        try {
+            val opened = readFileEditable(tmp, password, progress, name, mime, workingFile = tmp, workDir = workDir)
+            keepWorking = opened.session != null
+            return opened
+        } finally {
+            if (!keepWorking) tmp.delete()
+        }
+    }
+
+    /**
+     * Opens a copy of the DOC, XLS or PPT [file] made in today's format for editing, named as the
+     * file with its new extension. The file itself is only read.
+     */
+    internal fun convertEditable(file: File, password: String?, workDir: File, name: String? = file.name): OpenedDocument =
+        openMade(workDir) { work ->
+            val format = OfficeWriter.convert(file, work, password)
+            (name?.substringBeforeLast('.')?.ifBlank { null } ?: "document") + "." + format.name.lowercase()
+        }
+
+    internal fun convertEditable(context: Context, uri: Uri, password: String?): OpenedDocument {
+        val workDir = File(context.cacheDir, "office_edit").apply { mkdirs() }
+        if (uri.scheme == "file") uri.path?.let { return convertEditable(File(it), password, workDir) }
+        val tmp = copyToWork(context, uri, workDir)
+        try {
+            return convertEditable(tmp, password, workDir, displayName(context, uri))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /** Opens a new empty document for editing. */
+    internal fun blankEditable(format: OfficeFormat, workDir: File, name: String): OpenedDocument =
+        openMade(workDir) { work ->
+            OfficeWriter.createBlank(format, work)
+            name
+        }
+
+    /** Opens the file [make] writes, which the session then owns; [make] returns its name. */
+    private fun openMade(workDir: File, make: (File) -> String): OpenedDocument {
+        val work = File.createTempFile("work_", ".tmp", workDir.apply { mkdirs() })
+        var keep = false
+        try {
+            val name = make(work)
+            return readFileEditable(work, null, null, name, null, workingFile = work, workDir = workDir).also { keep = it.session != null }
+        } finally {
+            if (!keep) work.delete()
+        }
+    }
+
+    private fun displayName(context: Context, uri: Uri): String? = try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    } catch (_: Exception) {
+        null
+    } ?: uri.lastPathSegment
+
+    private fun copyToWork(context: Context, uri: Uri, workDir: File): File {
         val input = try {
             context.contentResolver.openInputStream(uri)
         } catch (e: IOException) {
@@ -131,32 +198,14 @@ object OfficeReader {
         } catch (e: SecurityException) {
             throw OfficeReadException("No permission to read $uri", e, Reason.CANNOT_OPEN)
         } ?: throw OfficeReadException("Cannot open $uri", reason = Reason.CANNOT_OPEN)
-        val name = try {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        } catch (_: Exception) {
-            null
-        } ?: uri.lastPathSegment
-        val mime = try {
-            context.contentResolver.getType(uri)
-        } catch (_: Exception) {
-            null
-        }
         val tmp = File.createTempFile("work_", ".tmp", workDir)
-        var keepWorking = false
         try {
-            try {
-                input.use { src -> tmp.outputStream().use { out -> src.copyTo(out) } }
-            } catch (e: IOException) {
-                throw OfficeReadException("Cannot copy the file: ${e.message}", e, Reason.CANNOT_OPEN)
-            }
-            val opened = readFileEditable(tmp, password, progress, name, mime, workingFile = tmp, workDir = workDir)
-            keepWorking = opened.session != null
-            return opened
-        } finally {
-            if (!keepWorking) tmp.delete()
+            input.use { src -> tmp.outputStream().use { out -> src.copyTo(out) } }
+        } catch (e: IOException) {
+            tmp.delete()
+            throw OfficeReadException("Cannot copy the file: ${e.message}", e, Reason.CANNOT_OPEN)
         }
+        return tmp
     }
 
     private fun readFileEditable(
@@ -416,6 +465,9 @@ object OfficeReader {
             tmp.delete()
         }
     }
+
+    /** Whether a file starting with [head] is one of the containers DOC, XLS and PPT files are. */
+    internal fun isCompound(head: ByteArray): Boolean = head.size >= 8 && head.copyOf(8).contentEquals(OLE_MAGIC)
 
     private const val HEAD_BYTES = 512
 

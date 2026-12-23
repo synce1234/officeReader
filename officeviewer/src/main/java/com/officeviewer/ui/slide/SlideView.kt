@@ -92,6 +92,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
@@ -582,6 +583,7 @@ internal fun PresentationView(
                             ?.takeIf { editTarget == null },
                         move = moving?.takeIf { it.slide == i },
                         gripRadius = { with(density) { 6.dp.toPx() } / zoom.scale },
+                        showEmpty = editing,
                     )
                     if (notes != null) {
                         SlideNotes(
@@ -676,7 +678,10 @@ private fun SlideCard(
     move: ItemMove? = null,
     /** Radius of the handles of [chosenBox], in pixels of the unzoomed slide. */
     gripRadius: () -> Float = { 0f },
+    /** Marks the text boxes with nothing in them, which are otherwise not to be seen. */
+    showEmpty: Boolean = false,
 ) {
+    val hints = rememberTextMeasurer()
     val follow by rememberUpdatedState(onLink)
     val editTap by rememberUpdatedState(onEditTap)
     val resolver = LocalFontFamilyResolver.current
@@ -747,6 +752,9 @@ private fun SlideCard(
                         scale(s, s, Offset.Zero) {
                             SlidePainter(cur, images, 1f / s, charts, marks, selection, hr, move).draw(this, slide, wPt, hPt)
                         }
+                    }
+                    if (showEmpty && move == null) {
+                        for (box in emptyTextBoxes(slide)) if (box != outline) drawEmptyTextBox(box, s, hints)
                     }
                     outline?.let { drawEditOutline(it, s, EDIT_ACCENT) }
                     chosenBox?.let { drawItemSelection(it, s, gripRadius(), EDIT_ACCENT) }

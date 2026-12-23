@@ -705,7 +705,7 @@ internal class PptParser(private val cf: CompoundFile, private val password: Str
         val adjust = own[0x0147]?.let { v ->
             if (preset == "roundRect") mapOf("adj" to (v / 21600f * 100000f).coerceIn(0f, 50000f)) else null
         } ?: emptyMap()
-        out.add(ShapeElement(xf, Geometry(preset, adjust), fill, line, text))
+        out.add(ShapeElement(xf, Geometry(preset, adjust), fill, line, text).also { it.isTitle = !blank && textGroupOf(sp, ctx)?.type in TITLE_TYPES })
     }
 
     private fun color(v: Int?, scheme: IntArray): Int? {
@@ -770,11 +770,14 @@ internal class PptParser(private val cf: CompoundFile, private val password: Str
 
     // ---------------------------------------------------------------- text
 
-    private fun textBody(sp: R, all: Map<Int, Int>, ctx: Ctx): TextBody? {
-        val tb = child(sp, 0xF00D) ?: return null
-        val recs = children(tb)
+    private fun textGroupOf(sp: R, ctx: Ctx): TextGroup? {
+        val recs = children(child(sp, 0xF00D) ?: return null)
         val ref = recs.firstOrNull { it.type == 0x0F9E }
-        val group = (if (ref != null) ctx.texts.getOrNull(LE.i32(doc, ref.body)) else textGroup(recs)) ?: return null
+        return if (ref != null) ctx.texts.getOrNull(LE.i32(doc, ref.body)) else textGroup(recs)
+    }
+
+    private fun textBody(sp: R, all: Map<Int, Int>, ctx: Ctx): TextBody? {
+        val group = textGroupOf(sp, ctx) ?: return null
         return TextBody(
             paragraphs = paragraphs(group, ctx),
             insetLeft = (all[0x0081] ?: 91440).toFloat(),
@@ -845,7 +848,7 @@ internal class PptParser(private val cf: CompoundFile, private val password: Str
         val runs = styleRuns(g.style, text.length)
         val pfCounts = runs.pf.map { it.first }
         val cfCounts = runs.cf.map { it.first }
-        val isTitle = g.type == 0 || g.type == 6
+        val isTitle = g.type in TITLE_TYPES
         val defaultColor = if (isTitle) ctx.scheme[3] else ctx.scheme[1]
         val out = ArrayList<TextParagraph>()
         var start = 0
@@ -988,6 +991,9 @@ internal class PptParser(private val cf: CompoundFile, private val password: Str
             Colors.rgb(0xBB, 0xE0, 0xE3), Colors.rgb(0x33, 0x33, 0x99),
             Colors.rgb(0x00, 0x99, 0x99), Colors.rgb(0x99, 0xCC, 0x00),
         )
+
+        /** Kinds of text that are a slide's title. */
+        private val TITLE_TYPES = setOf(0, 6)
 
         private val TWO_UID_INSTS = setOf(0x217, 0x3D5, 0x46B, 0x543, 0x6E1, 0x6E3, 0x6E5, 0x7A9)
     }

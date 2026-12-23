@@ -1,5 +1,8 @@
 package com.officeviewer.ui.slide
 
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -347,6 +350,33 @@ internal fun DrawScope.drawEditOutline(box: EditBox, s: Float, color: Color) {
         )
     }
 }
+
+/** The boxes of text that can be edited but shows nothing: no words, fill or line. */
+internal fun emptyTextBoxes(slide: Slide): List<EditBox> = slide.elements.mapNotNull { el ->
+    if (el !is ShapeElement || el.source?.editable != true || el.fill != null || el.line != null) return@mapNotNull null
+    if (el.text?.paragraphs?.any { p -> p.runs.any { it.text.isNotBlank() } } == true) null else EditBox.of(el.xf)
+}
+
+/** A faint dashed frame saying how to write in [box], in words if they fit. */
+internal fun DrawScope.drawEmptyTextBox(box: EditBox, s: Float, measurer: TextMeasurer) {
+    val topLeft = Offset(box.x * s, box.y * s)
+    val size = Size(box.w * s, box.h * s)
+    rotate(box.turn, topLeft + Offset(size.width / 2, size.height / 2)) {
+        drawRect(
+            EMPTY_BOX,
+            topLeft,
+            size,
+            style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))),
+        )
+        val hint = measurer.measure("Chạm đúp để nhập chữ", TextStyle(color = EMPTY_BOX, fontSize = 12.sp))
+        if (hint.size.width <= size.width && hint.size.height <= size.height) {
+            drawText(hint, topLeft = topLeft + Offset((size.width - hint.size.width) / 2, (size.height - hint.size.height) / 2))
+        }
+    }
+}
+
+/** Seen on light and dark slides alike. */
+private val EMPTY_BOX = Color(0xFF808080)
 
 /** In edit mode, under a slide with no notes: a tap starts its notes. */
 @Composable

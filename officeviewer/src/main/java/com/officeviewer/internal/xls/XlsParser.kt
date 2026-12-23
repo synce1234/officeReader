@@ -2,12 +2,20 @@ package com.officeviewer.internal.xls
 
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
+import com.officeviewer.internal.CondFormat
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.crypto.LegacyCipher
+import com.officeviewer.internal.export.XlsxCell
+import com.officeviewer.internal.export.XlsxColumns
+import com.officeviewer.internal.export.XlsxContent
+import com.officeviewer.internal.export.XlsxName
+import com.officeviewer.internal.export.XlsxRow
+import com.officeviewer.internal.export.XlsxSheetContent
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
 import com.officeviewer.internal.xlsx.XlsxParser
+import com.officeviewer.internal.xlsx.XlsxSheetPatcher
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
 import com.officeviewer.model.CellHAlign
@@ -22,6 +30,7 @@ import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import java.nio.charset.Charset
+import java.util.TreeMap
 
 /** Parses Excel 97-2003 (BIFF8) workbooks. Drawings and charts are not read. */
 internal class XlsParser(cf: CompoundFile, private val password: String? = null) {
@@ -43,6 +52,11 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
     private class Xf(val font: Int, val fmt: Int, val raw: ByteArray)
 
     internal companion object {
+        /** The format of cells that have none of their own. */
+        private const val DEFAULT_XF = 15
+
+        private fun key(row: Int, col: Int) = XlsxSheetPatcher.cellKey(row, col)
+
         private val URL_MONIKER = byteArrayOf(
             0xE0.toByte(), 0xC9.toByte(), 0xEA.toByte(), 0x79, 0xF9.toByte(), 0xBA.toByte(), 0xCE.toByte(), 0x11,
             0x8C.toByte(), 0x82.toByte(), 0x00, 0xAA.toByte(), 0x00, 0x4B, 0xA9.toByte(), 0x0B,
@@ -107,7 +121,18 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         }
     }
 
-    private class BoundSheet(val pos: Int, val name: String, val visible: Boolean, val worksheet: Boolean)
+    private class BoundSheet(val pos: Int, val name: String, val state: Int, val worksheet: Boolean)
+
+    /** What a sheet holds beyond what is shown, for writing it in another format. */
+    private class Extras {
+        val cells = TreeMap<Int, TreeMap<Int, XlsxCell>>()
+        val columns = ArrayList<XlsxColumns>()
+        val rows = TreeMap<Int, XlsxRow>()
+
+        fun add(c: XlsxCell) {
+            cells.getOrPut(c.row) { TreeMap() }[c.col] = c
+        }
+    }
 
     private val fonts = ArrayList<Font>()
     private val formats = HashMap<Int, String>()
@@ -124,7 +149,62 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         Charsets.ISO_8859_1
     }
 
+    private val formulas = XlsFormulas(::unicodeString, wholeLines = true)
+
     fun parse(): Workbook {
+        val out = ArrayList<Sheet>()
+        var active = 0
+        boundSheets().forEachIndexed { index, s ->
+            if (s.state != 0 || !s.worksheet) return@forEachIndexed
+            if (index == activeTab) active = out.size
+            out.add(readSheet(s))
+        }
+        if (out.isEmpty()) throw OfficeReadException("The workbook has no visible worksheets")
+        return Workbook(OfficeFormat.XLS, out, active)
+    }
+
+    /** The workbook with its hidden sheets, formulas and number formats, to be written as XLSX. */
+    fun content(): XlsxContent {
+        val all = boundSheets()
+        formulas.sheets = all.map { s -> s.name.takeIf { s.worksheet } }
+        val kept = all.withIndex().filter { it.value.worksheet }
+        if (kept.none { it.value.state == 0 }) throw OfficeReadException("The workbook has no visible worksheets")
+        val sheets = kept.map { (_, s) ->
+            val extras = Extras()
+            lateinit var builder: SheetBuilder
+            val rules = ArrayList<CondFormat>()
+            val sheet = readSheet(s, extras) {
+                builder = it
+                rules.addAll(it.conditionalFormats)
+                it.conditionalFormats.clear()
+            }
+            XlsxSheetContent(
+                sheet = sheet,
+                cells = extras.cells.values.flatMap { it.values },
+                state = listOf(null, "hidden", "veryHidden").getOrNull(s.state),
+                defaultColWidthPt = builder.defaultColWidthPt,
+                defaultRowHeightPt = builder.defaultRowHeightPt,
+                columns = extras.columns,
+                rows = extras.rows,
+                formats = rules,
+            )
+        }
+        val places = kept.withIndex().associate { (place, s) -> s.index to place }
+        return XlsxContent(
+            sheets = sheets,
+            active = places[activeTab]?.takeIf { sheets[it].state == null } ?: sheets.indexOfFirst { it.state == null },
+            base = style(DEFAULT_XF),
+            date1904 = date1904,
+            names = formulas.names.mapNotNull { n ->
+                val sheet = if (n.sheet < 0) -1 else places[n.sheet] ?: return@mapNotNull null
+                val text = n.text?.takeUnless { it.startsWith("_xlfn") } ?: return@mapNotNull null
+                XlsxName(text, sheet, n.formula ?: return@mapNotNull null, n.hidden)
+            }.distinctBy { it.name.lowercase() to it.sheet },
+        )
+    }
+
+    /** Reads the workbook's own records: styles, strings, names and where the sheets are. */
+    private fun boundSheets(): List<BoundSheet> {
         if (LE.u16(data, 0) != 0x0809) throw OfficeReadException("Not an Excel workbook")
         if (LE.u16(data, 4) != 0x0600) throw OfficeReadException("Excel 95 and older files are not supported", reason = OfficeReadException.Reason.OLD_VERSION)
 
@@ -169,24 +249,16 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                     BoundSheet(
                         pos = LE.i32(b, 0),
                         name = shortString(b, 6),
-                        visible = LE.u8(b, 4) and 0x03 == 0,
+                        state = LE.u8(b, 4) and 0x03,
                         worksheet = LE.u8(b, 5) == 0,
                     ),
                 )
                 0x00FC -> sst = readSst(rec)
                 0x000A -> break
+                else -> formulas.record(rec.type, b)
             }
         }
-
-        val out = ArrayList<Sheet>()
-        var active = 0
-        sheets.forEachIndexed { index, s ->
-            if (!s.visible || !s.worksheet) return@forEachIndexed
-            if (index == activeTab) active = out.size
-            out.add(readSheet(s))
-        }
-        if (out.isEmpty()) throw OfficeReadException("The workbook has no visible worksheets")
-        return Workbook(OfficeFormat.XLS, out, active)
+        return sheets
     }
 
     /** Decrypts all encrypted BIFF8 record bodies after FILEPASS in-place (1024-byte blocks). */
@@ -371,10 +443,11 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
 
     // ---------------------------------------------------------------- sheets
 
-    private fun readSheet(s: BoundSheet): Sheet {
+    /** [extras] takes in what [Sheet] does not hold; [beforeBuild] sees all that was read. */
+    private fun readSheet(s: BoundSheet, extras: Extras? = null, beforeBuild: (SheetBuilder) -> Unit = {}): Sheet {
         val b = SheetBuilder(s.name)
         var frozen = false // WINDOW2 says the panes are frozen
-        val cfs = XlsConditionalFormats(::color, ::border, ::unicodeString)
+        val cfs = XlsConditionalFormats(::color, ::border, if (extras != null) formulas else XlsFormulas(::unicodeString))
         var commentObjId: Int? = null
         val commentTexts = HashMap<Int, String>()
         class PendingNote(val row: Int, val col: Int, val objId: Int, val author: String)
@@ -383,6 +456,16 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         b.defaultRowHeightPt = 12.75f
         var pos = s.pos
         var pendingFormula: Triple<Int, Int, Int>? = null
+        // Formulas several cells share are stored once, after the first of them.
+        class Shared(val row: Int, val col: Int)
+        val shared = HashMap<Long, ByteArray>()
+        val sharing = ArrayList<Pair<Pair<Int, Int>, Shared>>()
+        val formulaText = HashMap<Long, String>()
+        var lastFormula = 0 to 0
+        fun add(row: Int, col: Int, xf: Int, cell: SheetCell, raw: String = cell.text) {
+            b.addCell(row, col, cell)
+            extras?.add(XlsxCell(row, col, cell.kind, raw, cell.number, cell.style, fmt(xf)))
+        }
         var depth = 0
         while (pos + 4 <= data.size) {
             val (rec, next) = record(pos)
@@ -417,11 +500,13 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                     val w = SheetBuilder.charsToPt(LE.u16(d, 4) / 256f)
                     val hidden = LE.u16(d, 8) and 0x0001 != 0
                     for (c in first..last) b.setColumnWidth(c, w, hidden)
+                    if (first <= last) extras?.columns?.add(XlsxColumns(first, last, LE.u16(d, 4) / 256f, hidden))
                 }
                 0x0208 -> {
                     val flags = LE.i32(d, 12)
                     val h = (LE.u16(d, 6) and 0x7FFF) / 20f
                     b.setRowHeight(LE.u16(d, 0), h, flags and 0x20 != 0)
+                    extras?.rows?.put(LE.u16(d, 0), XlsxRow(h, custom = flags and 0x40 != 0, hidden = flags and 0x20 != 0))
                 }
                 0x01B8 -> hyperlink(d)?.let { (range, target) -> b.addLink(range, target) }
                 // OBJ: ftCmo subrecord (0x0015), object type 0x19 is a cell comment.
@@ -448,38 +533,45 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                         b.addMerge(CellRange(LE.u16(d, o), LE.u16(d, o + 4), LE.u16(d, o + 2), LE.u16(d, o + 6)))
                     }
                 }
-                0x0201 -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), SheetCell("", CellKind.EMPTY, style(LE.u16(d, 4))))
+                0x0201 -> add(LE.u16(d, 0), LE.u16(d, 2), LE.u16(d, 4), SheetCell("", CellKind.EMPTY, style(LE.u16(d, 4))))
                 0x00BE -> {
                     val row = LE.u16(d, 0)
                     val first = LE.u16(d, 2)
                     val count = (d.size - 6) / 2
                     for (i in 0 until count) {
-                        b.addCell(row, first + i, SheetCell("", CellKind.EMPTY, style(LE.u16(d, 4 + i * 2))))
+                        val xf = LE.u16(d, 4 + i * 2)
+                        add(row, first + i, xf, SheetCell("", CellKind.EMPTY, style(xf)))
                     }
                 }
-                0x0203 -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), number(LE.f64(d, 6), LE.u16(d, 4)))
-                0x027E -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), number(rk(LE.i32(d, 6)), LE.u16(d, 4)))
+                0x0203 -> add(LE.u16(d, 0), LE.u16(d, 2), LE.u16(d, 4), number(LE.f64(d, 6), LE.u16(d, 4)))
+                0x027E -> add(LE.u16(d, 0), LE.u16(d, 2), LE.u16(d, 4), number(rk(LE.i32(d, 6)), LE.u16(d, 4)))
                 0x00BD -> {
                     val row = LE.u16(d, 0)
                     val first = LE.u16(d, 2)
                     val count = (d.size - 6) / 6
                     for (i in 0 until count) {
                         val o = 4 + i * 6
-                        b.addCell(row, first + i, number(rk(LE.i32(d, o + 2)), LE.u16(d, o)))
+                        add(row, first + i, LE.u16(d, o), number(rk(LE.i32(d, o + 2)), LE.u16(d, o)))
                     }
                 }
-                0x00FD -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), text(sst.getOrNull(LE.i32(d, 6)) ?: "", LE.u16(d, 4)))
+                0x00FD -> {
+                    val raw = sst.getOrNull(LE.i32(d, 6)) ?: ""
+                    add(LE.u16(d, 0), LE.u16(d, 2), LE.u16(d, 4), text(raw, LE.u16(d, 4)), raw)
+                }
                 // LABEL / RSTRING: row, col, xf, u16 cch, u8 flags, characters.
-                0x0204, 0x00D6 -> b.addCell(LE.u16(d, 0), LE.u16(d, 2), text(unicodeString(d, LE.u16(d, 6), 9), LE.u16(d, 4)))
+                0x0204, 0x00D6 -> {
+                    val raw = unicodeString(d, LE.u16(d, 6), 9)
+                    add(LE.u16(d, 0), LE.u16(d, 2), LE.u16(d, 4), text(raw, LE.u16(d, 4)), raw)
+                }
                 0x0205 -> {
                     val v = LE.u8(d, 6)
                     val xf = LE.u16(d, 4)
                     val cell = if (LE.u8(d, 7) == 0) {
                         SheetCell(if (v != 0) "TRUE" else "FALSE", CellKind.BOOLEAN, style(xf))
                     } else {
-                        SheetCell(errorText(v), CellKind.ERROR, style(xf))
+                        SheetCell(XlsFormulas.errorText(v), CellKind.ERROR, style(xf))
                     }
-                    b.addCell(LE.u16(d, 0), LE.u16(d, 2), cell)
+                    add(LE.u16(d, 0), LE.u16(d, 2), xf, cell)
                 }
                 0x0006 -> {
                     val row = LE.u16(d, 0)
@@ -488,20 +580,39 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                     if (LE.u16(d, 12) == 0xFFFF) {
                         when (LE.u8(d, 6)) {
                             0 -> pendingFormula = Triple(row, col, xf)
-                            1 -> b.addCell(row, col, SheetCell(if (LE.u8(d, 8) != 0) "TRUE" else "FALSE", CellKind.BOOLEAN, style(xf)))
-                            2 -> b.addCell(row, col, SheetCell(errorText(LE.u8(d, 8)), CellKind.ERROR, style(xf)))
-                            else -> b.addCell(row, col, SheetCell("", CellKind.EMPTY, style(xf)))
+                            1 -> add(row, col, xf, SheetCell(if (LE.u8(d, 8) != 0) "TRUE" else "FALSE", CellKind.BOOLEAN, style(xf)))
+                            2 -> add(row, col, xf, SheetCell(XlsFormulas.errorText(LE.u8(d, 8)), CellKind.ERROR, style(xf)))
+                            else -> add(row, col, xf, SheetCell("", CellKind.EMPTY, style(xf)))
                         }
                     } else {
-                        b.addCell(row, col, number(LE.f64(d, 6), xf))
+                        add(row, col, xf, number(LE.f64(d, 6), xf))
+                    }
+                    if (extras != null) {
+                        lastFormula = row to col
+                        // The cached result (8), flags (2) and a spare (4) come before the formula.
+                        if (LE.u8(d, 22) == 0x01) {
+                            sharing.add((row to col) to Shared(LE.u16(d, 23), LE.u16(d, 25)))
+                        } else {
+                            formulas.text(d, 22, LE.u16(d, 20), row, col)?.let { formulaText[key(row, col)] = it }
+                        }
                     }
                 }
+                0x04BC -> shared[key(lastFormula.first, lastFormula.second)] = d
                 // STRING: cached text result of the preceding formula.
                 0x0207 -> pendingFormula?.let { (row, col, xf) ->
-                    b.addCell(row, col, text(unicodeString(d, LE.u16(d, 0), 3), xf))
+                    val raw = unicodeString(d, LE.u16(d, 0), 3)
+                    add(row, col, xf, text(raw, xf), raw)
                     pendingFormula = null
                 }
             }
+        }
+        for ((at, from) in sharing) {
+            val d = shared[key(from.row, from.col)] ?: continue
+            formulas.text(d, 10, LE.u16(d, 8), at.first, at.second)?.let { formulaText[key(at.first, at.second)] = it }
+        }
+        for ((k, formula) in formulaText) {
+            val c = extras?.cells?.get(XlsxSheetPatcher.keyRow(k))?.get(XlsxSheetPatcher.keyCol(k)) ?: continue
+            extras.add(XlsxCell(c.row, c.col, c.kind, c.text, c.number, c.style, c.format, formula))
         }
         for (n in notes) {
             val text = XlsxParser.stripAuthorPrefix(commentTexts[n.objId].orEmpty(), n.author)
@@ -509,6 +620,7 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         }
         b.conditionalFormats.addAll(cfs.formats())
         b.date1904 = date1904
+        beforeBuild(b)
         return b.build()
     }
 
@@ -539,15 +651,5 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
             left--
         }
         return sb.toString()
-    }
-
-    private fun errorText(code: Int) = when (code) {
-        0x00 -> "#NULL!"
-        0x07 -> "#DIV/0!"
-        0x0F -> "#VALUE!"
-        0x17 -> "#REF!"
-        0x1D -> "#NAME?"
-        0x24 -> "#NUM!"
-        else -> "#N/A"
     }
 }

@@ -2,7 +2,7 @@ package com.officeviewer.model
 
 /** A spreadsheet workbook (XLSX or XLS), or a CSV or TSV file as one sheet. */
 class Workbook(
-    val format: OfficeFormat,
+    override val format: OfficeFormat,
     val sheets: List<Sheet>,
     val activeSheet: Int = 0,
 ) : OfficeDocument

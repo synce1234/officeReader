@@ -4,6 +4,7 @@ import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.XmlDom
+import com.officeviewer.model.SheetComment
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 
@@ -201,6 +202,17 @@ internal object XlsxCommentsPatcher {
         if (threadedTouched) threadedPart?.let { p -> threadedDoc?.let { out[p] = XmlDom.serialize(it) } }
         if (vmlTouched || (legacyRelId != null && vml != null)) vmlPart?.let { p -> vml?.let { out[p] = it.toByteArray(Charsets.UTF_8) } }
         return CommentsPatchResult(out, legacyRelId)
+    }
+
+    /** The notes of a new sheet and their VML shapes; [block] tells the shapes of one sheet from another's. */
+    fun create(comments: List<SheetComment>, block: Int): Pair<ByteArray, ByteArray> {
+        val doc = newCommentsDoc()
+        var vml = newVml(block)
+        for (c in comments) {
+            addNote(doc, XlsxSheetPatcher.cellRef(c.row, c.col), c.row, c.col, c.author, c.text)
+            vml = addNoteShape(vml, c.row, c.col)
+        }
+        return XmlDom.serialize(doc) to vml.toByteArray()
     }
 
     // ---------------------------------------------------------------------- comments.xml

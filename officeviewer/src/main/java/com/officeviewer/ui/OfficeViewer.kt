@@ -3,6 +3,7 @@ package com.officeviewer.ui
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalUriHandler
+import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -10,7 +11,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -51,6 +57,7 @@ import com.officeviewer.OfficeReadException
 import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.OfficeReader
 import com.officeviewer.model.OfficeDocument
+import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.Workbook
 import com.officeviewer.model.WordDocument
@@ -80,6 +87,22 @@ sealed interface OfficeLoadState {
 class PasswordRequest(val wrongPassword: Boolean, val submit: (String) -> Unit)
 
 /**
+ * What the prompt to edit an old file gets: the file, in format [from], is left as it is and a copy
+ * in format [to] is edited. Call [confirm] to go on ([isConverting] is true while the copy is made;
+ * [error] says why it could not be), or [cancel] to stay reading, also while converting.
+ */
+class ConvertRequest(
+    val from: OfficeFormat,
+    val to: OfficeFormat,
+    /** The file was opened with a password; the copy has none. */
+    val hasPassword: Boolean,
+    val isConverting: Boolean,
+    val error: Throwable?,
+    val confirm: () -> Unit,
+    val cancel: () -> Unit,
+)
+
+/**
  * Reads the Office file at [uri] in the background and shows it. While reading, [loading] gets
  * the share read so far (null while not known). A large workbook shows its first rows as soon as
  * they are read, with a thin progress bar on top until the rest is read. A password-protected file
@@ -89,6 +112,8 @@ class PasswordRequest(val wrongPassword: Boolean, val submit: (String) -> Unit)
  * A tapped hyperlink goes to its place in the document, or its address goes to [onLinkClick]
  * (by default it opens in the browser or the app that handles it).
  * A presentation shows each slide's speaker notes under it unless [showSlideNotes] is false.
+ * With [editState], the document can be edited. [convertPrompt] is shown when editing is turned on
+ * for a DOC, XLS or PPT file, which is edited as a copy in today's format.
  */
 @Composable
 fun OfficeViewer(
@@ -102,36 +127,11 @@ fun OfficeViewer(
     onLinkClick: ((url: String) -> Unit)? = null,
     showSlideNotes: Boolean = true,
     editState: OfficeEditState? = null,
+    convertPrompt: @Composable (ConvertRequest) -> Unit = { DefaultConvertPrompt(it) },
 ) {
     val context = LocalContext.current.applicationContext
-    var attempt by remember(uri) { mutableStateOf(PasswordAttempt()) }
-    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), uri, attempt, editState) {
-        value = OfficeLoadState.Loading()
-        if (editState == null) {
-            value = load({ value = it }) { OfficeReader.read(context, uri, attempt.password, it) }
-        } else {
-            editState.detach()
-            val result = loadEditable({ value = it }) { progress ->
-                val opened = OfficeReader.readEditable(context, uri, attempt.password, progress)
-                opened to SafeFileSaver.canWriteUri(context, uri)
-            }
-            if (result.opened != null) {
-                editState.attach(
-                    newSession = result.opened.session,
-                    file = null,
-                    uri = uri,
-                    fileName = result.opened.fileName,
-                    overwriteAllowed = result.writable,
-                    appCacheDir = context.cacheDir,
-                )
-            }
-            value = result.loadState
-        }
-    }
-    DisposableEffect(uri, editState) {
-        onDispose { editState?.detach() }
-    }
-    OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes, editState) { attempt = attempt.next(it) }
+    val source = remember(uri) { UriSource(context, uri) }
+    SourceViewer(source, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes, editState, convertPrompt)
 }
 
 /** Reads the Office file [file] in the background and shows it. See the Uri overload. */
@@ -147,38 +147,167 @@ fun OfficeViewer(
     onLinkClick: ((url: String) -> Unit)? = null,
     showSlideNotes: Boolean = true,
     editState: OfficeEditState? = null,
+    convertPrompt: @Composable (ConvertRequest) -> Unit = { DefaultConvertPrompt(it) },
 ) {
     val context = LocalContext.current.applicationContext
-    var attempt by remember(file) { mutableStateOf(PasswordAttempt()) }
-    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), file, attempt, editState) {
+    val source = remember(file) { FileSource(context, file) }
+    SourceViewer(source, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes, editState, convertPrompt)
+}
+
+/**
+ * Creates an empty document of [newDocument] (DOCX, XLSX or PPTX) and shows it with editing turned
+ * on. It is in no file until it is saved: [OfficeEditState.save] returns [SaveResult.NeedsSaveAs]
+ * the first time, for a system save dialog that suggests [fileName]. See the Uri overload.
+ */
+@Composable
+fun OfficeViewer(
+    newDocument: OfficeFormat,
+    editState: OfficeEditState,
+    modifier: Modifier = Modifier,
+    fileName: String = "Tài liệu mới.${newDocument.name.lowercase()}",
+    loading: @Composable (progress: Float?) -> Unit = { DefaultLoading(it) },
+    error: @Composable (Throwable) -> Unit = { DefaultError(it) },
+    findState: OfficeFindState? = null,
+    findBar: @Composable (OfficeFindState) -> Unit = { OfficeFindBar(it) },
+    onLinkClick: ((url: String) -> Unit)? = null,
+    showSlideNotes: Boolean = true,
+) {
+    val context = LocalContext.current.applicationContext
+    val source = remember(newDocument, fileName) { NewSource(context, newDocument, fileName) }
+    SourceViewer(source, modifier, loading, error, {}, findState, findBar, onLinkClick, showSlideNotes, editState) {}
+}
+
+/** Where a viewer's document comes from. Reading is blocking. */
+private abstract class DocumentSource(protected val context: Context) {
+    /** What saving writes back to; both null for a document in no file. */
+    open val file: File? get() = null
+    open val uri: Uri? get() = null
+    val workDir: File get() = File(context.cacheDir, "office_edit")
+
+    abstract fun read(password: String?, progress: ReadProgress): OfficeDocument
+    abstract fun readEditable(password: String?, progress: ReadProgress): OfficeReader.OpenedDocument
+    abstract fun canWrite(): Boolean
+
+    /** Opens a copy of an old file in today's format. */
+    abstract fun convert(password: String?): OfficeReader.OpenedDocument
+}
+
+private class UriSource(context: Context, override val uri: Uri) : DocumentSource(context) {
+    override fun read(password: String?, progress: ReadProgress) = OfficeReader.read(context, uri, password, progress)
+    override fun readEditable(password: String?, progress: ReadProgress) = OfficeReader.readEditable(context, uri, password, progress)
+    override fun canWrite() = SafeFileSaver.canWriteUri(context, uri)
+    override fun convert(password: String?) = OfficeReader.convertEditable(context, uri, password)
+}
+
+private class FileSource(context: Context, override val file: File) : DocumentSource(context) {
+    override fun read(password: String?, progress: ReadProgress) = OfficeReader.read(file, password, progress)
+    override fun readEditable(password: String?, progress: ReadProgress) = OfficeReader.readEditable(file, password, progress, workDir)
+    override fun canWrite() = file.canWrite()
+    override fun convert(password: String?) = OfficeReader.convertEditable(file, password, workDir)
+}
+
+private class NewSource(context: Context, val format: OfficeFormat, val name: String) : DocumentSource(context) {
+    override fun read(password: String?, progress: ReadProgress) = throw UnsupportedOperationException()
+    override fun readEditable(password: String?, progress: ReadProgress) = OfficeReader.blankEditable(format, workDir, name)
+    override fun canWrite() = false
+    override fun convert(password: String?) = throw UnsupportedOperationException()
+}
+
+@Composable
+private fun SourceViewer(
+    source: DocumentSource,
+    modifier: Modifier,
+    loading: @Composable (Float?) -> Unit,
+    error: @Composable (Throwable) -> Unit,
+    passwordPrompt: @Composable (PasswordRequest) -> Unit,
+    findState: OfficeFindState?,
+    findBar: @Composable (OfficeFindState) -> Unit,
+    onLinkClick: ((String) -> Unit)?,
+    showSlideNotes: Boolean,
+    editState: OfficeEditState?,
+    convertPrompt: @Composable (ConvertRequest) -> Unit,
+) {
+    var attempt by remember(source) { mutableStateOf(PasswordAttempt()) }
+    val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), source, attempt, editState) {
         value = OfficeLoadState.Loading()
         if (editState == null) {
-            value = load({ value = it }) { OfficeReader.read(file, attempt.password, it) }
+            value = load({ value = it }) { source.read(attempt.password, it) }
         } else {
             editState.detach()
-            val result = loadEditable({ value = it }) { progress ->
-                val workDir = File(context.cacheDir, "office_edit")
-                val opened = OfficeReader.readEditable(file, attempt.password, progress, workDir)
-                opened to file.canWrite()
-            }
+            val result = loadEditable({ value = it }) { progress -> source.readEditable(attempt.password, progress) to source.canWrite() }
             if (result.opened != null) {
                 editState.attach(
                     newSession = result.opened.session,
-                    file = file,
-                    uri = null,
+                    file = source.file,
+                    uri = source.uri,
                     fileName = result.opened.fileName,
                     overwriteAllowed = result.writable,
-                    appCacheDir = context.cacheDir,
+                    appCacheDir = source.workDir.parentFile,
+                    legacy = result.opened.session == null && result.opened.document.format.isLegacy,
                 )
+                if (source is NewSource) editState.enabled = true
             }
             value = result.loadState
         }
     }
-    DisposableEffect(file, editState) {
+    DisposableEffect(source, editState) {
         onDispose { editState?.detach() }
     }
     OfficeViewerContent(state, modifier, loading, error, passwordPrompt, findState, findBar, onLinkClick, showSlideNotes, editState) { attempt = attempt.next(it) }
+
+    val old = (state as? OfficeLoadState.Loaded)?.document?.format
+    if (editState != null && old != null && editState.needsConversion && editState.enabled) {
+        Conversion(source, attempt.password, old, editState, convertPrompt)
+    }
 }
+
+/** Asks to edit a copy of an old file, then makes it and hands it to [editState]. Leaving stops it. */
+@Composable
+private fun Conversion(
+    source: DocumentSource,
+    password: String?,
+    format: OfficeFormat,
+    editState: OfficeEditState,
+    prompt: @Composable (ConvertRequest) -> Unit,
+) {
+    var confirmed by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<Throwable?>(null) }
+    LaunchedEffect(confirmed) {
+        if (!confirmed) return@LaunchedEffect
+        val result = loadEditable({}) { source.convert(password) to false }
+        val opened = result.opened
+        if (opened?.session != null) {
+            editState.attach(opened.session, null, null, opened.fileName, false, source.workDir.parentFile)
+        } else {
+            failure = (result.loadState as? OfficeLoadState.Failed)?.error ?: IllegalStateException("The copy cannot be edited")
+            confirmed = false
+        }
+    }
+    prompt(
+        ConvertRequest(
+            from = format,
+            to = format.modern,
+            hasPassword = password != null,
+            isConverting = confirmed,
+            error = failure,
+            confirm = {
+                failure = null
+                confirmed = true
+            },
+            cancel = { editState.enabled = false },
+        ),
+    )
+}
+
+private val OfficeFormat.modern: OfficeFormat
+    get() = when (this) {
+        OfficeFormat.DOC -> OfficeFormat.DOCX
+        OfficeFormat.XLS -> OfficeFormat.XLSX
+        OfficeFormat.PPT -> OfficeFormat.PPTX
+        else -> this
+    }
+
+private val OfficeFormat.isLegacy: Boolean get() = modern != this
 
 private class EditableLoadResult(
     val loadState: OfficeLoadState,
@@ -389,6 +518,43 @@ private fun DefaultError(e: Throwable) {
             modifier = Modifier.padding(top = 8.dp),
         )
     }
+}
+
+@Composable
+private fun DefaultConvertPrompt(request: ConvertRequest) {
+    val from = ".${request.from.name.lowercase()}"
+    val to = ".${request.to.name.lowercase()}"
+    AlertDialog(
+        // A tap outside does not stop a conversion; the back key and the button do.
+        onDismissRequest = request.cancel,
+        properties = DialogProperties(dismissOnClickOutside = !request.isConverting),
+        title = { Text("Chỉnh sửa bản sao $to") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Tệp định dạng cũ $from sẽ được lưu thành bản sao $to để chỉnh sửa. Tệp gốc được giữ nguyên.")
+                val left = when (request.from) {
+                    OfficeFormat.XLS -> "Biểu đồ, hình vẽ trên trang tính và macro"
+                    else -> "Biểu đồ, SmartArt và macro"
+                }
+                Text("$left không được chuyển sang bản sao.", modifier = Modifier.padding(top = 8.dp))
+                if (request.hasPassword) Text("Bản sao sẽ không có mật khẩu.", modifier = Modifier.padding(top = 8.dp))
+                if (request.isConverting) LinearProgressIndicator(Modifier.padding(top = 16.dp).fillMaxWidth())
+                request.error?.let {
+                    Text(
+                        "Không chuyển đổi được: " + OfficeErrorText.describe(it).detail,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = request.confirm, enabled = !request.isConverting) {
+                Text(if (request.isConverting) "Đang chuyển đổi…" else "Tạo bản sao")
+            }
+        },
+        dismissButton = { TextButton(onClick = request.cancel) { Text("Huỷ") } },
+    )
 }
 
 @Composable

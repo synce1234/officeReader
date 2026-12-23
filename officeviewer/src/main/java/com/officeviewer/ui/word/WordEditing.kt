@@ -806,6 +806,11 @@ internal fun textAt(page: Page, x: Float, y: Float, slop: Float): TextOp? {
     return best
 }
 
+/** For a tap at height [y] in the space under all text that can be edited on [page]: the last of that text. */
+internal fun lastTextAbove(page: Page, y: Float): TextOp? =
+    page.ops.filter { it is TextOp && it.source != null }.maxByOrNull { boxOf(it as TextOp).bottom }
+        ?.let { it as TextOp }?.takeIf { boxOf(it).bottom < y }
+
 /** The box of paragraph [id] on [page], if it is there. */
 internal fun paragraphBox(page: Page, id: Int): Rect? =
     page.ops.filter { it is TextOp && it.source == id }.map { boxOf(it as TextOp) }

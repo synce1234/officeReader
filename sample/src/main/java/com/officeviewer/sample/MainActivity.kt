@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -42,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.officeviewer.model.OfficeFormat
 import com.officeviewer.ui.OfficeEditState
 import com.officeviewer.ui.OfficeFindState
 import com.officeviewer.ui.OfficeViewer
@@ -72,8 +75,8 @@ private class CreateDocumentWithMime : ActivityResultContract<Pair<String, Strin
         if (resultCode == Activity.RESULT_OK) intent?.data else null
 }
 
-/** A document to show: a picked or shared [uri], or a bundled sample [file]. */
-private data class Opened(val name: String, val uri: Uri? = null, val file: File? = null)
+/** A document to show: a picked or shared [uri], a bundled sample [file], or a [new] empty one. */
+private class Opened(val name: String, val uri: Uri? = null, val file: File? = null, val new: OfficeFormat? = null)
 
 class MainActivity : ComponentActivity() {
     private var opened by mutableStateOf<Opened?>(null)
@@ -89,6 +92,7 @@ class MainActivity : ComponentActivity() {
                     samples = remember { assets.list("samples")?.sorted().orEmpty() },
                     onOpenUri = { opened = Opened(displayName(it), uri = it) },
                     onOpenSample = { opened = Opened(it, file = copySample(it)) },
+                    onNew = { opened = Opened("Tài liệu mới.${it.name.lowercase()}", new = it) },
                     onClose = { opened = null },
                 )
             }
@@ -129,6 +133,7 @@ private fun App(
     samples: List<String>,
     onOpenUri: (Uri) -> Unit,
     onOpenSample: (String) -> Unit,
+    onNew: (OfficeFormat) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -218,7 +223,7 @@ private fun App(
         topBar = {
             TopAppBar(
                 title = {
-                    val label = opened?.let { if (edit.isDirty) "• ${it.name}" else it.name } ?: "Office Viewer"
+                    val label = opened?.let { (if (edit.isDirty) "• " else "") + (edit.suggestedFileName ?: it.name) } ?: "Office Viewer"
                     Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 navigationIcon = {
@@ -228,10 +233,10 @@ private fun App(
                     if (opened != null && edit.isEditable && edit.enabled) {
                         TextButton(onClick = { edit.undo() }, enabled = edit.canUndo) { Text("↶") }
                         TextButton(onClick = { edit.redo() }, enabled = edit.canRedo) { Text("↷") }
-                        TextButton(onClick = { launchSave() }, enabled = !edit.isSaving && edit.isDirty) { Text("Lưu") }
+                        TextButton(onClick = { launchSave() }, enabled = !edit.isSaving && (edit.isDirty || !edit.hasFile)) { Text("Lưu") }
                         TextButton(onClick = { edit.enabled = false }) { Text("Xong") }
                     } else {
-                        if (opened != null && edit.isEditable) {
+                        if (opened != null && (edit.isEditable || edit.needsConversion)) {
                             TextButton(onClick = {
                                 find.close()
                                 edit.enabled = true
@@ -250,16 +255,29 @@ private fun App(
         when {
             opened?.uri != null -> OfficeViewer(opened.uri, modifier, findState = find, editState = edit)
             opened?.file != null -> OfficeViewer(opened.file, modifier, findState = find, editState = edit)
-            else -> Home(samples, modifier, onPick = { picker.launch(MIME_TYPES) }, onOpenSample = onOpenSample)
+            opened?.new != null -> OfficeViewer(opened.new, edit, modifier, fileName = opened.name, findState = find)
+            else -> Home(samples, modifier, onPick = { picker.launch(MIME_TYPES) }, onOpenSample = onOpenSample, onNew = onNew)
         }
     }
 }
 
 @Composable
-private fun Home(samples: List<String>, modifier: Modifier, onPick: () -> Unit, onOpenSample: (String) -> Unit) {
+private fun Home(
+    samples: List<String>,
+    modifier: Modifier,
+    onPick: () -> Unit,
+    onOpenSample: (String) -> Unit,
+    onNew: (OfficeFormat) -> Unit,
+) {
     Column(modifier) {
         Button(onClick = onPick, modifier = Modifier.padding(16.dp).fillMaxWidth()) {
             Text("Chọn tệp Word, Excel hoặc PowerPoint")
+        }
+        Text("Tạo tệp mới", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp))
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, format) in listOf("Word" to OfficeFormat.DOCX, "Excel" to OfficeFormat.XLSX, "PowerPoint" to OfficeFormat.PPTX)) {
+                OutlinedButton(onClick = { onNew(format) }) { Text(label) }
+            }
         }
         if (samples.isNotEmpty()) {
             Text(

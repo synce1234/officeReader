@@ -613,5 +613,6 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
 
     override fun close() {
         pkg.close()
+        workingFile.delete()
     }
 }

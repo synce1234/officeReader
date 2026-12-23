@@ -29,6 +29,8 @@ import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordComment
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordListLevel
+import com.officeviewer.model.WordListRef
 import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
@@ -93,7 +95,7 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
             OfficeFormat.DOC, readPage(), blocks,
             header = header, footer = footer,
             footnotes = footnotes.notes, endnotes = endnotes.notes, comments = comments.list,
-        )
+        ).also { it.lists = lists.all() }
     }
 
     private var text = CharArray(0)
@@ -656,6 +658,34 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
             return byLsid[lsid]?.getOrNull(ilvl)
         }
 
+        fun ref(ilfo: Int, ilvl: Int): WordListRef? = lfoLsid.getOrNull(ilfo - 1)?.let { WordListRef(it, ilfo, ilvl) }
+
+        /** Every list, for writing the document in another format. */
+        fun all(): Map<Int, List<WordListLevel>> = byLsid.mapValues { (_, levels) ->
+            levels.map { l ->
+                val bullet = l.nfc == 23
+                val pap = applyPap(PapState(), l.papx).props
+                WordListLevel(
+                    start = l.start,
+                    format = if (bullet) "bullet" else if (l.nfc == 255) "none" else NFC[l.nfc] ?: "decimal",
+                    text = buildString {
+                        for (ch in l.text) when {
+                            bullet -> append(if (ch.code in 0xF000..0xF0FF) DocxParser.symbolChar(ch.code) else ch)
+                            ch.code < 9 -> append('%').append(ch.code + 1)
+                            else -> append(ch)
+                        }
+                    },
+                    suffix = when (l.follow) {
+                        1 -> "space"
+                        2 -> "nothing"
+                        else -> "tab"
+                    },
+                    indentLeftPt = pap.indentLeftPt,
+                    firstLinePt = pap.firstLinePt,
+                )
+            }
+        }
+
         fun label(ilfo: Int, ilvl: Int): String? {
             val lsid = lfoLsid.getOrNull(ilfo - 1) ?: return null
             val levels = byLsid[lsid] ?: return null
@@ -829,6 +859,9 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
                 label = lists.label(state.ilfo, state.ilvl)
             }
             val paras = inlines(start, end, styles.chp(run?.istd ?: 0), props, label)
+            // Styles 1 to 9 are always the headings.
+            run?.istd?.takeIf { it in 1..9 }?.let { level -> paras.forEach { it.heading = level } }
+            if (label != null) paras.first().list = lists.ref(state.ilfo, state.ilvl)
             if (inTable) cellBlocks.addAll(paras) else out.addAll(paras)
             if (inTable && isCellEnd) {
                 rowCells.add(cellBlocks)

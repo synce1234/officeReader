@@ -2,7 +2,7 @@ package com.officeviewer.model
 
 /** A presentation (PPTX or PPT). Geometry is in EMU (914400 per inch, 12700 per point). */
 class Presentation(
-    val format: OfficeFormat,
+    override val format: OfficeFormat,
     val widthEmu: Float,
     val heightEmu: Float,
     val slides: List<Slide>,
@@ -38,6 +38,9 @@ class ShapeElement(
 ) : SlideElement {
     /** Where the shape comes from in the source file, for editing; null for formats that cannot be edited. */
     internal var source: SlideSource? = null
+
+    /** The text is the slide's title. Set by readers of formats that are converted to be edited. */
+    internal var isTitle: Boolean = false
 }
 
 class PictureElement(

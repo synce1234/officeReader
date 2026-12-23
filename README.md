@@ -150,6 +150,54 @@ OfficeReader.read(file, progress = object : ReadProgress {
 })
 ```
 
+## Chỉnh sửa, tạo mới và chuyển đổi
+
+Truyền `editState` để sửa được DOCX, XLSX, PPTX, CSV và TSV. Không truyền thì trình xem chỉ đọc.
+
+```kotlin
+val edit = rememberOfficeEditState(enabled = false)
+OfficeViewer(uri, editState = edit)
+
+edit.enabled = true                 // bật chế độ sửa
+when (edit.save(context)) {         // gọi trong coroutine
+    SaveResult.Saved -> …
+    SaveResult.NeedsSaveAs -> …     // mở hộp thoại CreateDocument với edit.suggestedMimeType và
+                                    // edit.suggestedFileName, rồi gọi edit.saveAs(context, uri)
+    is SaveResult.Failed -> …
+}
+```
+
+### Tệp DOC, XLS, PPT cũ
+
+Tệp cũ được sửa trên một bản sao `.docx`, `.xlsx` hoặc `.pptx`; tệp gốc không bao giờ bị ghi. Khi `edit.enabled` bật lên
+với tệp cũ (`edit.needsConversion`), trình xem hiện hộp thoại báo trước, và chỉ chuyển sang bản sao khi người dùng đồng ý.
+Nếu `editState` tạo ra với `enabled = true` (mặc định) thì hộp thoại hiện ngay khi mở tệp cũ. Lần lưu đầu tiên luôn trả về
+`NeedsSaveAs`. Muốn tự làm hộp thoại thì truyền `convertPrompt`:
+
+```kotlin
+OfficeViewer(uri, editState = edit, convertPrompt = { request ->
+    // request.from, request.to, request.hasPassword, request.isConverting, request.error
+    // gọi request.confirm() để tạo bản sao, request.cancel() để ở lại chế độ đọc
+})
+```
+
+Chuyển đổi không cần giao diện (gọi ở luồng nền): `OfficeWriter.convert(source, target, password)`.
+
+Bản sao giữ chữ và định dạng, danh sách, bảng, ảnh, chú thích, bình luận, đầu/chân trang (Word); giá trị, công thức, định dạng
+số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Không giữ:
+biểu đồ, SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS, mật khẩu. Công thức mảng và công thức
+trỏ sang tệp khác thành giá trị; ảnh đặt nổi trong DOC thành ảnh cùng dòng chữ; hình trang trí của slide master thành hình
+trên từng slide.
+
+### Tạo tệp mới
+
+```kotlin
+OfficeViewer(newDocument = OfficeFormat.DOCX, editState = edit)   // hoặc XLSX, PPTX
+```
+
+Tài liệu trắng mở thẳng vào chế độ sửa và chưa nằm trong tệp nào (`edit.hasFile` là `false`) cho tới khi lưu. Để ghi một tệp
+trắng ra đĩa: `OfficeWriter.createBlank(OfficeFormat.XLSX, file)`.
+
 ## Phông chữ
 
 Android không có sẵn Calibri, Cambria, Times New Roman… Thư viện thay bằng phông gần nhất và chỉnh độ rộng chữ

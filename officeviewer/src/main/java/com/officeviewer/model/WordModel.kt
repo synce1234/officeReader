@@ -2,7 +2,7 @@ package com.officeviewer.model
 
 /** A word-processing document (DOCX or DOC). */
 class WordDocument(
-    val format: OfficeFormat,
+    override val format: OfficeFormat,
     val page: PageSetup,
     val blocks: List<WordBlock>,
     val header: List<WordBlock> = emptyList(),
@@ -14,7 +14,24 @@ class WordDocument(
     val endnotes: List<WordNote> = emptyList(),
     /** Comments in the order the text refers to them. */
     val comments: List<WordComment> = emptyList(),
-) : OfficeDocument
+) : OfficeDocument {
+    /** For writing the document in another format: the levels of each list paragraphs are in (see [WordParagraph.list]). */
+    internal var lists: Map<Int, List<WordListLevel>> = emptyMap()
+}
+
+/** One level of a list. In [text], "%1" to "%9" stand for the numbers of the levels; [format] is a name DOCX has for it. */
+internal class WordListLevel(
+    val start: Int,
+    val format: String,
+    val text: String,
+    /** What follows the label: tab, space or nothing. */
+    val suffix: String,
+    val indentLeftPt: Float,
+    val firstLinePt: Float,
+)
+
+/** A paragraph's place in [WordDocument.lists]: at [level] of [list], by the file's [use]th reference to a list. */
+internal class WordListRef(val list: Int, val use: Int, val level: Int)
 
 /** The text of one footnote or endnote. Its first paragraph starts with the note's mark. */
 class WordNote(val blocks: List<WordBlock>)
@@ -57,7 +74,11 @@ class WordParagraph(
     val bookmarks: List<String> = emptyList(),
     /** In an editing session, identifies the paragraph of the file this was read from; null when it cannot be edited. */
     val source: Int? = null,
-) : WordBlock
+) : WordBlock {
+    /** The level of a heading, 0 for other text. Set, like [list], by readers of formats that are converted to be edited. */
+    internal var heading: Int = 0
+    internal var list: WordListRef? = null
+}
 
 class WordTable(
     val rows: List<WordTableRow>,

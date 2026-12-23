@@ -50,6 +50,9 @@ sealed interface SaveResult {
  * When not passed to [OfficeViewer], the viewer stays strictly read-only with zero extra memory or
  * temporary files. When passed, supported formats (CSV, TSV, XLSX, PPTX and DOCX) expose editing,
  * multi-step Undo/Redo, dirty tracking against the last save point, and safe staged saving.
+ *
+ * DOC, XLS and PPT files cannot be written: turning on [enabled] for one ([needsConversion]) asks
+ * the user first, then goes on with a DOCX, XLSX or PPTX copy that is saved as a new file.
  */
 @Stable
 class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
@@ -61,6 +64,20 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     /** Whether the currently loaded document supports editing. */
     var isEditable by mutableStateOf(false)
+        internal set
+
+    /**
+     * True for an open DOC, XLS or PPT file: setting [enabled] shows the viewer's prompt to edit a
+     * copy in today's format. [isEditable] turns true once the user agrees and the copy is ready.
+     */
+    var needsConversion by mutableStateOf(false)
+        internal set
+
+    /**
+     * False while the document being edited is in no file of the user's yet: a new document, or the
+     * copy of an old one. [save] then returns [SaveResult.NeedsSaveAs], also when nothing was edited.
+     */
+    var hasFile by mutableStateOf(false)
         internal set
 
     /** True when the document differs from the last saved version. */
@@ -193,6 +210,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
             if (result is SaveResult.Saved) {
                 targetUri = uri
                 targetFile = null
+                hasFile = true
                 canOverwrite = true
                 history.markSaved()
                 syncHistory()
@@ -216,6 +234,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
             if (result is SaveResult.Saved) {
                 targetFile = file
                 targetUri = null
+                hasFile = true
                 canOverwrite = true
                 history.markSaved()
                 syncHistory()
@@ -410,6 +429,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         fileName: String?,
         overwriteAllowed: Boolean,
         appCacheDir: File?,
+        legacy: Boolean = false,
     ) {
         if (session === newSession && targetFile == file && targetUri == uri) return
         session?.close()
@@ -420,6 +440,8 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         history.clear()
         document = newSession?.document
         isEditable = newSession != null
+        needsConversion = legacy
+        hasFile = file != null || uri != null
         format = newSession?.format
         suggestedFileName = fileName
         suggestedMimeType = newSession?.suggestedMimeType
@@ -436,6 +458,8 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         history.clear()
         document = null
         isEditable = false
+        needsConversion = false
+        hasFile = false
         format = null
         suggestedFileName = null
         suggestedMimeType = null

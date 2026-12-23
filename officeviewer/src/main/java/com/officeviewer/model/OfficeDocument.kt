@@ -4,7 +4,10 @@ package com.officeviewer.model
  * A parsed Office file. Colors are ARGB ints, lengths are in points (1/72 inch)
  * unless the name says otherwise (presentation geometry is in EMU).
  */
-sealed interface OfficeDocument
+sealed interface OfficeDocument {
+    /** The format the file was in. */
+    val format: OfficeFormat
+}
 
 enum class OfficeFormat {
     DOCX, DOC, XLSX, XLS, PPTX, PPT,

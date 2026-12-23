@@ -480,7 +480,11 @@ private fun PageView(
                 val slop = TAP_SLOP_DP * density / s
                 editing?.let { e ->
                     // While editing, a tap edits the text under it instead of following a link.
-                    val op = textAt(page, px, py, slop) ?: return@tapWhere false
+                    val op = textAt(page, px, py, slop) ?: lastTextAbove(page, py)?.let { last ->
+                        val text = last.layout.layoutInput.text.text
+                        e.openAt(last.source, text, text.length)
+                        return@tapWhere true
+                    } ?: return@tapWhere false
                     val offset = op.layout.getOffsetForPosition(Offset((px - op.x) * U, (py - op.y) * U))
                     e.openAt(op.source, op.layout.layoutInput.text.text, offset)
                     return@tapWhere true

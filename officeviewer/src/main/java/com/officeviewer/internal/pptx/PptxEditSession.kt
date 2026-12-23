@@ -420,6 +420,7 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
 
     override fun close() {
         pkg.close()
+        workingFile.delete()
     }
 
     /** Every part the current edits change or add. */
@@ -694,7 +695,7 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
     private fun originalRelTarget(part: String, type: String): String? =
         baseRels(part).firstOrNull { it.type == type && !it.external }?.target
 
-    private companion object {
+    internal companion object {
         /** A picture put on a slide takes up to this much of its width and height. */
         const val PICTURE_SHARE = 0.6f
 
