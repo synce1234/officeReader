@@ -113,6 +113,8 @@ internal data class TextOp(
     val tabs: Set<Int> = emptySet(),
     /** Part of a header or footer, which every page repeats. */
     val repeated: Boolean = false,
+    /** The paragraph of the file these lines are of; see [WordParagraph.source]. */
+    val source: Int? = null,
 ) : PageOp {
     override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
 }
@@ -161,6 +163,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val tabs: Set<Int> = emptySet(),
         /** Footnotes referred to: the line of each reference and the note's index. */
         val notes: List<Pair<Int, Int>> = emptyList(),
+        val source: Int? = null,
     ) {
         val lineCount get() = layout.lineCount
 
@@ -187,6 +190,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 comments = comments,
                 bookmarks = if (fromLine == 0) bookmarks else emptyList(),
                 tabs = tabs,
+                source = source,
             )
         }
     }
@@ -590,33 +594,6 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val diagram: Diagram? = null,
     ) : Slot
 
-    private fun spanStyle(rp: RunProps): SpanStyle {
-        val font = OfficeFonts.resolve(rp.fontFamily)
-        // Links to hidden bookmarks (a table of contents, cross references) look like the text around them, as in Word.
-        val link = rp.link
-        val linkLook = link != null && !(link is LinkTarget.Bookmark && link.name.startsWith("_"))
-        val scripted = rp.vertAlign != VertAlign.BASELINE
-        val decorations = listOfNotNull(
-            if (rp.underline || linkLook) TextDecoration.Underline else null,
-            if (rp.strike) TextDecoration.LineThrough else null,
-        )
-        return SpanStyle(
-            color = Color(rp.color ?: if (linkLook) LINK_BLUE else BLACK),
-            fontSize = (if (scripted) rp.sizePt * 0.65f else rp.sizePt).sp,
-            fontWeight = if (rp.bold) FontWeight.Bold else FontWeight.Normal,
-            fontStyle = if (rp.italic) FontStyle.Italic else FontStyle.Normal,
-            fontFamily = font.family,
-            textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
-            background = rp.highlight?.let { Color(it) } ?: Color.Unspecified,
-            baselineShift = when (rp.vertAlign) {
-                VertAlign.SUPERSCRIPT -> BaselineShift.Superscript
-                VertAlign.SUBSCRIPT -> BaselineShift.Subscript
-                VertAlign.BASELINE -> null
-            },
-            textGeometricTransform = if (font.scaleX != 1f) TextGeometricTransform(scaleX = font.scaleX) else null,
-        )
-    }
-
     private fun measure(p: WordParagraph, width: Float): Para {
         val props = p.props
         val b = AnnotatedString.Builder()
@@ -783,7 +760,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         }
         val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
         val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)) to i }
-        return Para(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines)
+        return Para(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source)
     }
 
     /** The first tab stop after [x] (points from the content's left edge). */
@@ -807,4 +784,32 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         /** Height of the band holding the rule above footnotes and endnotes: one line of 11pt text. */
         const val SEPARATOR_H = 13f
     }
+}
+
+/** How text with [rp] looks, with sizes in points given as sp. */
+internal fun spanStyle(rp: RunProps): SpanStyle {
+    val font = OfficeFonts.resolve(rp.fontFamily)
+    // Links to hidden bookmarks (a table of contents, cross references) look like the text around them, as in Word.
+    val link = rp.link
+    val linkLook = link != null && !(link is LinkTarget.Bookmark && link.name.startsWith("_"))
+    val scripted = rp.vertAlign != VertAlign.BASELINE
+    val decorations = listOfNotNull(
+        if (rp.underline || linkLook) TextDecoration.Underline else null,
+        if (rp.strike) TextDecoration.LineThrough else null,
+    )
+    return SpanStyle(
+        color = Color(rp.color ?: if (linkLook) WordLayoutEngine.LINK_BLUE else WordLayoutEngine.BLACK),
+        fontSize = (if (scripted) rp.sizePt * 0.65f else rp.sizePt).sp,
+        fontWeight = if (rp.bold) FontWeight.Bold else FontWeight.Normal,
+        fontStyle = if (rp.italic) FontStyle.Italic else FontStyle.Normal,
+        fontFamily = font.family,
+        textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
+        background = rp.highlight?.let { Color(it) } ?: Color.Unspecified,
+        baselineShift = when (rp.vertAlign) {
+            VertAlign.SUPERSCRIPT -> BaselineShift.Superscript
+            VertAlign.SUBSCRIPT -> BaselineShift.Subscript
+            VertAlign.BASELINE -> null
+        },
+        textGeometricTransform = if (font.scaleX != 1f) TextGeometricTransform(scaleX = font.scaleX) else null,
+    )
 }

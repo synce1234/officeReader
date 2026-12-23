@@ -26,6 +26,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.officeviewer.ui.OfficeEditState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -92,9 +97,30 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
-/** Shows a Word document as pages, like Word's print layout. */
+/**
+ * Shows a Word document as pages, like Word's print layout. While [edit] is on, a tapped paragraph
+ * opens in an editor over the page, and the document can be shown as one flow of text to edit in place.
+ */
 @Composable
-internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: OfficeFindState? = null) {
+internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: OfficeFindState? = null, edit: OfficeEditState? = null) {
+    val pagesState = rememberLazyListState()
+    val editor = edit?.takeIf { it.wordSession != null }?.let { rememberWordEditor(it) }
+    if (editor == null || !edit.enabled) {
+        WordPages(doc, modifier, find, pagesState, null)
+        return
+    }
+    Column(modifier) {
+        WordModeBar(editor)
+        if (editor.flow) {
+            WordFlowEditor(doc, editor, Modifier.weight(1f).fillMaxWidth())
+        } else {
+            WordPages(doc, Modifier.weight(1f).fillMaxWidth(), find, pagesState, editor)
+        }
+    }
+}
+
+@Composable
+private fun WordPages(doc: WordDocument, modifier: Modifier, find: OfficeFindState?, state: LazyListState, editor: WordEditor?) {
     val resolver = LocalFontFamilyResolver.current
     val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
     val diagrams = remember(resolver, charts) { DiagramPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), charts) }
@@ -103,7 +129,6 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
             WordLayoutEngine(doc, TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).layout()
         }
     }
-    val state = rememberLazyListState()
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val padPx = with(LocalDensity.current) { PAGE_GAP.toPx() }
 
@@ -128,6 +153,13 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
     LaunchedEffect(matches, current) {
         val m = matches.getOrNull(current) ?: return@LaunchedEffect
         scrollTo(m.page, m.rects[0].top)
+    }
+
+    // Editing: bring the paragraph being edited above the editor and the keyboard.
+    val active = editor?.active
+    LaunchedEffect(active, pages != null) {
+        val (page, y) = active?.let { id -> pages?.let { paragraphAt(it, id) } } ?: return@LaunchedEffect
+        scrollTo(page, y)
     }
 
     // Comments: tapping highlighted text opens a card with its comments.
@@ -242,11 +274,12 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
                             selection = selection,
                             zoomed = zoomed,
                             handleRadius = { handleRadius / zoom.scale },
+                            editor = editor,
                             modifier = Modifier.onGloballyPositioned { places.set(i, it) },
                         )
                     }
                 }
-                if (openComments == null) {
+                if (openComments == null && active == null) {
                     val pageNum by remember(state) { derivedStateOf { state.firstVisibleItemIndex + 1 } }
                     Text(
                         text = "$pageNum / ${list.size}",
@@ -260,6 +293,10 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
                     )
                 }
             }
+        }
+        if (editor != null) {
+            WordEditorPanel(editor, Modifier.align(Alignment.BottomCenter).imePadding())
+            WordNotice(editor, Modifier.align(Alignment.TopCenter))
         }
         val items = openComments?.mapNotNull { doc.comments.getOrNull(it) }.orEmpty()
         if (items.isNotEmpty()) {
@@ -406,6 +443,7 @@ private fun PageView(
     selection: WordSelection?,
     zoomed: Boolean,
     handleRadius: () -> Float,
+    editor: WordEditor?,
     modifier: Modifier,
 ) {
     val page = pages[index]
@@ -413,6 +451,8 @@ private fun PageView(
     val follow by rememberUpdatedState(onLink)
     val showComment by rememberUpdatedState(onComment)
     val activeNow by rememberUpdatedState(activeComments)
+    val editing by rememberUpdatedState(editor)
+    val outline = editor?.active?.let { id -> remember(page, id) { paragraphBox(page, id) } }
     val pageLayer = rememberGraphicsLayer()
     val comments = remember(page) { commentBoxes(page) }
     val selected = remember(pages, index, selection) { selection?.let { selectionPaths(pages, it, index) }.orEmpty() }
@@ -428,6 +468,13 @@ private fun PageView(
                 val px = pos.x / s
                 val py = pos.y / s
                 val slop = TAP_SLOP_DP * density / s
+                editing?.let { e ->
+                    // While editing, a tap edits the text under it instead of following a link.
+                    val op = textAt(page, px, py, slop) ?: return@tapWhere false
+                    val offset = op.layout.getOffsetForPosition(Offset((px - op.x) * U, (py - op.y) * U))
+                    e.openAt(op.source, op.layout.layoutInput.text.text, offset)
+                    return@tapWhere true
+                }
                 linkAt(page, px, py, slop)?.let { follow(it); return@tapWhere true }
                 commentsAt(page, px, py, slop)?.let { showComment(it); return@tapWhere true }
                 if (activeNow != null) {
@@ -451,6 +498,15 @@ private fun PageView(
                 }
                 onDrawBehind {
                     drawLayer(pageLayer)
+                    outline?.let { r ->
+                        val pad = 3f
+                        drawRect(
+                            WORD_ACCENT,
+                            Offset((r.left - pad) * s, (r.top - pad) * s),
+                            Size((r.width + 2 * pad) * s, (r.height + 2 * pad) * s),
+                            style = Stroke(1.5.dp.toPx()),
+                        )
+                    }
                     if (comments.isNotEmpty() || marks.isNotEmpty() || currentMarks.isNotEmpty() || selected.isNotEmpty() || handles.isNotEmpty()) {
                         scale(s, s, pivot = Offset.Zero) {
                             for ((ids, rects) in comments) {

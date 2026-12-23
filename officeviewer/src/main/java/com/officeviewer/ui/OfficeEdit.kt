@@ -15,6 +15,8 @@ import com.officeviewer.internal.edit.SafeFileSaver
 import com.officeviewer.internal.edit.SheetEditSession
 import com.officeviewer.internal.edit.SlideEditSession
 import com.officeviewer.internal.edit.UndoStack
+import com.officeviewer.internal.edit.WordEdit
+import com.officeviewer.internal.edit.WordEditSession
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
@@ -39,7 +41,7 @@ sealed interface SaveResult {
  * Optional editing session attached to [OfficeViewer].
  *
  * When not passed to [OfficeViewer], the viewer stays strictly read-only with zero extra memory or
- * temporary files. When passed, supported formats (CSV, TSV, XLSX and PPTX) expose editing,
+ * temporary files. When passed, supported formats (CSV, TSV, XLSX, PPTX and DOCX) expose editing,
  * multi-step Undo/Redo, dirty tracking against the last save point, and safe staged saving.
  */
 @Stable
@@ -101,6 +103,11 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     internal val slideSession: SlideEditSession? get() = session as? SlideEditSession
 
+    internal val wordSession: WordEditSession? get() = session as? WordEditSession
+
+    /** Applies text still only in an open editor, so an undo or redo starts from what the user sees. */
+    internal var beforeUndoHook: (() -> Unit)? = null
+
     /** Flushes any active inline editor (e.g. uncommitted Formula Bar text) right before saving. */
     internal var beforeSaveHook: (() -> Unit)? = null
 
@@ -111,6 +118,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     fun undo(): Boolean {
         val s = session ?: return false
+        beforeUndoHook?.invoke()
         if (!history.undo()) return false
         document = s.document
         revision++
@@ -120,6 +128,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     fun redo(): Boolean {
         val s = session ?: return false
+        beforeUndoHook?.invoke()
         if (!history.redo()) return false
         document = s.document
         revision++
@@ -282,6 +291,23 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     /** Removes a slide, unless it is the only one shown. Returns true if it was removed. */
     internal fun deleteSlide(slide: Int): Boolean = applySlideCommand { it.deleteSlide(slide) }
 
+    /** Text of a Word paragraph (see [WordEditSession.paragraphText]), or null when it cannot be edited. */
+    internal fun paragraphText(id: Int): String? = wordSession?.paragraphText(id)
+
+    /** Replaces the text of a Word paragraph, splitting it at typed line ends; null when nothing changed. */
+    internal fun setParagraphText(id: Int, text: String): WordEdit? = applyWordEdit { it.setParagraphText(id, text) }
+
+    /** Joins a Word paragraph to the one before it; null when that cannot be done. */
+    internal fun mergeWithPrevious(id: Int): WordEdit? = applyWordEdit { it.mergeWithPrevious(id) }
+
+    /** Removes a Word paragraph; null when nothing changed. */
+    internal fun deleteParagraph(id: Int): WordEdit? = applyWordEdit { it.deleteParagraph(id) }
+
+    private inline fun applyWordEdit(action: (WordEditSession) -> WordEdit?): WordEdit? {
+        val s = wordSession ?: return null
+        return action(s)?.also { push(s, it.command) }
+    }
+
     private inline fun applySlideCommand(action: (SlideEditSession) -> com.officeviewer.internal.edit.EditCommand?): Boolean {
         val s = slideSession ?: return false
         return push(s, action(s))
@@ -339,6 +365,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         suggestedMimeType = null
         canOverwrite = false
         beforeSaveHook = null
+        beforeUndoHook = null
         syncHistory()
     }
 

@@ -37,19 +37,24 @@ import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
 
 /** Parses WordprocessingML (DOCX). */
-internal class DocxParser(private val pkg: OpcPackage, private val main: String) {
+internal class DocxParser(
+    private val pkg: OpcPackage,
+    private val main: String,
+    /** Pictures by part; an edit session shares them between reads, so they stay decoded. */
+    private val imageCache: MutableMap<String, ImageData?> = HashMap(),
+) {
     private val theme = Theme.parse(pkg.xml(pkg.relByType(main, "/theme")))
     private val styles = Styles(pkg.xml(pkg.relByType(main, "/styles")))
     private val numbering = Numbering(pkg.xml(pkg.relByType(main, "/numbering")))
-    private val imageCache = HashMap<String, ImageData?>()
     private val settings = pkg.xml(pkg.relByType(main, "/settings"))
 
     /** Word version the file was laid out for: 12 = 2007, 14 = 2010, 15 = 2013 and later. */
     private val compatibilityMode: Int = settings?.child("compat")?.children("compatSetting")
         ?.firstOrNull { it.attr("name") == "compatibilityMode" }?.intAttr("val") ?: 12
 
-    fun parse(): WordDocument {
-        val doc = pkg.xml(main) ?: throw OfficeReadException("Missing $main")
+    /** Reads the document; [edited], when given, stands for the main part's XML. A parser reads once. */
+    fun parse(edited: XElement? = null): WordDocument {
+        val doc = edited ?: pkg.xml(main) ?: throw OfficeReadException("Missing $main")
         val body = doc.child("body") ?: throw OfficeReadException("Document has no body")
         val sectPr = body.child("sectPr") ?: body.descendants("sectPr").lastOrNull()
         val page = parsePage(sectPr)
@@ -443,8 +448,8 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                 val (sa, ca) = info[i]
                 val (sb, cb) = info[i + 1]
                 if (sa == null || sa != sb) continue
-                if (ca) out[i] = WordParagraph(a.inlines, a.props.copy(spaceAfterPt = 0f), a.listLabel, a.listLabelRun, a.bookmarks)
-                if (cb) out[i + 1] = WordParagraph(b.inlines, b.props.copy(spaceBeforePt = 0f), b.listLabel, b.listLabelRun, b.bookmarks)
+                if (ca) out[i] = WordParagraph(a.inlines, a.props.copy(spaceAfterPt = 0f), a.listLabel, a.listLabelRun, a.bookmarks, a.source)
+                if (cb) out[i + 1] = WordParagraph(b.inlines, b.props.copy(spaceBeforePt = 0f), b.listLabel, b.listLabelRun, b.bookmarks, b.source)
             }
             return out
         }
@@ -511,6 +516,7 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
                     WordParagraph(
                         mergeText(inl), props, if (i == 0) label else null, if (i == 0) labelRun else null,
                         if (i == 0) marks else emptyList(),
+                        source = p.editId.takeIf { it >= 0 },
                     ),
                 )
             }
@@ -947,7 +953,7 @@ internal class DocxParser(private val pkg: OpcPackage, private val main: String)
             if (i < 0) return blocks
             val p = blocks[i] as WordParagraph
             return blocks.toMutableList().also {
-                it[i] = WordParagraph(p.inlines, p.props, p.listLabel, p.listLabelRun, p.bookmarks + name)
+                it[i] = WordParagraph(p.inlines, p.props, p.listLabel, p.listLabelRun, p.bookmarks + name, p.source)
             }
         }
 

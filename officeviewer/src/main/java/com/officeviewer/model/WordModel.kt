@@ -47,6 +47,8 @@ class WordParagraph(
     val listLabelRun: RunProps? = null,
     /** Names of the bookmarks that start in this paragraph; hyperlinks can jump to them. */
     val bookmarks: List<String> = emptyList(),
+    /** In an editing session, identifies the paragraph of the file this was read from; null when it cannot be edited. */
+    val source: Int? = null,
 ) : WordBlock
 
 class WordTable(

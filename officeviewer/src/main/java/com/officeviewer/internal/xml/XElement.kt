@@ -13,6 +13,9 @@ class XElement(val ns: String, val name: String) {
     var text: String = ""
         internal set
 
+    /** While editing: identifies the paragraph this element was read from; -1 for none. */
+    internal var editId: Int = -1
+
     internal fun setAttributes(ns: Array<String>, names: Array<String>, values: Array<String>) {
         attrNs = ns; attrNames = names; attrValues = values
     }
@@ -165,7 +168,8 @@ object Xml {
         }
     }
 
-    private fun resolveAlternate(e: XElement): List<XElement> {
+    /** The children of the branch of an `mc:AlternateContent` that is read. */
+    internal fun resolveAlternate(e: XElement): List<XElement> {
         for (c in e.children) {
             if (c.name == "Choice") {
                 val req = c.attr("Requires")?.split(' ')?.filter { it.isNotBlank() } ?: emptyList()

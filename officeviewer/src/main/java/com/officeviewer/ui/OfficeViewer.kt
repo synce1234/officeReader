@@ -338,7 +338,7 @@ fun OfficeDocumentView(
     }
     CompositionLocalProvider(LocalOpenLink provides open) {
         when (document) {
-            is WordDocument -> WordView(document, modifier, findState)
+            is WordDocument -> WordView(document, modifier, findState, editState)
             is Workbook -> WorkbookView(document, modifier, findState, editState)
             is Presentation -> PresentationView(document, modifier, findState, showSlideNotes, editState)
         }

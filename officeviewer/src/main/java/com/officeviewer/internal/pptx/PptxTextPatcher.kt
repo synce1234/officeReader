@@ -1,5 +1,6 @@
 package com.officeviewer.internal.pptx
 
+import com.officeviewer.internal.edit.TextDiff
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.xml.Xml
 import org.w3c.dom.Attr
@@ -20,9 +21,6 @@ import org.w3c.dom.Node
 internal object PptxTextPatcher {
     const val A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
     const val P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
-
-    /** Above this many cells the diff of the changed middle gives up and replaces it whole. */
-    private const val MAX_DIFF_CELLS = 1_000_000
 
     // ------------------------------------------------------------------ finding text bodies
 
@@ -159,7 +157,7 @@ internal object PptxTextPatcher {
         }
         val old = CharArray(atoms.size) { atoms[it].ch }
         if (oldParas.isNotEmpty() && String(old) == text) return
-        val match = diff(old, text)
+        val match = TextDiff.diff(old, text)
         val kept = BooleanArray(atoms.size)
         for (src in match) if (src >= 0) kept[src] = true
 
@@ -355,55 +353,6 @@ internal object PptxTextPatcher {
         while (c != null) {
             out.appendChild(c.cloneNode(true))
             c = c.nextSibling
-        }
-        return out
-    }
-
-    /**
-     * For each character of [b], the index of the character of [a] it keeps, or -1 when it is new: a
-     * longest common subsequence of the middle left once the common start and end are taken off.
-     */
-    internal fun diff(a: CharArray, b: String): IntArray {
-        val n = a.size
-        val m = b.length
-        val out = IntArray(m) { -1 }
-        var pre = 0
-        while (pre < n && pre < m && a[pre] == b[pre]) {
-            out[pre] = pre
-            pre++
-        }
-        var suf = 0
-        while (suf < n - pre && suf < m - pre && a[n - 1 - suf] == b[m - 1 - suf]) {
-            out[m - 1 - suf] = n - 1 - suf
-            suf++
-        }
-        val an = n - pre - suf
-        val bm = m - pre - suf
-        if (an == 0 || bm == 0 || an.toLong() * bm > MAX_DIFF_CELLS) return out
-        // lcs[i * w + j]: longest common subsequence of a[pre + i ..] and b[pre + j ..] within the middle.
-        val w = bm + 1
-        val lcs = IntArray((an + 1) * w)
-        for (i in an - 1 downTo 0) {
-            for (j in bm - 1 downTo 0) {
-                lcs[i * w + j] = if (a[pre + i] == b[pre + j]) {
-                    lcs[(i + 1) * w + j + 1] + 1
-                } else {
-                    maxOf(lcs[(i + 1) * w + j], lcs[i * w + j + 1])
-                }
-            }
-        }
-        var i = 0
-        var j = 0
-        while (i < an && j < bm) {
-            when {
-                a[pre + i] == b[pre + j] -> {
-                    out[pre + j] = pre + i
-                    i++
-                    j++
-                }
-                lcs[(i + 1) * w + j] >= lcs[i * w + j + 1] -> i++
-                else -> j++
-            }
         }
         return out
     }

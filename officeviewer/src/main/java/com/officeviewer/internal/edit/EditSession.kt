@@ -8,6 +8,7 @@ import com.officeviewer.model.Presentation
 import com.officeviewer.model.SlideSource
 import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
+import com.officeviewer.model.WordDocument
 import com.officeviewer.model.Workbook
 import java.io.File
 
@@ -198,4 +199,42 @@ internal interface SlideEditSession : EditSession {
 
     /** Removes [slide]; null when it cannot be removed, such as the only slide shown. */
     fun deleteSlide(slide: Int): EditCommand?
+}
+
+/** A change to a Word document's text: how to undo it, and the paragraphs it left, in order. */
+internal class WordEdit(
+    val command: EditCommand,
+    /** Ids (see [com.officeviewer.model.WordParagraph.source]) of the paragraphs the changed ones became. */
+    val paragraphs: List<Int>,
+    /** Where the caret goes in the first of [paragraphs], for a merge or a deletion. */
+    val caret: Int = 0,
+)
+
+/**
+ * Word editing seam: the paragraphs of the document's body and its tables, named by
+ * [com.officeviewer.model.WordParagraph.source]. A paragraph keeps its id when its text changes.
+ */
+internal interface WordEditSession : EditSession {
+    override val document: WordDocument
+
+    /** A paragraph the last change, undo or redo touched, to show it; null for none. */
+    val lastTouched: Int?
+
+    /**
+     * Text of a paragraph as the editor shows it, or null when it cannot be edited. A line break reads
+     * as `\n`, a tab as `\t`; what is not text (a picture, a note's mark, a field) as U+FFFC.
+     */
+    fun paragraphText(id: Int): String?
+
+    /**
+     * Replaces the text of a paragraph (see [paragraphText]). Each line end typed in [text] splits the
+     * paragraph; what is not text is kept even when its U+FFFC is gone. Null when nothing changed.
+     */
+    fun setParagraphText(id: Int, text: String): WordEdit?
+
+    /** Joins a paragraph to the end of the one before it; null when that cannot be done safely. */
+    fun mergeWithPrevious(id: Int): WordEdit?
+
+    /** Removes a paragraph, or only its content where the file needs a paragraph; null when nothing changed. */
+    fun deleteParagraph(id: Int): WordEdit?
 }

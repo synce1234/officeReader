@@ -8,6 +8,7 @@ import com.officeviewer.internal.csv.CsvParser
 import com.officeviewer.internal.edit.EditSession
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.doc.DocParser
+import com.officeviewer.internal.docx.DocxEditSession
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ppt.PptParser
@@ -106,7 +107,7 @@ object OfficeReader {
     fun read(file: File, password: String? = null, progress: ReadProgress? = null): OfficeDocument =
         readFile(file, password, progress, file.name, null)
 
-    /** Result of opening a document with an optional editable session (currently CSV/TSV). */
+    /** Result of opening a document with an optional editable session (CSV/TSV, XLSX, PPTX and DOCX). */
     internal class OpenedDocument(
         val document: OfficeDocument,
         val session: EditSession?,
@@ -235,7 +236,16 @@ object OfficeReader {
                 val session = XlsxEditSession(parsed, baseline)
                 OpenedDocument(session.document, session, name)
             }
-            main.startsWith("word/") -> OpenedDocument(DocxParser(pkg, main).parse(), session = null, fileName = name)
+            main.startsWith("word/") -> {
+                val baseline = baselineCopy(file, workingFile, workDir, ".docx")
+                val session = try {
+                    DocxEditSession(baseline)
+                } catch (e: Exception) {
+                    if (baseline != workingFile) baseline.delete()
+                    throw e
+                }
+                OpenedDocument(session.document, session, name)
+            }
             main.startsWith("ppt/") -> {
                 val baseline = baselineCopy(file, workingFile, workDir, ".pptx")
                 val session = try {
