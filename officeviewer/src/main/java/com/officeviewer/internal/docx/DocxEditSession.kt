@@ -7,6 +7,8 @@ import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.WordEdit
 import com.officeviewer.internal.edit.WordEditSession
 import com.officeviewer.internal.edit.WordFormat
+import com.officeviewer.internal.edit.WordList
+import com.officeviewer.internal.edit.WordStructure
 import com.officeviewer.internal.edit.WordSpan
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.xml.XElement
@@ -45,6 +47,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     private val main: String
     private val dom: Document
     private val images = HashMap<String, ImageData?>()
+    private val drawings = HashMap<String, Any?>()
 
     /** Paragraph ids: of each element, also those replaced (for undo), and the element that now has each id. */
     private val idOf = IdentityHashMap<Element, Int>()
@@ -98,8 +101,14 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val p = editable(id) ?: return null
         val now = DocxTextPatcher.setText(p, text)
         if (now.isNullOrEmpty()) return null
-        idOf[now[0]] = id
-        return replace(listOf(p), now, now)
+        // A new paragraph after a heading is plain text, as the heading's style says.
+        val last = now.last()
+        val next = if (now.size > 1 && DocxTextPatcher.isEmpty(last)) parser.nextStyle(parser.place(id)?.style) else null
+        val out = if (next == null) now else now.dropLast(1) + DocxParagraphPatcher.withoutUniformLook(
+            DocxParagraphPatcher.withStyle(last, next.ifEmpty { null }),
+        )
+        idOf[out[0]] = id
+        return replace(listOf(p), out, out)
     }
 
     @Synchronized
@@ -200,6 +209,64 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val now = DocxRangePatcher.format(p, from, to, format) { look(id, it, direct = false) } ?: return null
         idOf[now] = id
         return replace(listOf(p), listOf(now), listOf(now), from)
+    }
+
+    // ------------------------------------------------------------------ headings and lists
+
+    @Synchronized
+    override fun structure(id: Int): WordStructure? = editable(id)?.let { parser.structure(id) }
+
+    @Synchronized
+    override fun setHeading(id: Int, level: Int): WordEdit? {
+        val p = editable(id) ?: return null
+        if (level !in 0..3 || parser.structure(id)?.heading == level) return null
+        val styles = DocxStructure(pkg, main)
+        val style = if (level == 0) null else styles.heading(level)
+        return restructure(id, p, DocxParagraphPatcher.withoutUniformLook(DocxParagraphPatcher.withStyle(p, style)), styles)
+    }
+
+    @Synchronized
+    override fun setList(id: Int, kind: WordList?): WordEdit? {
+        val p = editable(id) ?: return null
+        val now = parser.structure(id) ?: return null
+        val place = parser.place(id) ?: return null
+        if (now.list == kind) return null
+        val lists = DocxStructure(pkg, main)
+        val listStyle = parser.styleNamed(DocxParser.LIST_PARAGRAPH)
+        if (kind == null) {
+            val out = DocxParagraphPatcher.outOfList(p, place.styledList)
+            return restructure(id, p, if (listStyle != null && place.style == listStyle) DocxParagraphPatcher.withStyle(out, null) else out, lists)
+        }
+        val beside = listBeside(p, kind) { previous(it) } ?: listBeside(p, kind) { next(it) }
+        val level = if (now.list != null) now.level else beside?.level ?: 0
+        val numId = beside?.numId?.takeIf { parser.hasListLevel(it, level) } ?: lists.newList(kind)
+        val out = DocxParagraphPatcher.inList(p, numId, level)
+        // Word gives plain text in a list this style, which keeps its paragraphs close together.
+        val plain = now.heading == 0 && listStyle != null && place.style != listStyle
+        return restructure(id, p, if (plain) DocxParagraphPatcher.withStyle(out, listStyle) else out, lists)
+    }
+
+    /** The list of [kind] that the paragraph next to [p], going by [step], is in; not one that numbers headings. */
+    private fun listBeside(p: Element, kind: WordList, step: (Element) -> Element?): DocxParser.Place? {
+        val id = block(p, step)?.let { idOf[it] } ?: return null
+        val place = parser.place(id) ?: return null
+        val look = parser.structure(id) ?: return null
+        return place.takeIf { look.list == kind && look.heading == 0 && !place.styledList }
+    }
+
+    @Synchronized
+    override fun moveListLevel(id: Int, by: Int): WordEdit? {
+        val p = editable(id) ?: return null
+        val now = parser.structure(id)?.takeIf { it.list != null } ?: return null
+        val numId = parser.place(id)?.numId ?: return null
+        val level = now.level + by
+        if (by == 0 || level !in 0..8 || !parser.hasListLevel(numId, level)) return null
+        return restructure(id, p, DocxParagraphPatcher.inList(p, numId, level), null)
+    }
+
+    private fun restructure(id: Int, old: Element, new: Element, changed: DocxParts?): WordEdit {
+        idOf[new] = id
+        return change(listOf(Swap(listOf(old), listOf(new))), if (changed == null) parts else parts + changed.result(), listOf(new))
     }
 
     // ------------------------------------------------------------------ comments
@@ -344,7 +411,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         for (c in XmlDom.childElements(root)) {
             if (XmlDom.localNameOf(c) == "body") x.children.add(blocks(c)) else x.children.addAll(plain(c))
         }
-        return DocxParser(pkg, main, images).also { parser = it }.parse(x)
+        return DocxParser(pkg, main, images, drawings).also { parser = it }.parse(x)
     }
 
     /** Fields open where [blocks] has got to. */

@@ -9,10 +9,13 @@ import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.internal.pptx.PptxParser
+import com.officeviewer.internal.edit.WordList
+import com.officeviewer.internal.edit.WordStructure
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
 import com.officeviewer.model.Chart
+import com.officeviewer.model.Diagram
 import com.officeviewer.model.FieldType
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
@@ -42,6 +45,8 @@ internal class DocxParser(
     private val main: String,
     /** Pictures by part; an edit session shares them between reads, so they stay decoded. */
     private val imageCache: MutableMap<String, ImageData?> = HashMap(),
+    /** Charts and diagrams likewise, so what holds them can be told not to have changed. */
+    private val drawingCache: MutableMap<String, Any?> = HashMap(),
 ) {
     private val theme = Theme.parse(pkg.xml(pkg.relByType(main, "/theme")))
     private val styles = Styles(pkg.xml(pkg.relByType(main, "/styles")))
@@ -272,6 +277,38 @@ internal class DocxParser(
     /** While editing: how text without properties of its own looks in each paragraph read, by its id. */
     private val paragraphRuns = HashMap<Int, RunProps>()
 
+    /** While editing: the style and list of each paragraph read. [styledList] when it is in the list by its style. */
+    class Place(val style: String?, val numId: Int?, val level: Int, val styledList: Boolean)
+
+    private val places = HashMap<Int, Place>()
+
+    fun place(id: Int): Place? = places[id]
+
+    fun structure(id: Int): WordStructure? {
+        val place = places[id] ?: return null
+        val name = styles.name(place.style)
+        val list = place.numId?.takeIf { it != 0 }?.let { numbering.level(it, place.level) }
+        return WordStructure(
+            heading = when {
+                place.style == null || name == null || place.style == styles.defaultPara || name == LIST_PARAGRAPH -> 0
+                else -> HEADING.matchEntire(name)?.let { it.groupValues[1].toInt() }
+            },
+            list = list?.let { if (it.numFmt == "bullet") WordList.BULLET else WordList.NUMBER },
+            level = if (list == null) 0 else place.level,
+        )
+    }
+
+    fun hasListLevel(numId: Int, level: Int): Boolean = numbering.level(numId, level) != null
+
+    /** Id of the paragraph style named [name] in English, as Word keeps it in every language. */
+    fun styleNamed(name: String): String? = styles.named(name)
+
+    /** The style of a new paragraph after one with style [id], when that is another; "" for the default one. */
+    fun nextStyle(id: String?): String? {
+        val next = styles.next(id) ?: return null
+        return if (next == id) null else if (next == styles.defaultPara) "" else next
+    }
+
     /** How a run with properties [rPr] looks in paragraph [id]; by its styles alone unless [direct]. */
     fun runLook(id: Int, rPr: XElement?, direct: Boolean): RunProps {
         var props = paragraphRuns[id] ?: baseRun()
@@ -500,6 +537,7 @@ internal class DocxParser(
 
             // Numbering: level indents sit between the style and direct formatting.
             val directNum = pPr?.child("numPr")
+            val styledNum = state.numId
             val numId = directNum?.child("numId")?.intAttr("val") ?: state.numId
             val ilvl = directNum?.child("ilvl")?.intAttr("val") ?: state.ilvl ?: 0
             val level = if (numId != null && numId != 0) numbering.level(numId, ilvl) else null
@@ -527,7 +565,10 @@ internal class DocxParser(
             // Text boxes inside the paragraph read paragraphs of their own, with their own bookmarks.
             val outerBookmarks = bookmarks
             bookmarks = ArrayList()
-            if (p.editId >= 0) paragraphRuns[p.editId] = run
+            if (p.editId >= 0) {
+                paragraphRuns[p.editId] = run
+                places[p.editId] = Place(styleId, numId, ilvl, styledList = (styledNum ?: 0) != 0)
+            }
             inlines(p.children, run, parts, extraBlocks)
             val marks = bookmarks
             bookmarks = outerBookmarks
@@ -712,13 +753,21 @@ internal class DocxParser(
 
         /** A chart part; one that cannot be read is left out rather than failing the document. */
         private fun chart(id: String): Chart? {
-            val root = pkg.xml(pkg.relTarget(part, id) ?: return null) ?: return null
-            return try {
-                ChartParser(ColorResolver(theme)).parse(root)
-            } catch (e: Exception) {
-                null
-            }
+            val target = pkg.relTarget(part, id) ?: return null
+            return drawingCache.getOrPut(target) {
+                val root = pkg.xml(target) ?: return null
+                try {
+                    ChartParser(ColorResolver(theme)).parse(root)
+                } catch (e: Exception) {
+                    null
+                }
+            } as Chart?
         }
+
+        private fun diagram(relIds: XElement, w: Float, h: Float): Diagram? =
+            drawingCache.getOrPut("$part#${relIds.relAttr("dm")}#$w#$h") {
+                PptxParser.parseDiagram(pkg, part, relIds, theme, w * EMU_PER_PT, h * EMU_PER_PT)
+            } as Diagram?
 
         private fun drawing(d: XElement, out: MutableList<WordInline>, extra: MutableList<WordBlock>) {
             val container = d.child("inline") ?: d.child("anchor") ?: return
@@ -733,7 +782,7 @@ internal class DocxParser(
             val gd = container.descendants("graphicData").firstOrNull()
             val chart = gd?.child("chart")?.relAttr("id")?.let { chart(it) }
             val diagram = if (chart == null) {
-                gd?.child("relIds")?.let { PptxParser.parseDiagram(pkg, part, it, theme, w * EMU_PER_PT, h * EMU_PER_PT) }
+                gd?.child("relIds")?.let { diagram(it, w, h) }
             } else {
                 null
             }
@@ -972,6 +1021,8 @@ internal class DocxParser(
 
     companion object {
         const val EMU_PER_PT = 12700f
+        const val LIST_PARAGRAPH = "list paragraph"
+        private val HEADING = Regex("heading ([1-9])")
 
         /** [blocks] with bookmark [name] on their first paragraph, so links can jump there. */
         fun withBookmark(blocks: List<WordBlock>, name: String): List<WordBlock> {

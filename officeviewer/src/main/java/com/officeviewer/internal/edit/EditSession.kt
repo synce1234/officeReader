@@ -217,6 +217,19 @@ internal data class WordFormat(
     }
 }
 
+/** The kinds of list the toolbar makes. */
+internal enum class WordList { BULLET, NUMBER }
+
+/** What a paragraph is in the structure of a document. */
+internal data class WordStructure(
+    /** 0 for plain text, 1 to 9 for a heading, null for another style (a title, a quote...). */
+    val heading: Int? = 0,
+    /** The list it is in, or null. */
+    val list: WordList? = null,
+    /** Level in the list, from 0. */
+    val level: Int = 0,
+)
+
 /** How characters [start] until [end] of a paragraph's text look. */
 internal class WordSpan(val start: Int, val end: Int, val props: RunProps)
 
@@ -262,6 +275,24 @@ internal interface WordEditSession : EditSession {
 
     /** Formats characters [from] until [to] of a paragraph's text; null when nothing changed. */
     fun formatText(id: Int, from: Int, to: Int, format: WordFormat): WordEdit?
+
+    /** What a paragraph is, or null when it cannot be edited. */
+    fun structure(id: Int): WordStructure?
+
+    /**
+     * Makes a paragraph a heading of [level] 1 to 3, or plain text for 0. A heading style the file lacks is
+     * added to it. Null when nothing changed.
+     */
+    fun setHeading(id: Int, level: Int): WordEdit?
+
+    /**
+     * Puts a paragraph in a list of [kind], or in none for null. It joins such a list right before or after
+     * it, else starts a new one. Null when nothing changed.
+     */
+    fun setList(id: Int, kind: WordList?): WordEdit?
+
+    /** Moves a list paragraph [by] levels in, or out when negative; null when there is no such level. */
+    fun moveListLevel(id: Int, by: Int): WordEdit?
 
     /** Comments on characters [from] until [to] of a paragraph's text; null for a blank [text]. */
     fun addComment(id: Int, from: Int, to: Int, text: String, author: String): WordEdit?

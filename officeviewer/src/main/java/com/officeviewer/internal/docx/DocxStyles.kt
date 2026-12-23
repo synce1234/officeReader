@@ -28,6 +28,14 @@ internal class Styles(root: XElement?) {
         }
     }
 
+    /** Name of a style in lower case. */
+    fun name(id: String?): String? = byId[id]?.el?.child("name")?.attr("val")?.lowercase()
+
+    fun named(name: String): String? = byId.values.firstOrNull { it.type == "paragraph" && name(it.id) == name }?.id
+
+    /** The style a paragraph after one with style [id] takes. */
+    fun next(id: String?): String? = byId[id]?.el?.child("next")?.attr("val")?.takeIf { it in byId }
+
     /** The style and its ancestors, root first. */
     fun chain(id: String?): List<StyleDef> {
         val out = ArrayList<StyleDef>()

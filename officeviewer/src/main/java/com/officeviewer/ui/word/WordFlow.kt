@@ -179,29 +179,34 @@ private fun FlowParagraph(p: WordParagraph, editor: WordEditor) {
                 bottom = props.spaceAfterPt.coerceIn(2f, 24f).dp,
             ),
     ) {
+        // The lines of a list item are set in past its bullet or number.
+        val label: @Composable () -> Unit = { p.listLabel?.let { Text(it.trimEnd() + "  ", style = base) } }
         if (editing) {
             Row(Modifier.fillMaxWidth().background(Color(0x14185ABD)).padding(vertical = 2.dp)) {
-                p.listLabel?.let { Text(it.trimEnd() + "  ", style = base) }
+                label()
                 WordTextField(editor, base, TextFieldLineLimits.MultiLine(), Modifier.weight(1f), size = { it.coerceAtMost(MAX_PT) * SP_PER_PT })
             }
         } else {
             val text = remember(p) { flowText(p) }
             val layout = remember { arrayOfNulls<TextLayoutResult>(1) }
             val shown by rememberUpdatedState(p)
-            Text(
-                text,
-                style = base,
-                onTextLayout = { layout[0] = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(editor) {
-                        detectTapGestures { pos ->
-                            val l = layout[0]
-                            val plain = l?.layoutInput?.text?.text.orEmpty()
-                            editor.openAt(shown.source, plain, l?.getOffsetForPosition(pos) ?: 0)
-                        }
-                    },
-            )
+            Row(Modifier.fillMaxWidth()) {
+                label()
+                Text(
+                    text,
+                    style = base,
+                    onTextLayout = { layout[0] = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerInput(editor) {
+                            detectTapGestures { pos ->
+                                val l = layout[0]
+                                val plain = l?.layoutInput?.text?.text.orEmpty()
+                                editor.openAt(shown.source, plain, l?.getOffsetForPosition(pos) ?: 0)
+                            }
+                        },
+                )
+            }
         }
         FlowObjects(p)
     }
@@ -246,7 +251,6 @@ private fun flowText(p: WordParagraph): AnnotatedString {
         val style = spanStyle(rp.onScreen())
         b.withStyle(if (rp.comments.isEmpty()) style else style.copy(background = COMMENTED)) { append(if (rp.allCaps) text.uppercase() else text) }
     }
-    p.listLabel?.let { add(it.trimEnd() + "  ", p.listLabelRun ?: p.props.markRun) }
     for (i in p.inlines) when (i) {
         is WordInline.Text -> add(i.text, i.props)
         is WordInline.Field -> add(if (i.type == FieldType.PAGE) "[Trang]" else "[Số trang]", i.props)

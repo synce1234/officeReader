@@ -42,6 +42,8 @@ import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
+import com.officeviewer.model.PageSetup
+import java.util.IdentityHashMap
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -135,10 +137,18 @@ internal class Page(
     }.distinct()
 }
 
-/** Lays a [WordDocument] out into pages, as Word's print layout does. */
-internal class WordLayoutEngine(private val doc: WordDocument, private val measurer: TextMeasurer) {
-    private val pg = doc.page
-    private val contentWidth = pg.contentWidthPt
+/**
+ * Lays a [WordDocument] out into pages, as Word's print layout does.
+ *
+ * An engine remembers the last document it laid out. Given the next version of it, it measures only
+ * the blocks that changed, keeps the pages before the first of them, and stops as soon as the rest
+ * falls where it did before. The result is the same as that of a new engine; pages that did not
+ * change are the very same objects.
+ */
+internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
+    private lateinit var doc: WordDocument
+    private var pg = PageSetup()
+    private var contentWidth = 0f
 
     private var pageNumber = 1
     private var numPages = 1
@@ -148,56 +158,83 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
     /** Laid-out blocks; [notes] are the footnotes they refer to. */
     private class Stack(val ops: List<PageOp>, val floats: List<Floating>, val height: Float, val notes: List<Int> = emptyList())
 
-    private class Para(
-        val layout: TextLayoutResult,
-        val boxLeft: Float,
-        val images: List<Pair<Int, ImageData>>,
-        val leaders: List<Pair<Int, Char>>,
-        val floats: List<WordInline.Floating>,
-        val props: ParagraphProps,
-        val charts: List<Pair<Int, Chart>> = emptyList(),
-        val diagrams: List<Pair<Int, Diagram>> = emptyList(),
-        val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
-        val comments: List<Pair<IntRange, List<Int>>> = emptyList(),
-        val bookmarks: List<String> = emptyList(),
-        val tabs: Set<Int> = emptySet(),
-        /** Footnotes referred to: the line of each reference and the note's index. */
-        val notes: List<Pair<Int, Int>> = emptyList(),
-        val source: Int? = null,
+    // ------------------------------------------------------------------ what is remembered
+
+    /** Measurements used for one block, for as long as it does not change. */
+    private class Memo {
+        val paras = HashMap<ParaKey, Para>(2)
+        var rows: List<RowBox>? = null
+    }
+
+    private class ParaKey(val p: WordParagraph, val width: Float) {
+        private val hash = p.contentHash() * 31 + width.hashCode()
+        override fun hashCode() = hash
+        override fun equals(other: Any?) = other is ParaKey && hash == other.hash && width == other.width && p.sameAs(other.p)
+    }
+
+    /** What a page was filled with, headers and footers left out. */
+    private class RawPage(val behind: List<PageOp>, val ops: List<PageOp>, val front: List<PageOp>)
+
+    /** How far the pages were filled where a block starts. */
+    private class Mark(
+        val page: Int,
+        val y: Float,
+        val hasContent: Boolean,
+        val behind: Int,
+        val ops: Int,
+        val front: Int,
+        val notes: List<Int>,
+        val notesH: Float,
     ) {
-        val lineCount get() = layout.lineCount
+        /** Whether what follows here falls as it did after [o]. */
+        fun continuesLike(o: Mark) = y == o.y && hasContent == o.hasContent && (page == 0) == (o.page == 0) &&
+            notesH == o.notesH && notes == o.notes
+    }
 
-        /** Footnotes referred to from lines [from] until [to]. */
-        fun notesIn(from: Int, to: Int): List<Int> =
-            if (notes.isEmpty()) emptyList() else notes.filter { it.first in from until to }.map { it.second }
-        fun lineTop(i: Int) = layout.getLineTop(i) / U
-        fun lineBottom(i: Int) = layout.getLineBottom(i) / U
-        val height get() = if (lineCount == 0) 0f else lineBottom(lineCount - 1)
+    /** One finished layout. */
+    private class Run(
+        val doc: WordDocument,
+        val bodyTop: Float,
+        val bodyBottom: Float,
+        /** The blocks of the text; null stands for the rule above the endnotes. */
+        val units: List<WordBlock?>,
+        val memos: List<Memo>,
+        /** Where each unit starts, and at the end where the last one ends. */
+        val marks: List<Mark>,
+        val raw: List<RawPage>,
+        val pages: List<Page>,
+    )
 
-        fun op(x: Float, y: Float, fromLine: Int, toLine: Int): TextOp {
-            val rects = layout.placeholderRects
-            return TextOp(
-                layout = layout,
-                x = x + boxLeft,
-                y = y - lineTop(fromLine),
-                clipTop = lineTop(fromLine),
-                clipBottom = lineBottom(toLine - 1),
-                images = images.mapNotNull { (i, img) -> rects.getOrNull(i)?.let { it to img } },
-                leaders = leaders.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { Leader(it, c) } },
-                charts = charts.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { it to c } },
-                diagrams = diagrams.mapNotNull { (i, d) -> rects.getOrNull(i)?.let { it to d } },
-                links = links,
-                comments = comments,
-                bookmarks = if (fromLine == 0) bookmarks else emptyList(),
-                tabs = tabs,
-                source = source,
-            )
-        }
+    private var last: Run? = null
+
+    /** Measurements of headers, footers and footnotes, which are few and do not change while editing. */
+    private var fixed = Memo()
+
+    /** Measurements of the blocks replaced, for those that only moved and for the rest of a changed table. */
+    private val pool = HashMap<ParaKey, Para>()
+
+    /** Where [measure] keeps what it measures. */
+    private var memo = fixed
+
+    /** Paragraphs measured for the last layout; for tests and benchmarks. */
+    var measured = 0
+        private set
+
+    private fun measure(p: WordParagraph, width: Float): Para {
+        // Page numbers differ from page to page.
+        if (p.inlines.any { it is WordInline.Field }) return measureNow(p, width)
+        val key = ParaKey(p, width)
+        return memo.paras.getOrPut(key) { pool[key] ?: measureNow(p, width) }
+    }
+
+    private fun measureNow(p: WordParagraph, width: Float): Para {
+        measured++
+        return measurer.measure(p, width, doc.defaultTabPt, pageNumber, numPages)
     }
 
     // ------------------------------------------------------------------ pages
 
-    private val pages = ArrayList<Page>()
+    private val raw = ArrayList<RawPage>()
     private var behind = ArrayList<PageOp>()
     private var ops = ArrayList<PageOp>()
     private var front = ArrayList<PageOp>()
@@ -211,7 +248,11 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
     private var notesH = 0f
     private val noteStacks = HashMap<Int, Stack>()
 
-    private fun noteStack(i: Int): Stack = noteStacks.getOrPut(i) { stack(doc.footnotes[i].blocks, contentWidth) }
+    private fun noteStack(i: Int): Stack = noteStacks.getOrPut(i) {
+        val own = memo
+        memo = fixed
+        stack(doc.footnotes[i].blocks, contentWidth).also { memo = own }
+    }
 
     /** Height that footnotes [notes] add to the page being filled. */
     private fun notesHeight(notes: List<Int>): Float {
@@ -255,16 +296,28 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
 
     private fun newPage() {
         placeNotes()
-        pages.add(Page(pg.widthPt, pg.heightPt, behind, ops + front))
+        raw.add(RawPage(behind, ops, front))
         behind = ArrayList()
         ops = ArrayList()
         front = ArrayList()
         y = bodyTop
         pageHasContent = false
-        pageNumber = pages.size + 1
+        pageNumber = raw.size + 1
     }
 
-    fun layout(): List<Page> {
+    @Synchronized
+    fun layout(doc: WordDocument): List<Page> {
+        val before = last
+        if (before?.doc === doc) return before.pages
+        this.doc = doc
+        pg = doc.page
+        contentWidth = pg.contentWidthPt
+        measured = 0
+        pageNumber = 1
+        numPages = 1
+        val sameSetup = before != null && before.doc.page == pg && before.doc.defaultTabPt == doc.defaultTabPt
+        if (!sameSetup) fixed = Memo()
+        memo = fixed
         val headerH = if (doc.header.isEmpty()) 0f else stack(doc.header, contentWidth).height
         val footerH = if (doc.footer.isEmpty()) 0f else stack(doc.footer, contentWidth).height
         bodyTop = max(pg.marginTopPt, pg.headerDistancePt + headerH)
@@ -273,27 +326,158 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             bodyTop = pg.marginTopPt
             bodyBottom = pg.heightPt - pg.marginBottomPt
         }
-        y = bodyTop
-        pageNumber = 1
-        for (b in doc.blocks) flow(b)
-        if (doc.endnotes.isNotEmpty()) {
-            // Endnotes follow the text after a separator, as Word places them at the end of the document.
-            if (pageHasContent && y + SEPARATOR_H > bodyBottom - notesH) newPage()
-            ops.add(separator(y))
-            y += SEPARATOR_H
-            pageHasContent = true
-            for (note in doc.endnotes) note.blocks.forEach { flow(it) }
+        val run = try {
+            flowAll(before.takeIf { sameSetup })
+        } catch (e: Throwable) {
+            last = null
+            throw e
+        } finally {
+            pool.clear()
         }
-        newPage()
-        numPages = pages.size
-        return addHeadersAndFooters()
+        last = run
+        return run.pages
     }
 
-    private fun addHeadersAndFooters(): List<Page> {
-        if (doc.header.isEmpty() && doc.footer.isEmpty()) return pages
+    /** Fills the pages with the text, going by [before], the layout of an earlier version, where that still holds. */
+    private fun flowAll(before: Run?): Run {
+        val units = ArrayList<WordBlock?>(doc.blocks)
+        if (doc.endnotes.isNotEmpty()) {
+            units.add(null)
+            for (note in doc.endnotes) units.addAll(note.blocks)
+        }
+        val n = units.size
+        val old = before?.units.orEmpty()
+        fun same(a: WordBlock?, b: WordBlock?) = if (a == null || b == null) a === b else a.sameAs(b)
+        val most = min(n, old.size)
+        var head = 0
+        while (head < most && same(units[head], old[head])) head++
+        var tail = 0
+        while (tail < most - head && same(units[n - 1 - tail], old[old.size - 1 - tail])) tail++
+        val shift = old.size - n
+
+        for (i in head until old.size - tail) pool.putAll(before!!.memos[i].paras)
+        val memos = List(n) { i ->
+            when {
+                i < head -> before!!.memos[i]
+                i >= n - tail -> before!!.memos[i + shift]
+                else -> Memo()
+            }
+        }
+
+        // Pages hold their footnotes, and may only be kept while those are the same.
+        val sameNotes = before != null && before.doc.footnotes.zip(doc.footnotes).all { (a, b) -> sameBlocks(a.blocks, b.blocks) }
+        if (!sameNotes) noteStacks.clear()
+        noteStacks.keys.removeAll { it >= doc.footnotes.size }
+        val reuse = before?.takeIf { sameNotes && it.bodyTop == bodyTop && it.bodyBottom == bodyBottom }
+
+        val marks = ArrayList<Mark>(n + 1)
+        val start = if (reuse == null) 0 else head
+        raw.clear()
+        if (reuse != null) {
+            marks.addAll(reuse.marks.subList(0, start))
+            resume(reuse, reuse.marks[start])
+        } else {
+            behind = ArrayList()
+            ops = ArrayList()
+            front = ArrayList()
+            pageNotes = ArrayList()
+            notesH = 0f
+            y = bodyTop
+            pageHasContent = false
+        }
+        pageNumber = raw.size + 1
+
+        // Blocks that show their page number hold only on the page they were on.
+        val fieldsFrom = units.indexOfLast { it != null && hasFields(listOf(it)) }
+        var joined = false
+        for (i in start..n) {
+            val mark = Mark(raw.size, y, pageHasContent, behind.size, ops.size, front.size, pageNotes.toList(), notesH)
+            if (reuse != null && i >= n - tail) {
+                val was = reuse.marks[i + shift]
+                if (mark.continuesLike(was) && (mark.page == was.page || i > fieldsFrom)) {
+                    join(reuse, i + shift, mark, marks)
+                    joined = true
+                    break
+                }
+            }
+            marks.add(mark)
+            if (i < n) {
+                memo = memos[i]
+                flow(units[i])
+            }
+        }
+        if (!joined) newPage()
+        val pages = ArrayList(raw)
+        numPages = pages.size
+        memo = fixed
+        return Run(doc, bodyTop, bodyBottom, units, memos, marks, pages, finish(pages, reuse))
+    }
+
+    /** Takes up the layout [from] where it was at [mark]. */
+    private fun resume(from: Run, mark: Mark) {
+        raw.addAll(from.raw.subList(0, mark.page))
+        val page = from.raw[mark.page]
+        behind = ArrayList(page.behind.subList(0, mark.behind))
+        ops = ArrayList(page.ops.subList(0, mark.ops))
+        front = ArrayList(page.front.subList(0, mark.front))
+        pageNotes = ArrayList(mark.notes)
+        notesH = mark.notesH
+        y = mark.y
+        pageHasContent = mark.hasContent
+    }
+
+    /** Ends the layout, now at [at], with all that [from] has from its unit [unit] on. */
+    private fun join(from: Run, unit: Int, at: Mark, marks: MutableList<Mark>) {
+        val was = from.marks[unit]
+        val page = from.raw[was.page]
+        fun unchanged(now: List<PageOp>, then: List<PageOp>, count: Int) =
+            now.size == count && now.indices.all { now[it] === then[it] }
+        if (unchanged(behind, page.behind, was.behind) && unchanged(ops, page.ops, was.ops) && unchanged(front, page.front, was.front)) {
+            raw.add(page)
+        } else {
+            raw.add(
+                RawPage(
+                    behind + page.behind.drop(was.behind),
+                    ops + page.ops.drop(was.ops),
+                    front + page.front.drop(was.front),
+                ),
+            )
+        }
+        raw.addAll(from.raw.subList(was.page + 1, from.raw.size))
+        behind = ArrayList()
+        ops = ArrayList()
+        front = ArrayList()
+        pageNotes = ArrayList()
+        notesH = 0f
+        val pages = at.page - was.page
+        for (i in unit until from.marks.size) {
+            val m = from.marks[i]
+            val here = m.page == was.page
+            marks.add(
+                if (pages == 0 && (!here || (at.behind == was.behind && at.ops == was.ops && at.front == was.front))) m
+                else Mark(
+                    m.page + pages, m.y, m.hasContent,
+                    if (here) m.behind + at.behind - was.behind else m.behind,
+                    if (here) m.ops + at.ops - was.ops else m.ops,
+                    if (here) m.front + at.front - was.front else m.front,
+                    m.notes, m.notesH,
+                ),
+            )
+        }
+    }
+
+    /** The pages of [raw] with headers and footers, taken from [before] where they are the same. */
+    private fun finish(raw: List<RawPage>, before: Run?): List<Page> {
+        val numbered = hasFields(doc.header) || hasFields(doc.footer)
+        val same = before != null && sameBlocks(before.doc.header, doc.header) && sameBlocks(before.doc.footer, doc.footer) &&
+            (before.raw.size == raw.size || (!hasFields(doc.header, FieldType.NUM_PAGES) && !hasFields(doc.footer, FieldType.NUM_PAGES)))
+        val kept = IdentityHashMap<RawPage, Int>()
+        if (same) before!!.raw.forEachIndexed { i, r -> kept[r] = i }
+
         val fixedHeader = if (hasFields(doc.header)) null else stack(doc.header, contentWidth)
         val fixedFooter = if (hasFields(doc.footer)) null else stack(doc.footer, contentWidth)
-        return pages.mapIndexed { i, page ->
+        return raw.mapIndexed { i, page ->
+            kept[page]?.let { if (it == i || !numbered) return@mapIndexed before!!.pages[it] }
             pageNumber = i + 1
             val extraBehind = ArrayList<PageOp>()
             val headerOps = ArrayList<PageOp>()
@@ -316,21 +500,29 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 place(s, pg.heightPt - pg.footerDistancePt - s.height)
             }
             // Ops run in reading order: header, body, footer.
-            Page(page.widthPt, page.heightPt, extraBehind + page.behind, headerOps + page.ops + footerOps)
+            Page(pg.widthPt, pg.heightPt, extraBehind + page.behind, headerOps + page.ops + page.front + footerOps)
         }
     }
 
-    private fun hasFields(blocks: List<WordBlock>): Boolean = blocks.any { b ->
+    /** Whether [blocks] show a page number, or a field of [type] when given. */
+    private fun hasFields(blocks: List<WordBlock>, type: FieldType? = null): Boolean = blocks.any { b ->
         when (b) {
-            is WordParagraph -> b.inlines.any { it is WordInline.Field }
-            is WordTable -> b.rows.any { r -> r.cells.any { hasFields(it.blocks) } }
+            is WordParagraph -> b.inlines.any { it is WordInline.Field && (type == null || it.type == type) }
+            is WordTable -> b.rows.any { r -> r.cells.any { hasFields(it.blocks, type) } }
         }
     }
 
     // ------------------------------------------------------------------ flow
 
-    private fun flow(b: WordBlock) {
+    private fun flow(b: WordBlock?) {
         when (b) {
+            null -> {
+                // Endnotes follow the text after a separator, as Word places them at the end of the document.
+                if (pageHasContent && y + SEPARATOR_H > bodyBottom - notesH) newPage()
+                ops.add(separator(y))
+                y += SEPARATOR_H
+                pageHasContent = true
+            }
             is WordParagraph -> flowParagraph(b)
             is WordTable -> flowTable(b)
         }
@@ -340,7 +532,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         if (p.props.pageBreakBefore && pageHasContent) newPage()
         val m = measure(p, contentWidth)
         // Word drops the space before a paragraph that starts a page after a natural break.
-        val naturalTop = !pageHasContent && pages.isNotEmpty() && !p.props.pageBreakBefore
+        val naturalTop = !pageHasContent && raw.isNotEmpty() && !p.props.pageBreakBefore
         if (!naturalTop) y += p.props.spaceBeforePt
         val lines = m.lineCount
         var line = 0
@@ -397,7 +589,8 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
     }
 
     private fun flowTable(t: WordTable) {
-        for (row in layoutTable(t, contentWidth)) {
+        val rows = memo.rows ?: layoutTable(t, contentWidth).also { if (!hasFields(listOf(t))) memo.rows = it }
+        for (row in rows) {
             if (y + row.height + notesHeight(row.notes) > bodyBottom - notesH + 0.01f && pageHasContent) newPage()
             row.ops.forEach { ops.add(it.moved(pg.marginLeftPt, y)) }
             addNotes(row.notes)
@@ -576,7 +769,85 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         out.add(LineOp(x1, y1, x2, y2, max(line.widthPt, 0.25f), line.color, line.dashed))
     }
 
-    // ------------------------------------------------------------------ paragraphs
+    companion object {
+        const val BLACK = 0xFF000000.toInt()
+        /** Word's hyperlink color, for links whose text has no color of its own. */
+        const val LINK_BLUE = 0xFF0563C1.toInt()
+        const val OBJ = '￼'
+        /** Height of the band holding the rule above footnotes and endnotes: one line of 11pt text. */
+        const val SEPARATOR_H = 13f
+    }
+}
+
+/** A measured paragraph, ready to be placed on pages line by line. */
+internal abstract class Para(
+    val props: ParagraphProps,
+    val floats: List<WordInline.Floating>,
+    /** Footnotes referred to: the line of each reference and the note's index. */
+    private val notes: List<Pair<Int, Int>>,
+) {
+    abstract val lineCount: Int
+    abstract fun lineTop(i: Int): Float
+    abstract fun lineBottom(i: Int): Float
+
+    /** Lines [fromLine] until [toLine], with the first of them at ([x], [y]). */
+    abstract fun op(x: Float, y: Float, fromLine: Int, toLine: Int): PageOp
+
+    val height get() = if (lineCount == 0) 0f else lineBottom(lineCount - 1)
+
+    /** Footnotes referred to from lines [from] until [to]. */
+    fun notesIn(from: Int, to: Int): List<Int> =
+        if (notes.isEmpty()) emptyList() else notes.filter { it.first in from until to }.map { it.second }
+}
+
+/** Breaks a paragraph into lines [width] points wide; page fields show [pageNumber] and [numPages]. */
+internal fun interface ParagraphMeasurer {
+    fun measure(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int): Para
+}
+
+/** Measures paragraphs as they are drawn. */
+internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : ParagraphMeasurer {
+
+    private class TextPara(
+        val layout: TextLayoutResult,
+        val boxLeft: Float,
+        val images: List<Pair<Int, ImageData>>,
+        val leaders: List<Pair<Int, Char>>,
+        floats: List<WordInline.Floating>,
+        props: ParagraphProps,
+        val charts: List<Pair<Int, Chart>> = emptyList(),
+        val diagrams: List<Pair<Int, Diagram>> = emptyList(),
+        val links: List<Pair<IntRange, LinkTarget>> = emptyList(),
+        val comments: List<Pair<IntRange, List<Int>>> = emptyList(),
+        val bookmarks: List<String> = emptyList(),
+        val tabs: Set<Int> = emptySet(),
+        notes: List<Pair<Int, Int>> = emptyList(),
+        val source: Int? = null,
+    ) : Para(props, floats, notes) {
+        override val lineCount get() = layout.lineCount
+
+        override fun lineTop(i: Int) = layout.getLineTop(i) / U
+        override fun lineBottom(i: Int) = layout.getLineBottom(i) / U
+        override fun op(x: Float, y: Float, fromLine: Int, toLine: Int): TextOp {
+            val rects = layout.placeholderRects
+            return TextOp(
+                layout = layout,
+                x = x + boxLeft,
+                y = y - lineTop(fromLine),
+                clipTop = lineTop(fromLine),
+                clipBottom = lineBottom(toLine - 1),
+                images = images.mapNotNull { (i, img) -> rects.getOrNull(i)?.let { it to img } },
+                leaders = leaders.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { Leader(it, c) } },
+                charts = charts.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { it to c } },
+                diagrams = diagrams.mapNotNull { (i, d) -> rects.getOrNull(i)?.let { it to d } },
+                links = links,
+                comments = comments,
+                bookmarks = if (fromLine == 0) bookmarks else emptyList(),
+                tabs = tabs,
+                source = source,
+            )
+        }
+    }
 
     private sealed interface Slot {
         val offset: Int
@@ -594,7 +865,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val diagram: Diagram? = null,
     ) : Slot
 
-    private fun measure(p: WordParagraph, width: Float): Para {
+    override fun measure(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int): Para {
         val props = p.props
         val b = AnnotatedString.Builder()
         val slots = ArrayList<Slot>()
@@ -620,7 +891,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 if (t[i] != '\t') continue
                 if (i > start) b.append(t, start, i)
                 slots.add(TabSlot(b.length, rp.sizePt * 0.7f))
-                b.append(OBJ)
+                b.append(WordLayoutEngine.OBJ)
                 start = i + 1
             }
             if (start < t.length) b.append(t, start, t.length)
@@ -654,17 +925,17 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
                 is WordInline.Image -> {
                     hasImage = true
                     slots.add(ImageSlot(b.length, inl.image, inl.widthPt.coerceAtLeast(1f), inl.heightPt.coerceAtLeast(1f)))
-                    b.append(OBJ)
+                    b.append(WordLayoutEngine.OBJ)
                 }
                 is WordInline.ChartObject -> {
                     hasImage = true
                     slots.add(ImageSlot(b.length, null, inl.widthPt.coerceAtLeast(1f), inl.heightPt.coerceAtLeast(1f), inl.chart))
-                    b.append(OBJ)
+                    b.append(WordLayoutEngine.OBJ)
                 }
                 is WordInline.DiagramObject -> {
                     hasImage = true
                     slots.add(ImageSlot(b.length, null, inl.widthPt.coerceAtLeast(1f), inl.heightPt.coerceAtLeast(1f), diagram = inl.diagram))
-                    b.append(OBJ)
+                    b.append(WordLayoutEngine.OBJ)
                 }
                 is WordInline.Floating -> floats.add(inl)
                 is WordInline.NoteRef -> {
@@ -693,7 +964,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val boxLeft = props.indentLeftPt + min(fl, 0f)
         val boxWidth = (width - boxLeft - props.indentRightPt).coerceAtLeast(12f)
         val style = TextStyle(
-            color = Color(mark.color ?: BLACK),
+            color = Color(mark.color ?: WordLayoutEngine.BLACK),
             fontSize = baseSize.sp,
             fontFamily = OfficeFonts.resolve(mark.fontFamily).family,
             textAlign = when (props.alignment) {
@@ -725,7 +996,7 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         for ((n, i) in tabIdx.withIndex()) {
             val off = slots[i].offset
             val x = boxLeft + layout.getHorizontalPosition(off, true) / U
-            val stop = nextStop(x, props)
+            val stop = nextStop(x, props, defaultTabPt)
             // Width of the text after this tab, up to the next tab or the end of its line.
             val segEnd = (
                 tabIdx.getOrNull(n + 1)?.let { slots[it].offset }
@@ -756,15 +1027,15 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
         val leaders = slots.mapIndexedNotNull { i, s ->
             if (s !is TabSlot || tabWidths[i] < 2f) return@mapIndexedNotNull null
             val x = boxLeft + layout.getHorizontalPosition(s.offset, true) / U
-            nextStop(x, props).leader?.let { i to it }
+            nextStop(x, props, defaultTabPt).leader?.let { i to it }
         }
         val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
         val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)) to i }
-        return Para(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source)
+        return TextPara(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source)
     }
 
     /** The first tab stop after [x] (points from the content's left edge). */
-    private fun nextStop(x: Float, props: ParagraphProps): TabStop {
+    private fun nextStop(x: Float, props: ParagraphProps, defaultTabPt: Float): TabStop {
         val eps = 0.5f
         var best: TabStop? = props.tabs.filter { it.positionPt > x + eps }.minByOrNull { it.positionPt }
         // A hanging indent acts as a tab stop for the first line.
@@ -772,17 +1043,8 @@ internal class WordLayoutEngine(private val doc: WordDocument, private val measu
             if (best == null || props.indentLeftPt < best.positionPt) best = TabStop(props.indentLeftPt, TabAlign.LEFT)
         }
         if (best != null) return best
-        val step = doc.defaultTabPt.takeIf { it > 1f } ?: 36f
+        val step = defaultTabPt.takeIf { it > 1f } ?: 36f
         return TabStop(ceil((x + eps) / step) * step, TabAlign.LEFT)
-    }
-
-    companion object {
-        const val BLACK = 0xFF000000.toInt()
-        /** Word's hyperlink color, for links whose text has no color of its own. */
-        const val LINK_BLUE = 0xFF0563C1.toInt()
-        const val OBJ = '￼'
-        /** Height of the band holding the rule above footnotes and endnotes: one line of 11pt text. */
-        const val SEPARATOR_H = 13f
     }
 }
 

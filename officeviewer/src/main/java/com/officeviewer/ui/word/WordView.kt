@@ -104,9 +104,14 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: OfficeFindState? = null, edit: OfficeEditState? = null) {
     val pagesState = rememberLazyListState()
+    // Kept here, so that it is there again on coming back from the flow of text.
+    val resolver = LocalFontFamilyResolver.current
+    val engine = remember(resolver) {
+        WordLayoutEngine(TextParagraphMeasurer(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)))
+    }
     val editor = edit?.takeIf { it.wordSession != null }?.let { rememberWordEditor(it) }
     if (editor == null || !edit.enabled) {
-        WordPages(doc, modifier, find, pagesState, null)
+        WordPages(doc, engine, modifier, find, pagesState, null)
         return
     }
     Column(modifier) {
@@ -114,20 +119,18 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
         if (editor.flow) {
             WordFlowEditor(doc, editor, Modifier.weight(1f).fillMaxWidth())
         } else {
-            WordPages(doc, Modifier.weight(1f).fillMaxWidth(), find, pagesState, editor)
+            WordPages(doc, engine, Modifier.weight(1f).fillMaxWidth(), find, pagesState, editor)
         }
     }
 }
 
 @Composable
-private fun WordPages(doc: WordDocument, modifier: Modifier, find: OfficeFindState?, state: LazyListState, editor: WordEditor?) {
+private fun WordPages(doc: WordDocument, engine: WordLayoutEngine, modifier: Modifier, find: OfficeFindState?, state: LazyListState, editor: WordEditor?) {
     val resolver = LocalFontFamilyResolver.current
     val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
     val diagrams = remember(resolver, charts) { DiagramPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), charts) }
-    val pages by produceState<List<Page>?>(null, doc, resolver) {
-        value = withContext(Dispatchers.Default) {
-            WordLayoutEngine(doc, TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0)).layout()
-        }
+    val pages by produceState<List<Page>?>(null, doc, engine) {
+        value = withContext(Dispatchers.Default) { engine.layout(doc) }
     }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val padPx = with(LocalDensity.current) { PAGE_GAP.toPx() }

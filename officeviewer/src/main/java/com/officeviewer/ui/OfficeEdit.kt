@@ -18,6 +18,8 @@ import com.officeviewer.internal.edit.UndoStack
 import com.officeviewer.internal.edit.WordEdit
 import com.officeviewer.internal.edit.WordEditSession
 import com.officeviewer.internal.edit.WordFormat
+import com.officeviewer.internal.edit.WordList
+import com.officeviewer.internal.edit.WordStructure
 import com.officeviewer.internal.edit.WordSpan
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
@@ -311,6 +313,18 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     /** Formats part of a Word paragraph's text; null when nothing changed. */
     internal fun formatText(id: Int, from: Int, to: Int, format: WordFormat): WordEdit? =
         applyWordEdit { it.formatText(id, from, to, format) }
+
+    /** What a Word paragraph is: a heading, in a list; null when it cannot be edited. */
+    internal fun structure(id: Int): WordStructure? = wordSession?.structure(id)
+
+    /** Makes a Word paragraph a heading, or plain text for 0; null when nothing changed. */
+    internal fun setHeading(id: Int, level: Int): WordEdit? = applyWordEdit { it.setHeading(id, level) }
+
+    /** Puts a Word paragraph in a list, or in none; null when nothing changed. */
+    internal fun setList(id: Int, kind: WordList?): WordEdit? = applyWordEdit { it.setList(id, kind) }
+
+    /** Moves a Word list paragraph in or out by levels; null when nothing changed. */
+    internal fun moveListLevel(id: Int, by: Int): WordEdit? = applyWordEdit { it.moveListLevel(id, by) }
 
     /** Comments on part of a Word paragraph's text, as [commentAuthor]; null when nothing changed. */
     internal fun addWordComment(id: Int, from: Int, to: Int, text: String): WordEdit? =

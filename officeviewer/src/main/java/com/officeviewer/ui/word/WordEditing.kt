@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import com.officeviewer.internal.docx.DocxTextPatcher.OBJECT
 import com.officeviewer.internal.edit.WordEdit
 import com.officeviewer.internal.edit.WordFormat
+import com.officeviewer.internal.edit.WordList
+import com.officeviewer.internal.edit.WordStructure
 import com.officeviewer.internal.edit.WordSpan
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.WordBlock
@@ -100,6 +102,10 @@ internal class WordEditor(private val edit: OfficeEditState) {
 
     /** How the active paragraph's text looked when it was last read; see [spansNow]. */
     private var spans by mutableStateOf(Spans("", emptyList()))
+
+    /** What the active paragraph is: a heading, in a list. */
+    var structure by mutableStateOf<WordStructure?>(null)
+        private set
 
     /** The comment being written, or null; its text is in [draftText]. */
     var draft by mutableStateOf<CommentDraft?>(null)
@@ -173,6 +179,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
 
     private fun readSpans() {
         spans = Spans(base, active?.let { edit.paragraphSpans(it) }.orEmpty())
+        structure = active?.let { edit.structure(it) }
     }
 
     /** How [now], the text in [field], looks; what is not yet in the document looks like what it follows. */
@@ -230,6 +237,20 @@ internal class WordEditor(private val edit: OfficeEditState) {
             return
         }
         if (edit.formatText(id, range.first, range.last + 1, format) != null) readSpans()
+    }
+
+    /** Makes the paragraph a heading of [level], or plain text for 0. */
+    fun setHeading(level: Int) = restructure { edit.setHeading(it, level) }
+
+    /** Puts the paragraph in a list of [kind], or takes it out of the one it is in. */
+    fun toggleList(kind: WordList) = restructure { edit.setList(it, kind.takeIf { k -> k != structure?.list }) }
+
+    fun moveListLevel(by: Int) = restructure { edit.moveListLevel(it, by) }
+
+    private inline fun restructure(change: (Int) -> WordEdit?) {
+        flush()
+        val id = active ?: return
+        if (change(id) != null) readSpans()
     }
 
     // ------------------------------------------------------------------ comments
@@ -340,6 +361,16 @@ internal class WordEditor(private val edit: OfficeEditState) {
             notice = "Ảnh, chú thích và trường tự động (▣) được giữ lại, không xoá khi sửa chữ."
             return
         }
+        if (now == GUARD + "\n" && base.isEmpty() && structure?.list != null) {
+            // Enter in an empty item ends the list, or goes one level out.
+            field.edit {
+                replace(0, length, GUARD)
+                selection = TextRange(GUARD.length)
+            }
+            seen = GUARD
+            restructure { if (structure!!.level > 0) edit.moveListLevel(it, -1) else edit.setList(it, null) }
+            return
+        }
         if (now.count { it == '\n' } > before.count { it == '\n' }) flush()
     }
 
@@ -351,6 +382,11 @@ internal class WordEditor(private val edit: OfficeEditState) {
         seen = field.text.toString()
         flush()
         val id = active ?: return
+        if (structure?.list != null && (structure?.heading ?: 0) == 0) {
+            // The first Backspace takes away the bullet or number.
+            restructure { edit.setList(it, null) }
+            return
+        }
         val done = edit.mergeWithPrevious(id)
         if (done == null) notice = "Không gộp được với phần phía trước (bảng, mục lục, ngắt section hoặc đầu tài liệu)." else moveTo(done)
     }
@@ -541,10 +577,20 @@ private fun sizeLabel(pt: Float) = if (pt == pt.toInt().toFloat()) pt.toInt().to
 @Composable
 private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
     val look = editor.look()
-    // 0 = closed, 1 = colours, 2 = sizes
+    val structure = editor.structure
+    // 0 = closed, 1 = colours, 2 = sizes, 3 = heading and list
     var picker by remember(editor.active) { mutableIntStateOf(0) }
     val row = Modifier.fillMaxWidth().background(Color.White).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 5.dp)
     Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        val kind = listOfNotNull(
+            when (structure?.list) {
+                WordList.BULLET -> "•"
+                WordList.NUMBER -> "1."
+                null -> null
+            },
+            structure?.heading?.takeIf { it > 0 }?.let { "H$it" },
+        )
+        FormatChip(kind.joinToString(" ").ifEmpty { "¶" } + " ▾", picker == 3, accent = WORD_ACCENT) { picker = if (picker == 3) 0 else 3 }
         FormatChip("B", look.bold == true, bold = true, accent = WORD_ACCENT) { editor.format(WordFormat(bold = look.bold != true)) }
         FormatChip("I", look.italic == true, italic = true, accent = WORD_ACCENT) { editor.format(WordFormat(italic = look.italic != true)) }
         FormatChip("U", look.underline == true, underline = true, accent = WORD_ACCENT) { editor.format(WordFormat(underline = look.underline != true)) }
@@ -555,6 +601,22 @@ private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
         FormatChip("💬 +", false) { editor.startComment() }
         val comments = remember(doc, editor.active) { editor.active?.let { commentsOf(doc, it) }.orEmpty() }
         if (comments.isNotEmpty()) FormatChip("💬 ${comments.size}", false) { editor.viewing = comments }
+    }
+    if (picker == 3) {
+        Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            val list = structure?.list
+            FormatChip("• Danh sách", list == WordList.BULLET, accent = WORD_ACCENT) { editor.toggleList(WordList.BULLET) }
+            FormatChip("1. Đánh số", list == WordList.NUMBER, accent = WORD_ACCENT) { editor.toggleList(WordList.NUMBER) }
+            if (list != null) {
+                FormatChip("Lùi ra", false) { editor.moveListLevel(-1) }
+                FormatChip("Thụt vào", false) { editor.moveListLevel(1) }
+            }
+        }
+        Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            for (level in 0..3) {
+                FormatChip(if (level == 0) "Thường" else "Tiêu đề $level", structure?.heading == level, accent = WORD_ACCENT) { editor.setHeading(level) }
+            }
+        }
     }
     if (picker == 1) {
         Row(row, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
