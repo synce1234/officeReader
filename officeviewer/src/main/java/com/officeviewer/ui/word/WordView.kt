@@ -110,7 +110,7 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
         return
     }
     Column(modifier) {
-        WordModeBar(editor)
+        WordModeBar(doc, editor)
         if (editor.flow) {
             WordFlowEditor(doc, editor, Modifier.weight(1f).fillMaxWidth())
         } else {
@@ -164,6 +164,7 @@ private fun WordPages(doc: WordDocument, modifier: Modifier, find: OfficeFindSta
 
     // Comments: tapping highlighted text opens a card with its comments.
     var openComments by remember(doc) { mutableStateOf<List<Int>?>(null) }
+    val resolved = remember(doc) { doc.comments.indices.filterTo(HashSet()) { doc.comments[it].resolved } }
 
     // Links: a bookmark scrolls to its paragraph, any other address leaves the document.
     val openLink = LocalOpenLink.current
@@ -269,6 +270,7 @@ private fun WordPages(doc: WordDocument, modifier: Modifier, find: OfficeFindSta
                             marks = pair?.first ?: emptyList(),
                             currentMarks = pair?.second ?: emptyList(),
                             activeComments = openComments,
+                            resolved = resolved,
                             onLink = follow,
                             onComment = onOpenComments,
                             selection = selection,
@@ -295,14 +297,15 @@ private fun WordPages(doc: WordDocument, modifier: Modifier, find: OfficeFindSta
             }
         }
         if (editor != null) {
-            WordEditorPanel(editor, Modifier.align(Alignment.BottomCenter).imePadding())
+            WordEditorPanel(doc, editor, Modifier.align(Alignment.BottomCenter).imePadding())
+            WordCommentCards(doc, editor, Modifier.align(Alignment.BottomCenter).imePadding())
             WordNotice(editor, Modifier.align(Alignment.TopCenter))
         }
         val items = openComments?.mapNotNull { doc.comments.getOrNull(it) }.orEmpty()
         if (items.isNotEmpty()) {
             CommentPanel(
                 title = if (items.size == 1) "Bình luận" else "Bình luận (${items.size})",
-                comments = items.map { CommentItem(it.author, it.date, it.text) },
+                comments = items.map { CommentItem(it.author, it.date, it.text, it.resolved) },
                 accent = COMMENT_LINE,
                 onDismiss = { openComments = null },
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -315,8 +318,11 @@ private val PAGE_GAP = 12.dp
 private val MARK = Color(0x66FFD600)
 private val CURRENT_MARK = Color(0x99FF8C00)
 private val COMMENT_MARK = Color(0x38FFB300)
+/** For text whose comments are all resolved. */
+private val RESOLVED_MARK = Color(0x1F757575)
+private val RESOLVED_LINE = Color(0xFF9E9E9E)
 private val COMMENT_ACTIVE = Color(0x66FFB300)
-private val COMMENT_LINE = Color(0xFFE69500)
+internal val COMMENT_LINE = Color(0xFFE69500)
 
 private const val TAP_SLOP_DP = 6f
 
@@ -438,6 +444,7 @@ private fun PageView(
     marks: List<Rect>,
     currentMarks: List<Rect>,
     activeComments: List<Int>?,
+    resolved: Set<Int>,
     onLink: (LinkTarget) -> Unit,
     onComment: (List<Int>?) -> Unit,
     selection: WordSelection?,
@@ -511,10 +518,12 @@ private fun PageView(
                         scale(s, s, pivot = Offset.Zero) {
                             for ((ids, rects) in comments) {
                                 val active = activeComments != null && ids.any { it in activeComments }
-                                val fill = if (active) COMMENT_ACTIVE else COMMENT_MARK
+                                val done = resolved.isNotEmpty() && ids.all { it in resolved }
+                                val fill = if (active) COMMENT_ACTIVE else if (done) RESOLVED_MARK else COMMENT_MARK
+                                val line = if (done) RESOLVED_LINE else COMMENT_LINE
                                 for (r in rects) {
                                     drawRect(fill, r.topLeft, r.size)
-                                    drawLine(COMMENT_LINE, Offset(r.left, r.bottom), Offset(r.right, r.bottom), if (active) 1.5f else 0.9f)
+                                    drawLine(line, Offset(r.left, r.bottom), Offset(r.right, r.bottom), if (active) 1.5f else 0.9f)
                                 }
                             }
                             for (r in marks) drawRect(MARK, r.topLeft, r.size)

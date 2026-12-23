@@ -8,6 +8,7 @@ import com.officeviewer.model.Presentation
 import com.officeviewer.model.SlideSource
 import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
+import com.officeviewer.model.RunProps
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.Workbook
 import java.io.File
@@ -201,6 +202,24 @@ internal interface SlideEditSession : EditSession {
     fun deleteSlide(slide: Int): EditCommand?
 }
 
+/** Formatting to set on Word text; what is null stays as it is. */
+internal data class WordFormat(
+    val bold: Boolean? = null,
+    val italic: Boolean? = null,
+    val underline: Boolean? = null,
+    /** ARGB, or [CLEAR_COLOR] for the automatic colour. */
+    val color: Int? = null,
+    val sizePt: Float? = null,
+) {
+    companion object {
+        /** Transparent, which no text colour is. */
+        const val CLEAR_COLOR = 0
+    }
+}
+
+/** How characters [start] until [end] of a paragraph's text look. */
+internal class WordSpan(val start: Int, val end: Int, val props: RunProps)
+
 /** A change to a Word document's text: how to undo it, and the paragraphs it left, in order. */
 internal class WordEdit(
     val command: EditCommand,
@@ -237,4 +256,25 @@ internal interface WordEditSession : EditSession {
 
     /** Removes a paragraph, or only its content where the file needs a paragraph; null when nothing changed. */
     fun deleteParagraph(id: Int): WordEdit?
+
+    /** How the text of a paragraph (see [paragraphText]) looks, in order and without gaps. */
+    fun paragraphSpans(id: Int): List<WordSpan>
+
+    /** Formats characters [from] until [to] of a paragraph's text; null when nothing changed. */
+    fun formatText(id: Int, from: Int, to: Int, format: WordFormat): WordEdit?
+
+    /** Comments on characters [from] until [to] of a paragraph's text; null for a blank [text]. */
+    fun addComment(id: Int, from: Int, to: Int, text: String, author: String): WordEdit?
+
+    /** Text of the comment with this [com.officeviewer.model.WordComment.id], or null when there is none. */
+    fun commentText(comment: String): String?
+
+    /** Replaces the text of a comment; null when nothing changed or [text] is blank. */
+    fun setCommentText(comment: String, text: String): WordEdit?
+
+    /** Marks a comment, with its whole thread, resolved or open again; null when nothing changed. */
+    fun setCommentResolved(comment: String, resolved: Boolean): WordEdit?
+
+    /** Removes a comment and the replies to it; null when there is none. */
+    fun deleteComment(comment: String): WordEdit?
 }

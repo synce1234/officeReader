@@ -127,13 +127,28 @@ internal class DocxParser(
             val author = (el.attr("author")?.takeIf { it.isNotBlank() } ?: el.attr("initials").orEmpty()).trim()
             val date = el.attr("date")?.takeIf { it.isNotBlank() }
             val idx = list.size
-            list.add(WordComment(author, date, extractText(el)))
+            list.add(WordComment(author, date, extractText(el), isResolved(el), id))
             indexById[id] = idx
             return idx
         }
 
         fun start(id: String?) { register(id)?.let { active.add(it) } }
         fun end(id: String?) { indexById[id]?.let { active.remove(it) } }
+
+        /** commentsExtended.xml by paragraph id: the comment replied to, if any, and whether it is done. */
+        private val extended: Map<String, Pair<String?, Boolean>> by lazy {
+            pkg.xml(pkg.relByType(main, "/commentsExtended"))?.children("commentEx")?.mapNotNull { e ->
+                val id = e.attr("paraId") ?: return@mapNotNull null
+                id.uppercase() to (e.attr("paraIdParent")?.uppercase() to e.attr("done").isTrue())
+            }?.toMap() ?: emptyMap()
+        }
+
+        /** Replies are as resolved as the comment that starts their thread. */
+        private fun isResolved(comment: XElement): Boolean {
+            var id = comment.children("p").lastOrNull()?.attr("paraId")?.uppercase() ?: return false
+            repeat(extended.size) { id = extended[id]?.first ?: return extended[id]?.second == true }
+            return false
+        }
 
         private fun extractText(comment: XElement): String {
             val paras = ArrayList<String>()
@@ -252,6 +267,16 @@ internal class DocxParser(
             }
         }
         return r
+    }
+
+    /** While editing: how text without properties of its own looks in each paragraph read, by its id. */
+    private val paragraphRuns = HashMap<Int, RunProps>()
+
+    /** How a run with properties [rPr] looks in paragraph [id]; by its styles alone unless [direct]. */
+    fun runLook(id: Int, rPr: XElement?, direct: Boolean): RunProps {
+        var props = paragraphRuns[id] ?: baseRun()
+        for (s in styles.chain(rPr?.child("rStyle")?.attr("val"))) props = applyRPr(props, s.el.child("rPr"))
+        return if (direct) applyRPr(props, rPr) else props
     }
 
     private fun themeFont(name: String?): String? = when {
@@ -502,6 +527,7 @@ internal class DocxParser(
             // Text boxes inside the paragraph read paragraphs of their own, with their own bookmarks.
             val outerBookmarks = bookmarks
             bookmarks = ArrayList()
+            if (p.editId >= 0) paragraphRuns[p.editId] = run
             inlines(p.children, run, parts, extraBlocks)
             val marks = bookmarks
             bookmarks = outerBookmarks

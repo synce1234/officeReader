@@ -17,6 +17,8 @@ import com.officeviewer.internal.edit.SlideEditSession
 import com.officeviewer.internal.edit.UndoStack
 import com.officeviewer.internal.edit.WordEdit
 import com.officeviewer.internal.edit.WordEditSession
+import com.officeviewer.internal.edit.WordFormat
+import com.officeviewer.internal.edit.WordSpan
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
@@ -302,6 +304,30 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     /** Removes a Word paragraph; null when nothing changed. */
     internal fun deleteParagraph(id: Int): WordEdit? = applyWordEdit { it.deleteParagraph(id) }
+
+    /** How the text of a Word paragraph looks. */
+    internal fun paragraphSpans(id: Int): List<WordSpan> = wordSession?.paragraphSpans(id).orEmpty()
+
+    /** Formats part of a Word paragraph's text; null when nothing changed. */
+    internal fun formatText(id: Int, from: Int, to: Int, format: WordFormat): WordEdit? =
+        applyWordEdit { it.formatText(id, from, to, format) }
+
+    /** Comments on part of a Word paragraph's text, as [commentAuthor]; null when nothing changed. */
+    internal fun addWordComment(id: Int, from: Int, to: Int, text: String): WordEdit? =
+        applyWordEdit { it.addComment(id, from, to, text, commentAuthor.trim()) }
+
+    /** Text of a Word comment, or null when there is none with this id. */
+    internal fun wordCommentText(comment: String): String? = wordSession?.commentText(comment)
+
+    /** Replaces the text of a Word comment; null when nothing changed. */
+    internal fun setWordComment(comment: String, text: String): WordEdit? = applyWordEdit { it.setCommentText(comment, text) }
+
+    /** Marks a Word comment's thread resolved or open again; null when nothing changed. */
+    internal fun resolveWordComment(comment: String, resolved: Boolean): WordEdit? =
+        applyWordEdit { it.setCommentResolved(comment, resolved) }
+
+    /** Removes a Word comment and its replies; null when there is none. */
+    internal fun deleteWordComment(comment: String): WordEdit? = applyWordEdit { it.deleteComment(comment) }
 
     private inline fun applyWordEdit(action: (WordEditSession) -> WordEdit?): WordEdit? {
         val s = wordSession ?: return null

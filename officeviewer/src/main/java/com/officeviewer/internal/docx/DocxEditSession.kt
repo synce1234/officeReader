@@ -6,6 +6,8 @@ import com.officeviewer.internal.edit.EditCommand
 import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.WordEdit
 import com.officeviewer.internal.edit.WordEditSession
+import com.officeviewer.internal.edit.WordFormat
+import com.officeviewer.internal.edit.WordSpan
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
@@ -16,15 +18,19 @@ import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.IdentityHashMap
+import java.util.Locale
 
 /**
  * Surgical DOCX editing session backed by an immutable baseline copy ([workingFile]) of the source.
  *
  * The main part is kept as a DOM. Each change puts new paragraphs in place of a stretch of siblings;
  * undoing puts the very same old nodes back. After each change the document is read again from the
- * DOM, so the viewer shows what will be saved. On save only the main part is written; every other
- * part, and every paragraph not edited, stays as it was.
+ * DOM, so the viewer shows what will be saved. Comments live in parts of their own, which are kept as
+ * bytes laid over the package. On save only the parts that changed are written; every other part, and
+ * every paragraph not edited, stays as it was.
  *
  * Paragraphs of the body, its tables and its unlocked content controls can be edited; headers, notes,
  * text boxes and the inside of fields that span paragraphs (a table of contents) cannot.
@@ -56,6 +62,12 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     /** Names the DOM's present state; 0 is the file as it was opened. */
     private var state = 0
     private var states = 0
+
+    /** Comment parts, relationships and content types as changed; laid over [pkg]. */
+    private var parts: Map<String, ByteArray> = emptyMap()
+
+    /** The parser that last read the document; it knows the styles. */
+    private lateinit var parser: DocxParser
 
     override var document: WordDocument
         private set
@@ -171,14 +183,110 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         return out
     }
 
-    /** Puts [new] in the place of the adjoining siblings [old]; [shown] are the paragraphs to tell of. */
-    private fun replace(old: List<Node>, new: List<Node>, shown: List<Element>, caret: Int = 0): WordEdit {
-        val parent = old[0].parentNode
-        // Undo and redo run in order, so the tree around is then as it is now, and this node still follows.
-        val anchor: Node? = old.last().nextSibling
-        val from = state
-        val to = ++states
-        fun swap(out: List<Node>, into: List<Node>, newState: Int) {
+    @Synchronized
+    override fun paragraphSpans(id: Int): List<WordSpan> {
+        val p = editable(id) ?: return emptyList()
+        return DocxRangePatcher.spans(p, DocxRangePatcher.commentsBefore(p)).map { s ->
+            val comments = document.comments.indices.filter { document.comments[it].id in s.comments }
+            WordSpan(s.start, s.end, look(id, s.rPr, direct = true).copy(comments = comments))
+        }
+    }
+
+    private fun look(id: Int, rPr: Element?, direct: Boolean) = parser.runLook(id, rPr?.let { plain(it).single() }, direct)
+
+    @Synchronized
+    override fun formatText(id: Int, from: Int, to: Int, format: WordFormat): WordEdit? {
+        val p = editable(id) ?: return null
+        val now = DocxRangePatcher.format(p, from, to, format) { look(id, it, direct = false) } ?: return null
+        idOf[now] = id
+        return replace(listOf(p), listOf(now), listOf(now), from)
+    }
+
+    // ------------------------------------------------------------------ comments
+
+    @Synchronized
+    override fun addComment(id: Int, from: Int, to: Int, text: String, author: String): WordEdit? {
+        val p = editable(id) ?: return null
+        if (text.isBlank()) return null
+        val comments = DocxComments(pkg, main)
+        val new = newAnnotationId(comments.ids())
+        val now = DocxRangePatcher.comment(p, from, to, new, comments.style("annotation reference")) ?: return null
+        idOf[now] = id
+        // Word writes the local time and marks it as UTC.
+        val date = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+        comments.add(new, text.trim(), author, date)
+        return change(listOf(Swap(listOf(p), listOf(now))), parts + comments.result(), listOf(now), from)
+    }
+
+    /** An id no comment, bookmark or other annotation of the document has. */
+    private fun newAnnotationId(comments: List<String>): String {
+        val used = comments.mapNotNullTo(HashSet()) { it.toIntOrNull() }
+        val all = dom.getElementsByTagNameNS("*", "*")
+        var i = 0
+        while (true) {
+            val e = all.item(i++) as Element? ?: break
+            e.getAttributeNS(DocxTextPatcher.W_NS, "id").toIntOrNull()?.let { used.add(it) }
+        }
+        val max = used.maxOrNull() ?: -1
+        val new = if (max in -1 until Int.MAX_VALUE - 1) max + 1 else generateSequence(0) { it + 1 }.first { it !in used }
+        return new.toString()
+    }
+
+    @Synchronized
+    override fun commentText(comment: String): String? = DocxComments(pkg, main).text(comment)
+
+    @Synchronized
+    override fun setCommentText(comment: String, text: String): WordEdit? {
+        if (text.isBlank()) return null
+        val comments = DocxComments(pkg, main)
+        return if (comments.setText(comment, text.trim())) change(emptyList(), parts + comments.result(), emptyList()) else null
+    }
+
+    @Synchronized
+    override fun setCommentResolved(comment: String, resolved: Boolean): WordEdit? {
+        val comments = DocxComments(pkg, main)
+        return if (comments.setResolved(comment, resolved)) change(emptyList(), parts + comments.result(), emptyList()) else null
+    }
+
+    @Synchronized
+    override fun deleteComment(comment: String): WordEdit? {
+        val comments = DocxComments(pkg, main)
+        if (comment !in comments.ids()) return null
+        val ids = comments.thread(comment, whole = false)
+        comments.remove(ids)
+        // Each mark goes with the paragraph, or the other piece of the body, it was read with.
+        val units = LinkedHashSet<Element>()
+        for (mark in DocxRangePatcher.commentMarks(dom.documentElement, ids)) {
+            var e: Element? = mark
+            while (e != null && e !in converted) e = e.parentNode as? Element
+            e?.let { units.add(it) }
+        }
+        val swaps = units.map { unit ->
+            if (DocxRangePatcher.commentMarks(unit, ids).firstOrNull() === unit) return@map Swap(listOf(unit), emptyList())
+            val now = DocxRangePatcher.withoutComments(unit, ids)
+            idOf[unit]?.let { idOf[now] = it }
+            Swap(listOf(unit), listOf(now))
+        }
+        return change(swaps, parts + comments.result(), swaps.flatMap { it.new }.filterIsInstance<Element>())
+    }
+
+    // ------------------------------------------------------------------ changing the document
+
+    /** Puts [new] in the place of the adjoining siblings [old]. */
+    private inner class Swap(val old: List<Node>, val new: List<Node>) {
+        private val parent: Node = old[0].parentNode
+
+        // Undo and redo run in order, so the tree around is then as it was, and this node still follows.
+        private var anchor: Node? = null
+
+        fun apply() {
+            anchor = old.last().nextSibling
+            put(old, new)
+        }
+
+        fun revert() = put(new, old)
+
+        private fun put(out: List<Node>, into: List<Node>) {
             for (n in out) {
                 parent.removeChild(n)
                 idOf[n]?.let { current.remove(it) }
@@ -187,15 +295,39 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
                 parent.insertBefore(n, anchor)
                 if (n is Element) idOf[n]?.let { current[it] = n }
             }
+        }
+    }
+
+    private fun replace(old: List<Node>, new: List<Node>, shown: List<Element>, caret: Int = 0): WordEdit =
+        change(listOf(Swap(old, new)), parts, shown, caret)
+
+    /** Makes [swaps] in the text and [newParts] the changed parts; [shown] are the paragraphs to tell of. */
+    private fun change(swaps: List<Swap>, newParts: Map<String, ByteArray>, shown: List<Element>, caret: Int = 0): WordEdit {
+        val oldParts = parts
+        val from = state
+        val to = if (swaps.isEmpty()) from else ++states
+        fun show(p: Map<String, ByteArray>, newState: Int, touched: List<Node>) {
+            if (p !== parts) {
+                parts = p
+                pkg.setOverlay(p)
+            }
             state = newState
             document = read()
-            lastTouched = into.firstNotNullOfOrNull { idOf[it] }
+            if (swaps.isNotEmpty()) lastTouched = touched.firstNotNullOfOrNull { idOf[it] }
         }
-        swap(old, new, to)
+        fun forward() {
+            swaps.forEach { it.apply() }
+            show(newParts, to, swaps.flatMap { it.new })
+        }
+        fun back() {
+            swaps.asReversed().forEach { it.revert() }
+            show(oldParts, from, swaps.flatMap { it.old })
+        }
+        forward()
         return WordEdit(
             object : EditCommand {
-                override fun undo() = synchronized(this@DocxEditSession) { swap(new, old, from) }
-                override fun redo() = synchronized(this@DocxEditSession) { swap(old, new, to) }
+                override fun undo() = synchronized(this@DocxEditSession) { back() }
+                override fun redo() = synchronized(this@DocxEditSession) { forward() }
             },
             shown.mapNotNull { idOf[it] },
             caret,
@@ -212,7 +344,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         for (c in XmlDom.childElements(root)) {
             if (XmlDom.localNameOf(c) == "body") x.children.add(blocks(c)) else x.children.addAll(plain(c))
         }
-        return DocxParser(pkg, main, images).parse(x)
+        return DocxParser(pkg, main, images).also { parser = it }.parse(x)
     }
 
     /** Fields open where [blocks] has got to. */
@@ -292,7 +424,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
 
     /** The parts the edits change. */
     @Synchronized
-    internal fun buildParts(): Map<String, ByteArray> = if (state == 0) emptyMap() else mapOf(main to XmlDom.serialize(dom))
+    internal fun buildParts(): Map<String, ByteArray> = if (state == 0) parts else parts + (main to XmlDom.serialize(dom))
 
     override fun writeTo(target: File) {
         OpcPatcher.patch(workingFile, target, modifiedParts = buildParts())

@@ -3,6 +3,12 @@ package com.officeviewer.ui.word
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,12 +45,28 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.officeviewer.internal.docx.DocxTextPatcher.OBJECT
 import com.officeviewer.internal.edit.WordEdit
+import com.officeviewer.internal.edit.WordFormat
+import com.officeviewer.internal.edit.WordSpan
+import com.officeviewer.model.RunProps
+import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WordTable
+import com.officeviewer.ui.ColorChip
+import com.officeviewer.ui.CommentActions
+import com.officeviewer.ui.CommentEditorPanel
+import com.officeviewer.ui.CommentItem
+import com.officeviewer.ui.CommentPanel
+import com.officeviewer.ui.FormatChip
+import com.officeviewer.ui.TEXT_COLOR_SWATCHES
 import com.officeviewer.ui.OfficeEditState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -76,6 +98,17 @@ internal class WordEditor(private val edit: OfficeEditState) {
      */
     val field = TextFieldState()
 
+    /** How the active paragraph's text looked when it was last read; see [spansNow]. */
+    private var spans by mutableStateOf(Spans("", emptyList()))
+
+    /** The comment being written, or null; its text is in [draftText]. */
+    var draft by mutableStateOf<CommentDraft?>(null)
+        private set
+    val draftText = TextFieldState()
+
+    /** Ids of the comments shown in a card, or null. */
+    var viewing by mutableStateOf<List<String>?>(null)
+
     /** The active paragraph's text in the document, and all of [field] as last seen. */
     private var base = ""
     private var seen = ""
@@ -91,6 +124,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
             return false
         }
         active = id
+        closeComments()
         load(t, caret ?: t.length)
         return true
     }
@@ -104,6 +138,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
     fun close() {
         flush()
         active = null
+        closeComments()
     }
 
     fun delete() {
@@ -133,6 +168,117 @@ internal class WordEditor(private val edit: OfficeEditState) {
                 caret -= length + 1
             }
         }
+        readSpans()
+    }
+
+    private fun readSpans() {
+        spans = Spans(base, active?.let { edit.paragraphSpans(it) }.orEmpty())
+    }
+
+    /** How [now], the text in [field], looks; what is not yet in the document looks like what it follows. */
+    private fun spansNow(now: String): List<WordSpan> =
+        spans.let { if (now == it.text) it.list else moved(it.list, it.text, now) }
+
+    /**
+     * Shows the text of [field] as it is formatted, with sizes as [size] gives them, and objects as boxes.
+     * Keep the result: a field given another one starts the keyboard anew, in the middle of a word.
+     */
+    fun output(size: (Float) -> Float) = OutputTransformation {
+        val shown = spansNow(asCharSequence().toString().removePrefix(GUARD))
+        for (i in 0 until length) if (charAt(i) == OBJECT) replace(i, i + 1, "▣")
+        for (s in shown) {
+            val from = (s.start + GUARD.length).coerceAtMost(length)
+            val to = (s.end + GUARD.length).coerceAtMost(length)
+            if (from >= to) continue
+            addStyle(spanStyle(s.props.copy(sizePt = size(s.props.sizePt))), from, to)
+            if (s.props.comments.isNotEmpty()) addStyle(SpanStyle(background = COMMENTED), from, to)
+        }
+    }
+
+    // ------------------------------------------------------------------ formatting
+
+    /** The selected text, or the word the caret is in ([touching]: or at the end of), as offsets into the text. */
+    private fun target(touching: Boolean = false): IntRange? {
+        val t = typed()
+        val from = (field.selection.min - GUARD.length).coerceIn(0, t.length)
+        val to = (field.selection.max - GUARD.length).coerceIn(0, t.length)
+        return if (from < to) from until to else wordAt(t, from, touching)
+    }
+
+    /** How the selected text looks, or the text at the caret. What differs within it is null. */
+    fun look(): WordFormat {
+        val list = spansNow(typed())
+        val at = (field.selection.min - GUARD.length).coerceAtLeast(0)
+        val range = target() ?: (maxOf(at - 1, 0)..maxOf(at - 1, 0))
+        val props = list.filter { it.start <= range.last && it.end > range.first }.map { it.props }
+        fun <T> common(value: (RunProps) -> T): T? = props.map(value).distinct().singleOrNull()
+        return WordFormat(
+            bold = props.isNotEmpty() && props.all { it.bold },
+            italic = props.isNotEmpty() && props.all { it.italic },
+            underline = props.isNotEmpty() && props.all { it.underline },
+            color = common { it.color },
+            sizePt = common { it.sizePt },
+        )
+    }
+
+    fun format(format: WordFormat) {
+        flush()
+        val id = active ?: return
+        val range = target()
+        if (range == null) {
+            notice = "Bôi đen chữ cần định dạng trước."
+            return
+        }
+        if (edit.formatText(id, range.first, range.last + 1, format) != null) readSpans()
+    }
+
+    // ------------------------------------------------------------------ comments
+
+    /** Starts a comment on the selected text, else on the word at the caret, else on the whole paragraph. */
+    fun startComment() {
+        flush()
+        val id = active ?: return
+        val range = target(touching = true) ?: typed().indices
+        viewing = null
+        draftText.setTextAndPlaceCursorAtEnd("")
+        draft = CommentDraft(null, id, range.first, range.last + 1)
+    }
+
+    fun editComment(comment: String) {
+        val t = edit.wordCommentText(comment) ?: return
+        draftText.setTextAndPlaceCursorAtEnd(t)
+        draft = CommentDraft(comment)
+    }
+
+    fun saveComment() {
+        val d = draft ?: return
+        val t = draftText.text.toString()
+        if (t.isBlank()) {
+            notice = "Bình luận chưa có nội dung."
+            return
+        }
+        if (d.comment != null) edit.setWordComment(d.comment, t) else edit.addWordComment(d.paragraph, d.from, d.to, t)
+        draft = null
+    }
+
+    fun cancelComment() {
+        draft = null
+    }
+
+    fun resolveComment(comment: String, resolved: Boolean) {
+        edit.resolveWordComment(comment, resolved)
+    }
+
+    fun deleteComment(comment: String) {
+        edit.deleteWordComment(comment)
+        draft = null
+    }
+
+    val commentAuthor: String get() = edit.commentAuthor
+
+    private fun closeComments() {
+        draft = null
+        viewing = null
     }
 
     private fun moveTo(done: WordEdit) {
@@ -152,6 +298,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
         }
         // The field's own undo would bring back another paragraph's text; the document has its own.
         field.undoState.clearHistory()
+        readSpans()
     }
 
     /** Follows the field while the editor is shown. */
@@ -219,6 +366,8 @@ internal class WordEditor(private val edit: OfficeEditState) {
             if (otherText != null) load(otherText, otherText.length)
         } else if (t != base) {
             load(t, field.selection.start - GUARD.length)
+        } else {
+            readSpans()
         }
     }
 
@@ -243,8 +392,37 @@ internal class WordEditor(private val edit: OfficeEditState) {
         }
 
         private const val MAX_LABEL = 12
+
+        /** The word of [text] with [caret] inside it; [touching] takes one it is only next to as well. */
+        fun wordAt(text: String, caret: Int, touching: Boolean): IntRange? {
+            fun part(i: Int) = i in text.indices && (text[i].isLetterOrDigit() || Character.getType(text[i]) == Character.NON_SPACING_MARK.toInt())
+            if (if (touching) !part(caret - 1) && !part(caret) else !part(caret - 1) || !part(caret)) return null
+            var from = caret
+            var to = caret
+            while (part(from - 1)) from--
+            while (part(to)) to++
+            return from until to
+        }
+
+        /** [spans] of text [old], moved to where they are in [new], in which one stretch was changed. */
+        fun moved(spans: List<WordSpan>, old: String, new: String): List<WordSpan> {
+            val most = minOf(old.length, new.length)
+            var head = 0
+            while (head < most && old[head] == new[head]) head++
+            var tail = 0
+            while (tail < most - head && old[old.length - 1 - tail] == new[new.length - 1 - tail]) tail++
+            // A place in what was changed goes to its end, so new text looks like what it replaced or follows.
+            fun place(i: Int) = if (i < head || i == 0) i else if (i >= old.length - tail) i + new.length - old.length else new.length - tail
+            return spans.map { WordSpan(place(it.start), place(it.end), it.props) }.filter { it.start < it.end }
+        }
     }
 }
+
+/** How the parts of a paragraph's [text] look. */
+private class Spans(val text: String, val list: List<WordSpan>)
+
+/** A comment being written: a change to [comment], or a new one on part of a paragraph. */
+internal class CommentDraft(val comment: String?, val paragraph: Int = -1, val from: Int = 0, val to: Int = 0)
 
 /** The editor for [edit], kept in step with the document and with saving. */
 @Composable
@@ -278,30 +456,34 @@ internal fun rememberWordEditor(edit: OfficeEditState): WordEditor {
     return editor
 }
 
-/** What is not text shows as a box in the field. */
-private val SHOW_OBJECTS = OutputTransformation {
-    for (i in 0 until length) if (charAt(i) == OBJECT) replace(i, i + 1, "▣")
-}
-
-/** The field of [editor]; it takes the focus when shown and for each paragraph opened. */
+/**
+ * The field of [editor], showing text as it is formatted, with sizes as [size] gives them. It takes the
+ * focus when shown, for each paragraph opened, and back when a comment is done.
+ */
 @Composable
-internal fun WordTextField(editor: WordEditor, style: TextStyle, lineLimits: TextFieldLineLimits, modifier: Modifier = Modifier) {
+internal fun WordTextField(
+    editor: WordEditor,
+    style: TextStyle,
+    lineLimits: TextFieldLineLimits,
+    modifier: Modifier = Modifier,
+    size: (Float) -> Float,
+) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(editor.active) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(editor.active, editor.draft == null) { if (editor.draft == null) runCatching { focus.requestFocus() } }
     BasicTextField(
         state = editor.field,
         textStyle = style,
         lineLimits = lineLimits,
         cursorBrush = SolidColor(WORD_ACCENT),
-        outputTransformation = if (OBJECT in editor.field.text) SHOW_OBJECTS else null,
+        outputTransformation = remember(editor) { editor.output(size) },
         modifier = modifier.fillMaxWidth().focusRequester(focus),
     )
 }
 
 /** Over the pages: the paragraph being edited, at a size that is easy to read and type at. */
 @Composable
-internal fun WordEditorPanel(editor: WordEditor, modifier: Modifier = Modifier) {
-    if (editor.active == null) return
+internal fun WordEditorPanel(doc: WordDocument, editor: WordEditor, modifier: Modifier = Modifier) {
+    if (editor.active == null || editor.draft != null || editor.viewing != null) return
     Surface(
         modifier = modifier.padding(12.dp).widthIn(max = 640.dp).fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -318,11 +500,14 @@ internal fun WordEditorPanel(editor: WordEditor, modifier: Modifier = Modifier) 
                 }
             }
             HorizontalDivider(color = Color(0xFFEEEEEE))
+            WordFormatBar(doc, editor)
             WordTextField(
                 editor,
                 TextStyle(color = Color(0xFF202020), fontSize = 16.sp, lineHeight = 23.sp),
                 TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 7),
                 Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                // Near one size, so that a title or a footnote is as easy to edit.
+                size = { it.coerceIn(12f, 20f) * 16f / 12f },
             )
         }
     }
@@ -330,7 +515,7 @@ internal fun WordEditorPanel(editor: WordEditor, modifier: Modifier = Modifier) 
 
 /** Above the document while editing: pages, or one flow of text, and there what to do with the open paragraph. */
 @Composable
-internal fun WordModeBar(editor: WordEditor) {
+internal fun WordModeBar(doc: WordDocument, editor: WordEditor) {
     Row(
         Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -343,7 +528,115 @@ internal fun WordModeBar(editor: WordEditor) {
             BarAction("Đóng", WORD_ACCENT) { editor.close() }
         }
     }
+    if (editor.flow && editor.active != null) WordFormatBar(doc, editor)
     HorizontalDivider(color = Color(0xFFE0E0E0))
+}
+
+/** Sizes offered, in points; the buttons beside them go to the next one. */
+private val SIZES = floatArrayOf(8f, 9f, 10f, 11f, 12f, 13f, 14f, 16f, 18f, 20f, 24f, 28f, 36f, 48f, 72f)
+
+private fun sizeLabel(pt: Float) = if (pt == pt.toInt().toFloat()) pt.toInt().toString() else pt.toString()
+
+/** Formatting for the selected text, and the comments of the open paragraph. */
+@Composable
+private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
+    val look = editor.look()
+    // 0 = closed, 1 = colours, 2 = sizes
+    var picker by remember(editor.active) { mutableIntStateOf(0) }
+    val row = Modifier.fillMaxWidth().background(Color.White).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 5.dp)
+    Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        FormatChip("B", look.bold == true, bold = true, accent = WORD_ACCENT) { editor.format(WordFormat(bold = look.bold != true)) }
+        FormatChip("I", look.italic == true, italic = true, accent = WORD_ACCENT) { editor.format(WordFormat(italic = look.italic != true)) }
+        FormatChip("U", look.underline == true, underline = true, accent = WORD_ACCENT) { editor.format(WordFormat(underline = look.underline != true)) }
+        ColorChip("Màu", swatch = look.color, active = picker == 1) { picker = if (picker == 1) 0 else 1 }
+        FormatChip("A−", false) { editor.format(WordFormat(sizePt = SIZES.lastOrNull { it < (look.sizePt ?: 12f) } ?: SIZES.first())) }
+        FormatChip(look.sizePt?.let { sizeLabel(it) } ?: "–", picker == 2, accent = WORD_ACCENT) { picker = if (picker == 2) 0 else 2 }
+        FormatChip("A+", false) { editor.format(WordFormat(sizePt = SIZES.firstOrNull { it > (look.sizePt ?: 11f) } ?: SIZES.last())) }
+        FormatChip("💬 +", false) { editor.startComment() }
+        val comments = remember(doc, editor.active) { editor.active?.let { commentsOf(doc, it) }.orEmpty() }
+        if (comments.isNotEmpty()) FormatChip("💬 ${comments.size}", false) { editor.viewing = comments }
+    }
+    if (picker == 1) {
+        Row(row, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            FormatChip("Tự động", look.color == null, accent = WORD_ACCENT) {
+                editor.format(WordFormat(color = WordFormat.CLEAR_COLOR))
+                picker = 0
+            }
+            for (argb in TEXT_COLOR_SWATCHES) {
+                val chosen = look.color == argb
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .background(Color(argb), CircleShape)
+                        .border(if (chosen) 2.5.dp else 1.dp, if (chosen) WORD_ACCENT else Color(0xFFBDC1C6), CircleShape)
+                        .clickable {
+                            editor.format(WordFormat(color = argb))
+                            picker = 0
+                        },
+                )
+            }
+        }
+    }
+    if (picker == 2) {
+        Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            for (pt in SIZES) {
+                FormatChip(sizeLabel(pt), look.sizePt == pt, accent = WORD_ACCENT) {
+                    editor.format(WordFormat(sizePt = pt))
+                    picker = 0
+                }
+            }
+        }
+    }
+}
+
+/** Ids of the comments on text of paragraph [id], in the order they are met. */
+internal fun commentsOf(doc: WordDocument, id: Int): List<String> {
+    val out = LinkedHashSet<Int>()
+    fun visit(blocks: List<WordBlock>) {
+        for (b in blocks) when (b) {
+            is WordParagraph -> if (b.source == id) for (i in b.inlines) if (i is WordInline.Text) out.addAll(i.props.comments)
+            is WordTable -> for (r in b.rows) for (c in r.cells) visit(c.blocks)
+        }
+    }
+    visit(doc.blocks)
+    return out.mapNotNull { doc.comments.getOrNull(it)?.id }
+}
+
+/** The card for writing a comment, or the one with the comments of the open paragraph. */
+@Composable
+internal fun WordCommentCards(doc: WordDocument, editor: WordEditor, modifier: Modifier = Modifier) {
+    val draft = editor.draft
+    if (draft != null) {
+        val old = draft.comment?.let { id -> doc.comments.firstOrNull { it.id == id } }
+        CommentEditorPanel(
+            title = if (draft.comment == null) "Thêm bình luận" else "Sửa bình luận",
+            author = if (draft.comment == null) editor.commentAuthor else old?.author.orEmpty(),
+            state = editor.draftText,
+            accent = COMMENT_LINE,
+            canDelete = draft.comment != null,
+            onSave = { editor.saveComment() },
+            onDelete = { draft.comment?.let { editor.deleteComment(it) } },
+            onDismiss = { editor.cancelComment() },
+            modifier = modifier,
+        )
+        return
+    }
+    val items = editor.viewing?.mapNotNull { id -> doc.comments.firstOrNull { it.id == id } }.orEmpty()
+    // The last one was deleted, or undone.
+    LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) editor.viewing = null }
+    if (items.isEmpty()) return
+    CommentPanel(
+        title = if (items.size == 1) "Bình luận" else "Bình luận (${items.size})",
+        comments = items.map { CommentItem(it.author, it.date, it.text, it.resolved) },
+        accent = COMMENT_LINE,
+        onDismiss = { editor.viewing = null },
+        modifier = modifier,
+        actions = CommentActions(
+            onEdit = { i -> items[i].id?.let { editor.editComment(it) } },
+            onResolve = { i -> items[i].id?.let { editor.resolveComment(it, !items[i].resolved) } },
+            onDelete = { i -> items[i].id?.let { editor.deleteComment(it) } },
+        ),
+    )
 }
 
 @Composable

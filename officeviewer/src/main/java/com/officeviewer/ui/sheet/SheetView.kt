@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.officeviewer.internal.edit.CellStylePatch
+import com.officeviewer.ui.ColorChip
+import com.officeviewer.ui.FormatChip
+import com.officeviewer.ui.TEXT_COLOR_SWATCHES
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -582,17 +585,6 @@ private fun FormulaBar(
     }
 }
 
-private val TEXT_COLOR_SWATCHES = intArrayOf(
-    0xFF000000.toInt(),
-    0xFF5F6368.toInt(),
-    0xFFD93025.toInt(),
-    0xFF107C41.toInt(),
-    0xFF1A73E8.toInt(),
-    0xFFE37400.toInt(),
-    0xFF7B1FA2.toInt(),
-    0xFFFFFFFF.toInt(),
-)
-
 private val FILL_COLOR_SWATCHES = intArrayOf(
     0xFFFFF2CC.toInt(),
     0xFFD9EAD3.toInt(),
@@ -602,62 +594,6 @@ private val FILL_COLOR_SWATCHES = intArrayOf(
     0xFFE8EAED.toInt(),
     0xFF107C41.toInt(),
 )
-
-@Composable
-private fun FormatChip(
-    label: String,
-    active: Boolean,
-    bold: Boolean = false,
-    italic: Boolean = false,
-    underline: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val bg = if (active) Color(0xFF107C41) else Color(0xFFE8ECEF)
-    val fg = if (active) Color.White else Color(0xFF202124)
-    Box(
-        modifier = Modifier
-            .background(bg, RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = fg,
-            fontSize = 12.sp,
-            fontWeight = if (bold || active) FontWeight.Bold else FontWeight.Medium,
-            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
-            textDecoration = if (underline) TextDecoration.Underline else TextDecoration.None,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun ColorChip(
-    label: String,
-    swatch: Int?,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    val bg = if (active) Color(0xFFD2E3FC) else Color(0xFFE8ECEF)
-    Row(
-        modifier = Modifier
-            .background(bg, RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(12.dp)
-                .background(swatch?.let { Color(it) } ?: Color.Transparent, CircleShape)
-                .border(1.dp, Color(0xFF5F6368), CircleShape),
-        )
-        Text(label, color = Color(0xFF202124), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-    }
-}
 
 @Composable
 private fun StructureChip(

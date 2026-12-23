@@ -53,6 +53,9 @@ import com.officeviewer.ui.rememberImages
 /** A point of the page as sp on the phone: 11pt body text reads like the system's own. */
 private const val SP_PER_PT = 1.4f
 
+/** Behind text with comments. */
+internal val COMMENTED = Color(0x38FFB300)
+
 /** Large titles would fill a phone's screen. */
 private const val MAX_PT = 24f
 
@@ -85,6 +88,7 @@ internal fun WordFlowEditor(doc: WordDocument, editor: WordEditor, modifier: Mod
                 Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()) { FlowBlock(block, editor) }
             }
         }
+        WordCommentCards(doc, editor, Modifier.align(Alignment.BottomCenter).imePadding())
         WordNotice(editor, Modifier.align(Alignment.TopCenter))
     }
 }
@@ -178,7 +182,7 @@ private fun FlowParagraph(p: WordParagraph, editor: WordEditor) {
         if (editing) {
             Row(Modifier.fillMaxWidth().background(Color(0x14185ABD)).padding(vertical = 2.dp)) {
                 p.listLabel?.let { Text(it.trimEnd() + "  ", style = base) }
-                WordTextField(editor, base, TextFieldLineLimits.MultiLine(), Modifier.weight(1f))
+                WordTextField(editor, base, TextFieldLineLimits.MultiLine(), Modifier.weight(1f), size = { it.coerceAtMost(MAX_PT) * SP_PER_PT })
             }
         } else {
             val text = remember(p) { flowText(p) }
@@ -239,7 +243,8 @@ private fun flowText(p: WordParagraph): AnnotatedString {
     val b = AnnotatedString.Builder()
     fun add(text: String, rp: RunProps) {
         if (rp.hidden || text.isEmpty()) return
-        b.withStyle(spanStyle(rp.onScreen())) { append(if (rp.allCaps) text.uppercase() else text) }
+        val style = spanStyle(rp.onScreen())
+        b.withStyle(if (rp.comments.isEmpty()) style else style.copy(background = COMMENTED)) { append(if (rp.allCaps) text.uppercase() else text) }
     }
     p.listLabel?.let { add(it.trimEnd() + "  ", p.listLabelRun ?: p.props.markRun) }
     for (i in p.inlines) when (i) {

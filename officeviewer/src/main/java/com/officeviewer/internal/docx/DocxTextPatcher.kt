@@ -25,11 +25,11 @@ internal object DocxTextPatcher {
     const val OBJECT = '\uFFFC'
 
     /** An atom that takes no place in the text. */
-    private const val NONE = '\u0000'
+    const val NONE = '\u0000'
     private const val SPLIT = "officeviewer-split"
 
     /** One character of a paragraph's text, or something without a place in it ([ch] is [NONE]). */
-    private class Atom(
+    class Atom(
         val ch: Char,
         /** The element it comes from: a `w:t`, another child of a run, or a child of the paragraph. */
         val node: Element,
@@ -61,7 +61,8 @@ internal object DocxTextPatcher {
         return lock == "contentLocked" || lock == "sdtContentLocked"
     }
 
-    private fun atoms(p: Element): List<Atom>? {
+    /** What paragraph [p] holds, in order, or null when it cannot be edited (see [textOf]). */
+    fun atoms(p: Element): List<Atom>? {
         val out = ArrayList<Atom>()
         var depth = 0
         var balanced = true
@@ -118,7 +119,7 @@ internal object DocxTextPatcher {
         return out.takeIf { balanced && depth == 0 }
     }
 
-    private fun isOn(e: Element): Boolean = e.getAttributeNS(W_NS, "val").let { it.isEmpty() || it == "1" || it == "true" || it == "on" }
+    fun isOn(e: Element): Boolean = e.getAttributeNS(W_NS, "val").let { it.isEmpty() || it == "1" || it == "true" || it == "on" }
 
     /** [text] with CR line ends made LF and characters XML cannot hold removed. */
     fun normalize(text: String): String {
@@ -482,7 +483,7 @@ internal object DocxTextPatcher {
     }
 
     /** A new `w:`[local] with the prefix of [like]. */
-    private fun create(like: Element, local: String): Element =
+    fun create(like: Element, local: String): Element =
         like.ownerDocument.createElementNS(W_NS, like.prefix?.takeIf { it.isNotEmpty() }?.let { "$it:$local" } ?: local)
 
     private val PROPERTIES = setOf("pPr", "rPr", "sdtPr", "sdtEndPr", "smartTagPr", "customXmlPr")

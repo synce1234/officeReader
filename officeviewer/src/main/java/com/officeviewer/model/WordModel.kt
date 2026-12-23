@@ -20,7 +20,15 @@ class WordDocument(
 class WordNote(val blocks: List<WordBlock>)
 
 /** One comment attached to text in a Word document. */
-class WordComment(val author: String, val date: String? = null, val text: String)
+class WordComment(
+    val author: String,
+    val date: String? = null,
+    val text: String,
+    /** Whether its thread is marked as resolved. */
+    val resolved: Boolean = false,
+    /** What the file calls the comment by; null when the format has no such name. */
+    val id: String? = null,
+)
 
 /** Page size and margins in points. Defaults are US Letter with 1 inch margins. */
 data class PageSetup(

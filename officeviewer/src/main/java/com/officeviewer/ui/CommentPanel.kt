@@ -2,6 +2,7 @@ package com.officeviewer.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** One comment shown in [CommentPanel]. */
-internal data class CommentItem(val author: String, val date: String?, val text: String)
+internal data class CommentItem(val author: String, val date: String?, val text: String, val resolved: Boolean = false)
+
+/** What can be done with a comment shown in [CommentPanel], by its index. */
+internal class CommentActions(val onEdit: (Int) -> Unit, val onResolve: (Int) -> Unit, val onDelete: (Int) -> Unit)
 
 /** Floating card showing one or more comments for the tapped text or cell. */
 @Composable
@@ -51,6 +55,7 @@ internal fun CommentPanel(
     accent: Color,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    actions: CommentActions? = null,
 ) {
     Surface(
         modifier = modifier
@@ -126,13 +131,31 @@ internal fun CommentPanel(
                                     )
                                 }
                             }
+                            if (item.resolved) {
+                                Text(
+                                    text = "✓ Đã giải quyết",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF137333),
+                                    modifier = Modifier
+                                        .background(Color(0xFFE6F4EA), RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
                             if (item.text.isNotEmpty()) {
                                 Text(
                                     text = item.text,
                                     fontSize = 14.sp,
                                     lineHeight = 20.sp,
-                                    color = Color(0xFF333333),
+                                    color = if (item.resolved) Color(0xFF757575) else Color(0xFF333333),
                                 )
+                            }
+                            if (actions != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    CommentAction("Sửa", Color(0xFF185ABD)) { actions.onEdit(i) }
+                                    CommentAction(if (item.resolved) "Mở lại" else "Giải quyết", Color(0xFF137333)) { actions.onResolve(i) }
+                                    CommentAction("Xoá", Color(0xFFC5221F)) { actions.onDelete(i) }
+                                }
                             }
                         }
                     }
@@ -140,6 +163,17 @@ internal fun CommentPanel(
             }
         }
     }
+}
+
+@Composable
+private fun CommentAction(label: String, color: Color, onClick: () -> Unit) {
+    Text(
+        text = label,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        color = color,
+        modifier = Modifier.clickable(onClick = onClick).padding(vertical = 6.dp),
+    )
 }
 
 /** Card for writing, changing or deleting the comment on one cell; a blank comment is deleted on save. */
