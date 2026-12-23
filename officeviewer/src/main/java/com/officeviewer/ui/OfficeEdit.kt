@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.EditSession
+import com.officeviewer.internal.edit.NewImage
 import com.officeviewer.internal.edit.SafeFileSaver
 import com.officeviewer.internal.edit.SheetEditSession
 import com.officeviewer.internal.edit.SlideEditSession
@@ -239,6 +240,12 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     internal fun setComment(sheetIndex: Int, row: Int, col: Int, text: String?): Boolean =
         applySheetCommand { it.setComment(sheetIndex, row, col, text, commentAuthor.trim()) }
 
+    internal val supportsSheetImages: Boolean get() = sheetSession?.supportsImages == true
+
+    /** Puts a picture over a sheet, its corner at a cell's. Returns true if it was added. */
+    internal fun insertSheetImage(sheetIndex: Int, row: Int, col: Int, image: NewImage): Boolean =
+        applySheetCommand { it.insertImage(sheetIndex, row, col, image) }
+
     internal fun rawCell(sheetIndex: Int, row: Int, col: Int): String =
         sheetSession?.rawCell(sheetIndex, row, col) ?: ""
 
@@ -286,6 +293,12 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     internal fun setSlideItemFrame(slide: Int, item: Int, x: Float, y: Float, w: Float, h: Float): Boolean =
         applySlideCommand { it.setItemFrame(slide, item, x, y, w, h) }
 
+    /** Puts a picture on a slide; returns its item in the shape tree, or null when it could not. */
+    internal fun insertSlideImage(slide: Int, image: NewImage): Int? {
+        val s = slideSession ?: return null
+        return s.insertImage(slide, image)?.also { push(s, it.command) }?.item
+    }
+
     /** Moves slide [from] to the place of slide [to]. Returns true if anything changed. */
     internal fun moveSlide(from: Int, to: Int): Boolean = applySlideCommand { it.moveSlide(from, to) }
 
@@ -325,6 +338,9 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     /** Moves a Word list paragraph in or out by levels; null when nothing changed. */
     internal fun moveListLevel(id: Int, by: Int): WordEdit? = applyWordEdit { it.moveListLevel(id, by) }
+
+    /** Puts a picture before character [at] of a Word paragraph's text; null when it cannot go there. */
+    internal fun insertWordImage(id: Int, at: Int, image: NewImage): WordEdit? = applyWordEdit { it.insertImage(id, at, image) }
 
     /** Comments on part of a Word paragraph's text, as [commentAuthor]; null when nothing changed. */
     internal fun addWordComment(id: Int, from: Int, to: Int, text: String): WordEdit? =

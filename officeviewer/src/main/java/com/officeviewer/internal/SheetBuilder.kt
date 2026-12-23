@@ -149,7 +149,27 @@ internal class SheetBuilder(private val name: String) {
         maxCol = maxOf(maxCol, a.toCol ?: a.col)
     }
 
+    /** Makes room for the pictures and charts that have a size of their own, as far as [SPARE_CELLS] past their cell. */
+    private fun coverAnchors() {
+        fun cover(from: Int, needed: Float, limit: Int, size: (Int) -> Float): Int {
+            var last = from
+            var left = needed - size(from)
+            while (left > 0.5f && last < minOf(limit, from + SPARE_CELLS)) left -= size(++last)
+            return last
+        }
+        for (a in anchors) {
+            if (a.row !in 0 until MAX_ROWS || a.col !in 0 until MAX_COLS) continue
+            a.heightPt?.let { h ->
+                maxRow = maxOf(maxRow, cover(a.row, a.dy + h, MAX_ROWS - 1) { if (it in hiddenRows) 0f else rowHeights[it] ?: defaultRowHeightPt })
+            }
+            a.widthPt?.let { w ->
+                maxCol = maxOf(maxCol, cover(a.col, a.dx + w, MAX_COLS - 1) { if (it in hiddenCols) 0f else colWidths[it] ?: defaultColWidthPt })
+            }
+        }
+    }
+
     fun build(): Sheet {
+        coverAnchors()
         val rowCount = (maxRow + 1).coerceAtLeast(1)
         val colCount = (maxCol + 1).coerceAtLeast(1)
         val widths = FloatArray(colCount) { c -> if (c in hiddenCols) 0f else colWidths[c] ?: defaultColWidthPt }
@@ -192,6 +212,7 @@ internal class SheetBuilder(private val name: String) {
     companion object {
         const val MAX_ROWS = 1_048_576
         const val MAX_COLS = 16_384
+        private const val SPARE_CELLS = 500
 
         /** Column width in characters (as stored by Excel, padding included) to points. */
         fun charsToPt(chars: Float): Float = (chars * 7f + 0.5f).toInt() * 0.75f

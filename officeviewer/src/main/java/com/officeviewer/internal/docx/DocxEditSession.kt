@@ -3,6 +3,7 @@ package com.officeviewer.internal.docx
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.edit.EditCommand
+import com.officeviewer.internal.edit.NewImage
 import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.WordEdit
 import com.officeviewer.internal.edit.WordEditSession
@@ -15,7 +16,10 @@ import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WordTable
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -267,6 +271,33 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     private fun restructure(id: Int, old: Element, new: Element, changed: DocxParts?): WordEdit {
         idOf[new] = id
         return change(listOf(Swap(listOf(old), listOf(new))), if (changed == null) parts else parts + changed.result(), listOf(new))
+    }
+
+    // ------------------------------------------------------------------ pictures
+
+    /** Names of picture files ever added; none is used twice, so what was read by name stays true through undo. */
+    private val mediaNames = HashSet<String>()
+
+    @Synchronized
+    override fun insertImage(id: Int, at: Int, image: NewImage): WordEdit? {
+        val p = editable(id) ?: return null
+        val images = DocxImages(pkg, main)
+        val (roomW, roomH) = DocxImages.room(p)
+        val props = shownParagraph(document.blocks, id)?.props
+        val indent = (props?.indentLeftPt ?: 0f).coerceAtLeast(0f) + (props?.indentRightPt ?: 0f).coerceAtLeast(0f)
+        val (w, h) = image.fit((roomW - indent).coerceAtLeast(36f), roomH)
+        val rel = images.add(image, mediaNames)
+        val now = DocxImages.insert(p, at, rel, images.drawingId(dom.documentElement), w, h) ?: return null
+        idOf[now] = id
+        val caret = at.coerceIn(0, end(p)) + 1
+        return change(listOf(Swap(listOf(p), listOf(now))), parts + images.result(), listOf(now), caret)
+    }
+
+    private fun shownParagraph(blocks: List<WordBlock>, id: Int): WordParagraph? = blocks.firstNotNullOfOrNull { b ->
+        when (b) {
+            is WordParagraph -> b.takeIf { it.source == id }
+            is WordTable -> b.rows.firstNotNullOfOrNull { r -> r.cells.firstNotNullOfOrNull { shownParagraph(it.blocks, id) } }
+        }
     }
 
     // ------------------------------------------------------------------ comments

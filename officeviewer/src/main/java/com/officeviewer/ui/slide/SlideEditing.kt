@@ -295,6 +295,7 @@ internal fun SlideActionsBar(
     onDown: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    onImage: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -316,6 +317,7 @@ internal fun SlideActionsBar(
         Spacer(Modifier.weight(1f))
         EditChip("↑", onUp, enabled = index > 0)
         EditChip("↓", onDown, enabled = index < count - 1)
+        onImage?.let { EditChip("+ Ảnh", it) }
         EditChip("Nhân bản", onDuplicate)
         EditChip("Xoá", onDelete, enabled = count > 1)
     }

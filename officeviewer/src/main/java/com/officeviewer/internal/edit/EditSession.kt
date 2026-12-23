@@ -159,6 +159,10 @@ internal interface SheetEditSession : EditSession {
      * newly added comment; an edited comment keeps its original author.
      */
     fun setComment(sheetIndex: Int, row: Int, col: Int, text: String?, author: String): EditCommand? = null
+    val supportsImages: Boolean get() = false
+
+    /** Puts a picture over the sheet with its top left corner at that of a cell. */
+    fun insertImage(sheetIndex: Int, row: Int, col: Int, image: NewImage): EditCommand? = null
 }
 
 /**
@@ -192,6 +196,12 @@ internal interface SlideEditSession : EditSession {
     /** Moves and resizes an item (see [itemFrame]) to the box [x], [y], [w], [h] in EMU; null when nothing changed. */
     fun setItemFrame(slide: Int, item: Int, x: Float, y: Float, w: Float, h: Float): EditCommand?
 
+    /**
+     * Puts a picture in the middle of [slide], in front of all else; [SlidePicture.item] names it, as
+     * [itemFrame] does. Null when the slide cannot take one.
+     */
+    fun insertImage(slide: Int, image: NewImage): SlidePicture?
+
     /** Moves slide [from] to the place of slide [to]; null when nothing changed. */
     fun moveSlide(from: Int, to: Int): EditCommand?
 
@@ -201,6 +211,9 @@ internal interface SlideEditSession : EditSession {
     /** Removes [slide]; null when it cannot be removed, such as the only slide shown. */
     fun deleteSlide(slide: Int): EditCommand?
 }
+
+/** A picture put on a slide: how to undo it, and its item in the shape tree. */
+internal class SlidePicture(val command: EditCommand, val item: Int)
 
 /** Formatting to set on Word text; what is null stays as it is. */
 internal data class WordFormat(
@@ -293,6 +306,9 @@ internal interface WordEditSession : EditSession {
 
     /** Moves a list paragraph [by] levels in, or out when negative; null when there is no such level. */
     fun moveListLevel(id: Int, by: Int): WordEdit?
+
+    /** Puts a picture, in line with the text, before character [at] of a paragraph's text, no larger than there is room for. */
+    fun insertImage(id: Int, at: Int, image: NewImage): WordEdit?
 
     /** Comments on characters [from] until [to] of a paragraph's text; null for a blank [text]. */
     fun addComment(id: Int, from: Int, to: Int, text: String, author: String): WordEdit?

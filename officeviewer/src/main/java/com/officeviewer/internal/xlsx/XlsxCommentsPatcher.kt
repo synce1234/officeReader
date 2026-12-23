@@ -342,18 +342,23 @@ internal object XlsxCommentsPatcher {
     )
 
     /** Adds `<legacyDrawing r:id="[relId]"/>` at its schema position unless the worksheet already has one. */
-    fun ensureLegacyDrawing(sheetBytes: ByteArray, relId: String): ByteArray {
+    fun ensureLegacyDrawing(sheetBytes: ByteArray, relId: String): ByteArray = ensureReference(sheetBytes, "legacyDrawing", relId, AFTER_LEGACY_DRAWING)
+
+    /** Adds `<drawing r:id="[relId]"/>` likewise. */
+    fun ensureDrawing(sheetBytes: ByteArray, relId: String): ByteArray = ensureReference(sheetBytes, "drawing", relId, AFTER_LEGACY_DRAWING + "legacyDrawing")
+
+    private fun ensureReference(sheetBytes: ByteArray, name: String, relId: String, after: Set<String>): ByteArray {
         val doc = XmlDom.parse(sheetBytes)
         val root = doc.documentElement ?: return sheetBytes
-        if (XmlDom.firstChild(root, "legacyDrawing") != null) return sheetBytes
+        if (XmlDom.firstChild(root, name) != null) return sheetBytes
         var prefix = root.lookupPrefix(XmlDom.REL_NS)
         if (prefix == null) {
             prefix = "r"
             root.setAttributeNS(XMLNS_NS, "xmlns:r", XmlDom.REL_NS)
         }
-        val el = XmlDom.createElement(doc, root.namespaceURI, root.prefix, "legacyDrawing")
+        val el = XmlDom.createElement(doc, root.namespaceURI, root.prefix, name)
         el.setAttributeNS(XmlDom.REL_NS, "$prefix:id", relId)
-        val before = XmlDom.childElements(root).firstOrNull { XmlDom.localNameOf(it) in AFTER_LEGACY_DRAWING }
+        val before = XmlDom.childElements(root).firstOrNull { XmlDom.localNameOf(it) in after }
         root.insertBefore(el, before)
         return XmlDom.serialize(doc)
     }

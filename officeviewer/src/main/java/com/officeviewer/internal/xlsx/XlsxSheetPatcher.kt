@@ -53,6 +53,8 @@ internal class SheetPatch(
     val rowOps: List<RowOp> = emptyList(),
     /** Comment adds/edits/deletes keyed by final visual `cellKey(row, col)`, applied after [rowOps]. */
     val comments: Map<Long, CommentChange> = emptyMap(),
+    /** Pictures to add over the sheet, in final visual coordinates. */
+    val pictures: List<SheetPicture> = emptyList(),
 ) {
     val hasCellWork: Boolean
         get() = edits.isNotEmpty() || formulaCaches.isNotEmpty() || styleOverrides.isNotEmpty() || rowOps.isNotEmpty()
@@ -152,7 +154,7 @@ internal object XlsxSheetPatcher {
             val pkgEdits = PackageEdits(pkg)
             // 1. Patch each modified worksheet (DOM for normal sheets or rowOps, streaming for very large cell-only sheets).
             for ((part, patch) in sheetPatches) {
-                if (!patch.hasCellWork && patch.comments.isEmpty()) continue
+                if (!patch.hasCellWork && patch.comments.isEmpty() && patch.pictures.isEmpty()) continue
                 if (patch.edits.isNotEmpty() || patch.formulaCaches.isNotEmpty() || patch.rowOps.isNotEmpty()) hasValueOrFormulaEdits = true
 
                 // Comments, threaded comments and their VML note shapes follow row ops, then take the comment edits.
@@ -170,16 +172,26 @@ internal object XlsxSheetPatcher {
                     }
                 }
 
+                // Pictures go after the drawing's old anchors have moved. A new drawing has to be named in the worksheet.
+                var drawingRelId: String? = null
+                if (patch.pictures.isNotEmpty()) {
+                    drawingRelId = XlsxDrawingPatcher.addPictures(pkg, mainPart, part, patch.pictures, pkgEdits, modified)
+                }
+                fun link(sheet: ByteArray): ByteArray {
+                    val drawn = drawingRelId?.let { XlsxCommentsPatcher.ensureDrawing(sheet, it) } ?: sheet
+                    return legacyRelId?.let { XlsxCommentsPatcher.ensureLegacyDrawing(drawn, it) } ?: drawn
+                }
+
                 if (patch.hasCellWork) {
-                    if (patch.rowOps.isNotEmpty() || legacyRelId != null || pkg.size(part) <= streamThresholdBytes) {
+                    if (patch.rowOps.isNotEmpty() || legacyRelId != null || drawingRelId != null || pkg.size(part) <= streamThresholdBytes) {
                         val bytes = pkg.bytes(part) ?: continue
                         val patched = patchSheetDom(bytes, patch)
-                        modified[part] = if (legacyRelId != null) XlsxCommentsPatcher.ensureLegacyDrawing(patched, legacyRelId) else patched
+                        modified[part] = link(patched)
                     } else {
                         streamed[part] = { input, output -> patchSheetStream(input, output, patch) }
                     }
-                } else if (legacyRelId != null) {
-                    pkg.bytes(part)?.let { modified[part] = XlsxCommentsPatcher.ensureLegacyDrawing(it, legacyRelId) }
+                } else if (legacyRelId != null || drawingRelId != null) {
+                    pkg.bytes(part)?.let { modified[part] = link(it) }
                 }
             }
 

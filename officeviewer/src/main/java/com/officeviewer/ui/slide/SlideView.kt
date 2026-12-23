@@ -10,6 +10,7 @@ import com.officeviewer.model.source
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import com.officeviewer.ui.rememberImagePicker
 import com.officeviewer.ui.CommentEditorPanel
 import com.officeviewer.ui.OfficeEditState
 import kotlinx.coroutines.delay
@@ -391,6 +392,17 @@ internal fun PresentationView(
             notice = message
         }
     }
+    var imageSlide by remember { mutableStateOf(0) }
+    val pickImage = rememberImagePicker { image ->
+        val item = edit?.insertSlideImage(imageSlide, image)
+        if (item == null) {
+            notice = "Không chèn được ảnh vào slide này."
+        } else {
+            editTarget = null
+            chosen = imageSlide to item
+            notice = "Đã chèn ảnh. Kéo để di chuyển, kéo chấm tròn để đổi cỡ."
+        }
+    }
     fun dropSlide(from: Int) {
         val info = state.layoutInfo.visibleItemsInfo
         val me = info.firstOrNull { it.index == from }
@@ -537,6 +549,13 @@ internal fun PresentationView(
                             },
                             onDelete = {
                                 slideAction(edit?.deleteSlide(i) == true, "Đã xoá slide ${i + 1}. Bấm ↶ để hoàn tác.")
+                            },
+                            onImage = pickImage?.let { pick ->
+                                {
+                                    commitEditor()
+                                    imageSlide = i
+                                    pick()
+                                }
                             },
                             modifier = Modifier.padding(bottom = 6.dp),
                         )

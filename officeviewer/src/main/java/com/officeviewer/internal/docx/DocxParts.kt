@@ -13,9 +13,10 @@ import org.w3c.dom.Element
 internal abstract class DocxParts(protected val pkg: OpcPackage, protected val main: String) {
     private val docs = LinkedHashMap<String, Document>()
     private val changed = LinkedHashSet<String>()
+    private val files = LinkedHashMap<String, ByteArray>()
 
     /** The parts changed, by name. */
-    fun result(): Map<String, ByteArray> = changed.associateWith { XmlDom.serialize(docs.getValue(it)) }
+    fun result(): Map<String, ByteArray> = changed.associateWith { XmlDom.serialize(docs.getValue(it)) } + files
 
     protected fun doc(part: String?): Document? {
         part ?: return null
@@ -33,14 +34,27 @@ internal abstract class DocxParts(protected val pkg: OpcPackage, protected val m
         val part = generateSequence(0) { it + 1 }.map { "$dir$name${if (it == 0) "" else it}.xml" }.first { !pkg.has(it) }
         docs[part] = XmlDom.parse("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>$xml""".toByteArray())
         changed.add(part)
+        relate(relType, part)
+        contentTypes { OpcPatcher.addContentTypeOverride(it, part, contentType) }
+        return part
+    }
+
+    /** Adds the file [part], which is not XML. */
+    protected fun put(part: String, bytes: ByteArray) {
+        files[part] = bytes
+    }
+
+    /** Adds a relationship from the main part to [part]; returns its id. */
+    protected fun relate(relType: String, part: String): String {
         val relsPart = OpcPatcher.relsPathFor(main)
         val rels = doc(relsPart) ?: OpcPatcher.emptyRelationships().also { docs[relsPart] = it }
-        OpcPatcher.addRelationship(rels, main, relType, part)
         changed.add(relsPart)
-        doc(OpcPatcher.CONTENT_TYPES)?.let {
-            if (OpcPatcher.addContentTypeOverride(it, part, contentType)) changed.add(OpcPatcher.CONTENT_TYPES)
-        }
-        return part
+        return OpcPatcher.addRelationship(rels, main, relType, part)
+    }
+
+    /** Lets [change] change the content types, and say whether it did. */
+    protected fun contentTypes(change: (Document) -> Boolean) {
+        doc(OpcPatcher.CONTENT_TYPES)?.let { if (change(it)) changed.add(OpcPatcher.CONTENT_TYPES) }
     }
 
     /** The prefix of namespace [ns] on [root], declared as [preferred] when it has none. */

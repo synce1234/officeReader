@@ -3,8 +3,11 @@ package com.officeviewer.internal.pptx
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.edit.EditCommand
+import com.officeviewer.internal.edit.NewImage
+import com.officeviewer.internal.edit.OpcMedia
 import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.SlideEditSession
+import com.officeviewer.internal.edit.SlidePicture
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Presentation
@@ -103,6 +106,15 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
     private val textEdits = LinkedHashMap<TextKey, String>()
     private val notesEdits = LinkedHashMap<String, String>()
     private val frameEdits = LinkedHashMap<FrameKey, EmuFrame>()
+
+    /** A picture put on a slide: its file's name, its place in the shape tree, and the box it was given. */
+    private class Picture(val image: NewImage, val media: String, val item: Int, val frame: EmuFrame)
+
+    /** Pictures added to each slide part, in the order they were. */
+    private val pictures = HashMap<String, List<Picture>>()
+
+    /** Names of picture files ever added; none is used twice, so what was read by name stays true through undo. */
+    private val mediaNames = HashSet<String>()
 
     /** Baseline values, keyed by baseline slide part. */
     private val baseTexts = HashMap<TextKey, String?>()
@@ -262,6 +274,9 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
      * placeholder that has none, the place it takes from the layout, as the slide shows it.
      */
     private fun baseFrame(ref: SlideRef, slide: Int, item: Int): Transform? {
+        pictures[ref.part]?.firstOrNull { it.item == item }?.frame?.let {
+            return Transform(it.x.toFloat(), it.y.toFloat(), it.cx.toFloat(), it.cy.toFloat())
+        }
         val key = FrameKey(ref.base, item)
         if (baseFrames.containsKey(key)) return baseFrames[key]
         val el = originalDoc(ref.base)?.let { PptxTextPatcher.locate(it, listOf(item)) }
@@ -279,6 +294,49 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         document.slides.getOrNull(slide)?.elements?.firstOrNull { el ->
             el.source?.let { it.origin == SlideOrigin.SLIDE && it.path == listOf(item) } == true
         }?.xf
+
+    // ------------------------------------------------------------------ pictures
+
+    override fun insertImage(slide: Int, image: NewImage): SlidePicture? {
+        val ref = shownRefs.getOrNull(slide) ?: return null
+        val before = pictures[ref.part].orEmpty()
+        val tree = originalDoc(ref.base)?.let { PptxTextPatcher.spTree(it) } ?: return null
+        val item = PptxTextPatcher.visibleChildren(tree).count { XmlDom.localNameOf(it) != "extLst" } + before.size
+        val slideW = document.widthEmu / NewImage.EMU_PER_PT
+        val slideH = document.heightEmu / NewImage.EMU_PER_PT
+        val (w, h) = image.fit(slideW * PICTURE_SHARE, slideH * PICTURE_SHARE)
+        fun emu(pt: Float) = (pt * NewImage.EMU_PER_PT).roundToLong()
+        val frame = EmuFrame(emu((slideW - w) / 2), emu((slideH - h) / 2), emu(w), emu(h))
+        val dir = main.substringBeforeLast('/', "").let { if (it.isEmpty()) "media" else "$it/media" }
+        val after = before + Picture(image, OpcMedia.partName(pkg, dir, image, mediaNames), item, frame)
+        fun put(list: List<Picture>) {
+            if (list.isEmpty()) pictures.remove(ref.part) else pictures[ref.part] = list
+            refresh(ref.part)
+        }
+        put(after)
+        val command = object : EditCommand {
+            override fun undo() = put(before)
+            override fun redo() = put(after)
+        }
+        return SlidePicture(command, item)
+    }
+
+    /** Puts the pictures of slide [ref] in its shape tree, in front of what is there. */
+    private fun addPictures(b: PptxPackageBuild, ref: SlideRef, doc: Document, list: List<Picture>) {
+        val tree = PptxTextPatcher.spTree(doc) ?: return
+        val used = HashSet<Long>()
+        val all = doc.getElementsByTagNameNS("*", "cNvPr")
+        for (i in 0 until all.length) (all.item(i) as Element).getAttribute("id").toLongOrNull()?.let { used.add(it) }
+        val end = XmlDom.firstChild(tree, "extLst")
+        for (p in list) {
+            b.out[p.media] = p.image.bytes
+            OpcMedia.declare(b.contentTypes(), p.media, p.image)
+            val rel = OpcPatcher.addRelationship(b.relsOf(ref.part), ref.part, OpcMedia.IMAGE_REL, p.media)
+            val id = OpcMedia.freeId(used).also { used.add(it) }
+            val xml = OpcMedia.picture("p", id, rel, p.frame.x, p.frame.y, p.frame.cx, p.frame.cy).replaceFirst("<p:pic>", "<p:pic $NS>")
+            tree.insertBefore(doc.importNode(XmlDom.parse(xml.toByteArray()).documentElement, true), end)
+        }
+    }
 
     // ------------------------------------------------------------------ the slide list
 
@@ -302,6 +360,7 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         for ((k, v) in textEdits.entries.filter { it.key.part == src.part }) textEdits[k.copy(part = part)] = v
         for ((k, v) in frameEdits.entries.filter { it.key.part == src.part }) frameEdits[k.copy(part = part)] = v
         notesEdits[src.part]?.let { notesEdits[part] = it }
+        pictures[src.part]?.let { pictures[part] = it }
         val list = order.toMutableList()
         list.add(list.indexOf(src) + 1, copy)
         return structural(list)
@@ -373,6 +432,14 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         val docs = LinkedHashMap<String, Document>()
         fun docOf(ref: SlideRef): Document? = docs[ref.part] ?: originalDoc(ref.base)?.also { docs[ref.part] = it }
 
+        for (ref in order) if (ref.copy) {
+            docOf(ref)
+            copySlide(b, ref)
+        }
+        for (ref in order) {
+            val list = pictures[ref.part] ?: continue
+            addPictures(b, ref, docOf(ref) ?: continue, list)
+        }
         for ((key, text) in textEdits) {
             val doc = docOf(live[key.part] ?: continue) ?: continue
             val owner = target(doc, key) ?: continue
@@ -383,10 +450,6 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
             val doc = docOf(ref) ?: continue
             val item = PptxTextPatcher.locate(doc, listOf(key.item))?.takeIf { PptxFramePatcher.movable(it) } ?: continue
             PptxFramePatcher.setFrame(item, frame, baseFrames[FrameKey(ref.base, key.item)])
-        }
-        for (ref in order) if (ref.copy) {
-            docOf(ref)
-            copySlide(b, ref)
         }
         for (ref in order) if (!ref.copy) {
             val text = notesEdits[ref.part] ?: continue
@@ -632,6 +695,9 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
         baseRels(part).firstOrNull { it.type == type && !it.external }?.target
 
     private companion object {
+        /** A picture put on a slide takes up to this much of its width and height. */
+        const val PICTURE_SHARE = 0.6f
+
         const val XMLNS_NS = "http://www.w3.org/2000/xmlns/"
         const val REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         const val REL_NOTES_SLIDE = "$REL/notesSlide"

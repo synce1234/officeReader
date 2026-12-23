@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.ui.ColorChip
 import com.officeviewer.ui.FormatChip
+import com.officeviewer.ui.rememberImagePicker
 import com.officeviewer.ui.TEXT_COLOR_SWATCHES
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -273,6 +274,7 @@ internal fun WorkbookView(
                 val hasComment = remember(edit, edit.revision, index, er, ec, canComment) {
                     canComment && edit.cellComment(index, er, ec) != null
                 }
+                val pickImage = if (!edit.supportsSheetImages) null else rememberImagePicker { edit.insertSheetImage(index, er, ec, it) }
                 FormulaBar(
                     cellRef = "${columnName(ec)}${er + 1}",
                     state = formulaText,
@@ -324,6 +326,12 @@ internal fun WorkbookView(
                     onStyleChange = { patch ->
                         commitEditCell()
                         edit.updateCellStyle(index, er, ec, patch)
+                    },
+                    onImage = pickImage?.let { pick ->
+                        {
+                            commitEditCell()
+                            pick()
+                        }
                     },
                     showCommentAction = canComment,
                     hasComment = hasComment,
@@ -437,6 +445,7 @@ private fun FormulaBar(
     showCommentAction: Boolean = false,
     hasComment: Boolean = false,
     onComment: () -> Unit = {},
+    onImage: (() -> Unit)? = null,
 ) {
     val green = Color(0xFF107C41)
     var colorPicker by remember(cellRef) { mutableIntStateOf(0) } // 0 = closed, 1 = text color, 2 = fill color
@@ -569,6 +578,7 @@ private fun FormulaBar(
                 if (showCommentAction) {
                     StructureChip(if (hasComment) "💬 Sửa bình luận" else "💬 Thêm bình luận", onClick = onComment)
                 }
+                onImage?.let { StructureChip("🖼 Chèn ảnh", onClick = it) }
                 if (showRowActions) {
                     StructureChip("+ Hàng trên", onClick = onInsertRowAbove)
                     StructureChip("+ Hàng dưới", onClick = onInsertRowBelow)

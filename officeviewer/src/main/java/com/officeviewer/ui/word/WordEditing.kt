@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.officeviewer.internal.docx.DocxTextPatcher.OBJECT
+import com.officeviewer.internal.edit.NewImage
 import com.officeviewer.internal.edit.WordEdit
 import com.officeviewer.internal.edit.WordFormat
 import com.officeviewer.internal.edit.WordList
@@ -70,6 +71,7 @@ import com.officeviewer.ui.CommentPanel
 import com.officeviewer.ui.FormatChip
 import com.officeviewer.ui.TEXT_COLOR_SWATCHES
 import com.officeviewer.ui.OfficeEditState
+import com.officeviewer.ui.rememberImagePicker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
@@ -251,6 +253,14 @@ internal class WordEditor(private val edit: OfficeEditState) {
         flush()
         val id = active ?: return
         if (change(id) != null) readSpans()
+    }
+
+    /** Puts [image] where the caret is. */
+    fun insertImage(image: NewImage) {
+        flush()
+        val id = active ?: return
+        val done = edit.insertWordImage(id, field.selection.max - GUARD.length, image)
+        if (done == null) notice = "Không chèn được ảnh vào đoạn này." else moveTo(done)
     }
 
     // ------------------------------------------------------------------ comments
@@ -578,6 +588,7 @@ private fun sizeLabel(pt: Float) = if (pt == pt.toInt().toFloat()) pt.toInt().to
 private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
     val look = editor.look()
     val structure = editor.structure
+    val pickImage = rememberImagePicker { editor.insertImage(it) }
     // 0 = closed, 1 = colours, 2 = sizes, 3 = heading and list
     var picker by remember(editor.active) { mutableIntStateOf(0) }
     val row = Modifier.fillMaxWidth().background(Color.White).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 5.dp)
@@ -598,6 +609,7 @@ private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
         FormatChip("A−", false) { editor.format(WordFormat(sizePt = SIZES.lastOrNull { it < (look.sizePt ?: 12f) } ?: SIZES.first())) }
         FormatChip(look.sizePt?.let { sizeLabel(it) } ?: "–", picker == 2, accent = WORD_ACCENT) { picker = if (picker == 2) 0 else 2 }
         FormatChip("A+", false) { editor.format(WordFormat(sizePt = SIZES.firstOrNull { it > (look.sizePt ?: 11f) } ?: SIZES.last())) }
+        pickImage?.let { FormatChip("🖼 +", false) { it() } }
         FormatChip("💬 +", false) { editor.startComment() }
         val comments = remember(doc, editor.active) { editor.active?.let { commentsOf(doc, it) }.orEmpty() }
         if (comments.isNotEmpty()) FormatChip("💬 ${comments.size}", false) { editor.viewing = comments }

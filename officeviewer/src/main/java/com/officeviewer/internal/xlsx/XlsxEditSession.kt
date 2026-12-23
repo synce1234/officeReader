@@ -7,10 +7,12 @@ import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.EditCommand
 import com.officeviewer.internal.edit.FormulaShifter
+import com.officeviewer.internal.edit.NewImage
 import com.officeviewer.internal.edit.SheetEditSession
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
+import com.officeviewer.model.ImageData
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
@@ -50,6 +52,8 @@ internal class XlsxEditSession(
     override val supportsStyleEdit: Boolean = true
 
     override val supportsCommentEdit: Boolean = true
+
+    override val supportsImages: Boolean = true
 
     override val suggestedMimeType: String = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -92,6 +96,22 @@ internal class XlsxEditSession(
     private val commentEdits = Array(sheetCount) { HashMap<Long, CommentEdit>() }
 
     private data class CommentEdit(val text: String?, val author: String)
+
+    /**
+     * A picture added at ([row], [col]) of the sheet as it was after its first [opsBefore] row
+     * operations; the later ones move it.
+     */
+    private class AddedImage(val source: NewImage, val row: Int, val col: Int, val widthPt: Float, val heightPt: Float, val opsBefore: Int) {
+        val data = ImageData(source.bytes, source.extension)
+
+        fun rowAfter(ops: List<RowOp>): Int {
+            var r = row
+            for (i in opsBefore until ops.size) r = XlsxSheetPatcher.shiftAnchorRow(r, ops[i].at, ops[i].delta)
+            return r
+        }
+    }
+
+    private val addedImages = Array(sheetCount) { ArrayList<AddedImage>() }
 
     /** Per-sheet freshly computed formula caches keyed by final visual `cellKey(vr, vc)`. */
     private val formulaCaches = Array(sheetCount) { HashMap<Long, CachedValue?>() }
@@ -229,6 +249,36 @@ internal class XlsxEditSession(
         return cmd
     }
 
+    override fun insertImage(sheetIndex: Int, row: Int, col: Int, image: NewImage): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount || row !in 0 until SheetBuilder.MAX_ROWS || col !in 0 until SheetBuilder.MAX_COLS) return null
+        val (w, h) = image.fit(MAX_IMAGE_PT, MAX_IMAGE_PT)
+        val order = rowOrders[sheetIndex]
+        val prevRows = order.size
+        // Rows are added to show the whole picture; nothing is written for them.
+        val heights = document.sheets[sheetIndex].rowHeightsPt
+        var last = row
+        var left = h - heights.getOrElse(row) { DEFAULT_ROW_PT }
+        while (left > 0f && last < SheetBuilder.MAX_ROWS - 1) left -= heights.getOrElse(++last) { DEFAULT_ROW_PT }
+        val addedRowIds = if (last >= prevRows) IntArray(last - prevRows + 1) { nextRowIds[sheetIndex]-- } else EMPTY_INTS
+        val added = AddedImage(image, row, col, w, h, rowOps[sheetIndex].size)
+
+        val cmd = object : EditCommand {
+            override fun undo() {
+                addedImages[sheetIndex].remove(added)
+                if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
+                rebuildSheet(sheetIndex)
+            }
+
+            override fun redo() {
+                for (id in addedRowIds) order.add(id)
+                addedImages[sheetIndex].add(added)
+                rebuildSheet(sheetIndex)
+            }
+        }
+        cmd.redo()
+        return cmd
+    }
+
     override fun insertRow(sheetIndex: Int, at: Int): EditCommand? {
         if (sheetIndex !in 0 until sheetCount || at < 0) return null
         val order = rowOrders[sheetIndex]
@@ -317,7 +367,7 @@ internal class XlsxEditSession(
         cacheMap.clear()
 
         val sheetComments = commentEdits[sheetIndex]
-        if (sheetEdits.isEmpty() && sheetStyles.isEmpty() && sheetComments.isEmpty() && ops.isEmpty() && order.size == baseSheet.rowCount && order.isIdentity()) {
+        if (sheetEdits.isEmpty() && sheetStyles.isEmpty() && sheetComments.isEmpty() && addedImages[sheetIndex].isEmpty() && ops.isEmpty() && order.size == baseSheet.rowCount && order.isIdentity()) {
             replaceSheet(sheetIndex, baseSheet)
             return
         }
@@ -338,8 +388,14 @@ internal class XlsxEditSession(
             if (c > maxCol) maxCol = c
         }
 
-        val colCount = max(0, maxCol + 1)
         val defaultColPt = SheetBuilder.charsToPt(8.43f + 0.71f)
+        for (img in addedImages[sheetIndex]) {
+            var last = img.col
+            var left = img.widthPt - baseSheet.columnWidthsPt.getOrElse(last) { defaultColPt }
+            while (left > 0f && last < SheetBuilder.MAX_COLS - 1) left -= baseSheet.columnWidthsPt.getOrElse(++last) { defaultColPt }
+            maxCol = max(maxCol, last)
+        }
+        val colCount = max(0, maxCol + 1)
         val colWidths = FloatArray(colCount) { c ->
             if (c < baseSheet.columnWidthsPt.size) baseSheet.columnWidthsPt[c] else defaultColPt
         }
@@ -448,7 +504,8 @@ internal class XlsxEditSession(
         val merges = shiftMerges(baseSheet.merges, ops)
         val links = shiftLinks(baseSheet.links, ops)
         val comments = if (sheetComments.isEmpty()) shiftComments(baseSheet.comments, ops) else mergeComments(sheetIndex)
-        val images = shiftImages(baseSheet.images, ops)
+        val images = shiftImages(baseSheet.images, ops) +
+            addedImages[sheetIndex].map { SheetImage(it.data, it.rowAfter(ops), it.col, 0f, 0f, it.widthPt, it.heightPt) }
         val charts = shiftCharts(baseSheet.charts, ops)
         val diagrams = shiftDiagrams(baseSheet.diagrams, ops)
         val frozenRows = shiftFrozenRows(baseSheet.frozenRows, ops)
@@ -607,7 +664,7 @@ internal class XlsxEditSession(
         // 2. Build per-sheet surgical patches in final visual coordinates.
         val patches = HashMap<String, SheetPatch>()
         for (i in 0 until sheetCount) {
-            if (edits[i].isEmpty() && stylePatches[i].isEmpty() && rowOps[i].isEmpty() && commentEdits[i].isEmpty()) continue
+            if (edits[i].isEmpty() && stylePatches[i].isEmpty() && rowOps[i].isEmpty() && commentEdits[i].isEmpty() && addedImages[i].isEmpty()) continue
             val part = parsed.sheetParts[i]
             val rMap = rowMaps[i] ?: buildRowIdToVisual(rowOrders[i])
             val commentChanges = HashMap<Long, CommentChange>(commentEdits[i].size * 2)
@@ -627,6 +684,7 @@ internal class XlsxEditSession(
                     classified
                 }
             }
+            val pictures = addedImages[i].map { SheetPicture(it.source, it.rowAfter(rowOps[i]), it.col, it.widthPt, it.heightPt) }
             val uneditedCaches = HashMap<Long, CachedValue?>()
             for ((vk, cv) in formulaCaches[i]) {
                 if (vk !in cellValues) uneditedCaches[vk] = cv
@@ -639,7 +697,7 @@ internal class XlsxEditSession(
                 val baseIdx = baseStyleIdxById(i, rId, vc)
                 styleIndexMap[baseIdx to patch]?.let { resolvedStyles[XlsxSheetPatcher.cellKey(vr, vc)] = it }
             }
-            patches[part] = SheetPatch(cellValues, uneditedCaches, resolvedStyles, rowOps[i].toList(), commentChanges)
+            patches[part] = SheetPatch(cellValues, uneditedCaches, resolvedStyles, rowOps[i].toList(), commentChanges, pictures)
         }
         XlsxSheetPatcher.save(workingFile, target, parsed.mainPart, patches, streamThresholdBytes, extraModified)
     }
@@ -698,6 +756,10 @@ internal class XlsxEditSession(
 
     companion object {
         private val EMPTY_INTS = IntArray(0)
+        private const val DEFAULT_ROW_PT = 15f
+
+        /** A picture put on a sheet is at most this wide and high. */
+        private const val MAX_IMAGE_PT = 360f
 
         private fun idKey(rowId: Int, col: Int): Long = (rowId.toLong() shl 32) or (col.toLong() and 0xFFFFFFFFL)
         private fun keyRowId(k: Long): Int = (k shr 32).toInt()
