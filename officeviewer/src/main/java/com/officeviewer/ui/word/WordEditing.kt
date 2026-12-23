@@ -56,6 +56,7 @@ import com.officeviewer.internal.edit.WordEdit
 import com.officeviewer.internal.edit.WordFormat
 import com.officeviewer.internal.edit.WordList
 import com.officeviewer.internal.edit.WordStructure
+import com.officeviewer.internal.edit.WordTableEdit
 import com.officeviewer.internal.edit.WordSpan
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.WordBlock
@@ -107,6 +108,10 @@ internal class WordEditor(private val edit: OfficeEditState) {
 
     /** What the active paragraph is: a heading, in a list. */
     var structure by mutableStateOf<WordStructure?>(null)
+        private set
+
+    /** Whether the active paragraph is in a table. */
+    var inTable by mutableStateOf(false)
         private set
 
     /** The comment being written, or null; its text is in [draftText]. */
@@ -182,6 +187,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
     private fun readSpans() {
         spans = Spans(base, active?.let { edit.paragraphSpans(it) }.orEmpty())
         structure = active?.let { edit.structure(it) }
+        inTable = active?.let { edit.inWordTable(it) } == true
     }
 
     /** How [now], the text in [field], looks; what is not yet in the document looks like what it follows. */
@@ -253,6 +259,14 @@ internal class WordEditor(private val edit: OfficeEditState) {
         flush()
         val id = active ?: return
         if (change(id) != null) readSpans()
+    }
+
+    /** Changes the table at the cell the caret is in, and goes to the cell added or left there. */
+    fun changeTable(how: WordTableEdit) {
+        flush()
+        val id = active ?: return
+        val done = edit.editWordTable(id, how)
+        if (done == null) notice = "Không sửa được bảng ở đây (có vùng bị khoá hoặc trường tự động)." else moveTo(done)
     }
 
     /** Puts [image] where the caret is. */
@@ -589,8 +603,9 @@ private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
     val look = editor.look()
     val structure = editor.structure
     val pickImage = rememberImagePicker { editor.insertImage(it) }
-    // 0 = closed, 1 = colours, 2 = sizes, 3 = heading and list
-    var picker by remember(editor.active) { mutableIntStateOf(0) }
+    // 0 = closed, 1 = colours, 2 = sizes, 3 = heading and list, 4 = table
+    var picker by remember { mutableIntStateOf(0) }
+    LaunchedEffect(editor.active) { if (picker != 4) picker = 0 }
     val row = Modifier.fillMaxWidth().background(Color.White).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 5.dp)
     Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         val kind = listOfNotNull(
@@ -609,6 +624,7 @@ private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
         FormatChip("A−", false) { editor.format(WordFormat(sizePt = SIZES.lastOrNull { it < (look.sizePt ?: 12f) } ?: SIZES.first())) }
         FormatChip(look.sizePt?.let { sizeLabel(it) } ?: "–", picker == 2, accent = WORD_ACCENT) { picker = if (picker == 2) 0 else 2 }
         FormatChip("A+", false) { editor.format(WordFormat(sizePt = SIZES.firstOrNull { it > (look.sizePt ?: 11f) } ?: SIZES.last())) }
+        if (editor.inTable) FormatChip("Bảng ▾", picker == 4, accent = WORD_ACCENT) { picker = if (picker == 4) 0 else 4 }
         pickImage?.let { FormatChip("🖼 +", false) { it() } }
         FormatChip("💬 +", false) { editor.startComment() }
         val comments = remember(doc, editor.active) { editor.active?.let { commentsOf(doc, it) }.orEmpty() }
@@ -628,6 +644,19 @@ private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
             for (level in 0..3) {
                 FormatChip(if (level == 0) "Thường" else "Tiêu đề $level", structure?.heading == level, accent = WORD_ACCENT) { editor.setHeading(level) }
             }
+        }
+    }
+    if (picker == 4 && editor.inTable) {
+        Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            FormatChip("+ Hàng trên", false) { editor.changeTable(WordTableEdit.ROW_ABOVE) }
+            FormatChip("+ Hàng dưới", false) { editor.changeTable(WordTableEdit.ROW_BELOW) }
+            FormatChip("+ Cột trái", false) { editor.changeTable(WordTableEdit.COLUMN_LEFT) }
+            FormatChip("+ Cột phải", false) { editor.changeTable(WordTableEdit.COLUMN_RIGHT) }
+        }
+        Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            FormatChip("− Hàng", false) { editor.changeTable(WordTableEdit.DELETE_ROW) }
+            FormatChip("− Cột", false) { editor.changeTable(WordTableEdit.DELETE_COLUMN) }
+            FormatChip("Xoá bảng", false) { editor.changeTable(WordTableEdit.DELETE_TABLE) }
         }
     }
     if (picker == 1) {

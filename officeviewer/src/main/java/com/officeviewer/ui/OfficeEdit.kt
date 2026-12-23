@@ -9,6 +9,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.officeviewer.model.CellRange
+import com.officeviewer.internal.edit.WordTableEdit
 import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.EditSession
 import com.officeviewer.internal.edit.NewImage
@@ -240,6 +242,19 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     internal fun setComment(sheetIndex: Int, row: Int, col: Int, text: String?): Boolean =
         applySheetCommand { it.setComment(sheetIndex, row, col, text, commentAuthor.trim()) }
 
+    internal val supportsLayoutEdit: Boolean get() = sheetSession?.supportsLayoutEdit == true
+
+    /** Merges cells into one, or splits the merged areas among them. Return true if anything changed. */
+    internal fun mergeCells(sheetIndex: Int, range: CellRange): Boolean = applySheetCommand { it.mergeCells(sheetIndex, range) }
+
+    internal fun unmergeCells(sheetIndex: Int, range: CellRange): Boolean = applySheetCommand { it.unmergeCells(sheetIndex, range) }
+
+    internal fun setColumnWidth(sheetIndex: Int, col: Int, widthPt: Float): Boolean =
+        applySheetCommand { it.setColumnWidth(sheetIndex, col, widthPt) }
+
+    internal fun setRowHeight(sheetIndex: Int, row: Int, heightPt: Float): Boolean =
+        applySheetCommand { it.setRowHeight(sheetIndex, row, heightPt) }
+
     internal val supportsSheetImages: Boolean get() = sheetSession?.supportsImages == true
 
     /** Puts a picture over a sheet, its corner at a cell's. Returns true if it was added. */
@@ -338,6 +353,11 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     /** Moves a Word list paragraph in or out by levels; null when nothing changed. */
     internal fun moveListLevel(id: Int, by: Int): WordEdit? = applyWordEdit { it.moveListLevel(id, by) }
+
+    internal fun inWordTable(id: Int): Boolean = wordSession?.inTable(id) == true
+
+    /** Changes the rows or columns of the table a Word paragraph is in; null when that cannot be done. */
+    internal fun editWordTable(id: Int, how: WordTableEdit): WordEdit? = applyWordEdit { it.editTable(id, how) }
 
     /** Puts a picture before character [at] of a Word paragraph's text; null when it cannot go there. */
     internal fun insertWordImage(id: Int, at: Int, image: NewImage): WordEdit? = applyWordEdit { it.insertImage(id, at, image) }

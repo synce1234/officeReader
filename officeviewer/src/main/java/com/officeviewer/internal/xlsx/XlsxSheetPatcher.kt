@@ -55,9 +55,18 @@ internal class SheetPatch(
     val comments: Map<Long, CommentChange> = emptyMap(),
     /** Pictures to add over the sheet, in final visual coordinates. */
     val pictures: List<SheetPicture> = emptyList(),
+    /** All merged areas the sheet is to have, or null to leave them as [rowOps] move them. */
+    val merges: List<CellRange>? = null,
+    /** Widths of columns, in characters. */
+    val colWidths: Map<Int, Float> = emptyMap(),
+    /** Heights of rows, in points, in final visual coordinates. */
+    val rowHeights: Map<Int, Float> = emptyMap(),
 ) {
+    val hasLayoutWork: Boolean
+        get() = merges != null || colWidths.isNotEmpty() || rowHeights.isNotEmpty()
+
     val hasCellWork: Boolean
-        get() = edits.isNotEmpty() || formulaCaches.isNotEmpty() || styleOverrides.isNotEmpty() || rowOps.isNotEmpty()
+        get() = hasLayoutWork || edits.isNotEmpty() || formulaCaches.isNotEmpty() || styleOverrides.isNotEmpty() || rowOps.isNotEmpty()
 }
 
 /**
@@ -110,6 +119,10 @@ internal object XlsxSheetPatcher {
         }
         return range
     }
+
+    /** [shiftRangeRows] for a merged area, which ends when only one cell of it is left. */
+    fun shiftMergeRows(range: CellRange, at: Int, delta: Int): CellRange? =
+        shiftRangeRows(range, at, delta)?.takeIf { it.firstRow != it.lastRow || it.firstCol != it.lastCol }
 
     /** Shifts a single cell row index (comments, etc.); returns null if that exact row was deleted. */
     fun shiftPointRow(row: Int, at: Int, delta: Int): Int? = when {
@@ -183,7 +196,7 @@ internal object XlsxSheetPatcher {
                 }
 
                 if (patch.hasCellWork) {
-                    if (patch.rowOps.isNotEmpty() || legacyRelId != null || drawingRelId != null || pkg.size(part) <= streamThresholdBytes) {
+                    if (patch.rowOps.isNotEmpty() || patch.hasLayoutWork || legacyRelId != null || drawingRelId != null || pkg.size(part) <= streamThresholdBytes) {
                         val bytes = pkg.bytes(part) ?: continue
                         val patched = patchSheetDom(bytes, patch)
                         modified[part] = link(patched)
@@ -338,6 +351,13 @@ internal object XlsxSheetPatcher {
             }
         }
 
+        fun rowAt(rIdx: Int): Element = rowElements.getOrPut(rIdx) {
+            XmlDom.createElement(doc, ns, prefix, "row").also { rowEl ->
+                rowEl.setAttribute("r", (rIdx + 1).toString())
+                sheetData.insertBefore(rowEl, rowElements.higherEntry(rIdx)?.value)
+            }
+        }
+
         // Pass 3: apply user cell edits and style overrides in sorted (row, col) order.
         val touchedRows = TreeMap<Int, TreeMap<Int, Pair<XlsxCellValue?, Int?>>>()
         for ((k, edit) in patch.edits) {
@@ -349,16 +369,8 @@ internal object XlsxSheetPatcher {
             }
         }
         for ((rIdx, colChanges) in touchedRows) {
-            var rowEl = rowElements[rIdx]
-            if (rowEl == null) {
-                if (colChanges.values.all { (ed, s) -> ed is XlsxCellValue.Clear && s == null }) continue
-                rowEl = XmlDom.createElement(doc, ns, prefix, "row").apply {
-                    setAttribute("r", (rIdx + 1).toString())
-                }
-                val after = rowElements.higherEntry(rIdx)?.value
-                if (after != null) sheetData.insertBefore(rowEl, after) else sheetData.appendChild(rowEl)
-                rowElements[rIdx] = rowEl
-            }
+            if (rowElements[rIdx] == null && colChanges.values.all { (ed, s) -> ed is XlsxCellValue.Clear && s == null }) continue
+            val rowEl = rowAt(rIdx)
             val cells = indexRowCells(rowEl, rIdx)
             for ((cIdx, pair) in colChanges) {
                 val (edit, styleOverride) = pair
@@ -377,11 +389,83 @@ internal object XlsxSheetPatcher {
             }
         }
 
+        // Pass 4: sizes and merged areas.
+        for ((rIdx, height) in patch.rowHeights.toSortedMap()) {
+            val rowEl = rowAt(rIdx)
+            rowEl.setAttribute("ht", formatXmlNumber(height.toDouble()))
+            rowEl.setAttribute("customHeight", "1")
+            rowEl.removeAttribute("hidden")
+        }
+        for ((col, width) in patch.colWidths.toSortedMap()) setColumnWidth(root, sheetData, col + 1, width)
+        patch.merges?.let { setMerges(root, it) }
+
         if (patch.rowOps.isNotEmpty() || touchedRows.isNotEmpty()) {
             updateDimensionElement(root, rowElements)
         }
 
         return XmlDom.serialize(doc)
+    }
+
+    // ---------------------------------------------------------------------- column widths, merged areas
+
+    /** Gives column [n] (from 1) its own `<col>` with [width], split off from the range of columns it was in. */
+    private fun setColumnWidth(root: Element, sheetData: Element, n: Int, width: Float) {
+        val doc = root.ownerDocument
+        val cols = XmlDom.firstChild(root, "cols") ?: XmlDom.createElement(doc, root.namespaceURI, root.prefix, "cols").also { root.insertBefore(it, sheetData) }
+        fun bounds(e: Element): IntRange {
+            val min = e.getAttribute("min").toIntOrNull() ?: 1
+            return min..(e.getAttribute("max").toIntOrNull() ?: min)
+        }
+        val all = XmlDom.childElements(cols, "col")
+        val old = all.firstOrNull { n in bounds(it) }
+        val own: Element
+        if (old == null) {
+            own = XmlDom.createElement(doc, root.namespaceURI, root.prefix, "col")
+            cols.insertBefore(own, all.firstOrNull { bounds(it).first > n })
+        } else {
+            val range = bounds(old)
+            own = old.cloneNode(true) as Element
+            cols.insertBefore(own, old)
+            if (range.first < n) {
+                val head = old.cloneNode(true) as Element
+                head.setAttribute("max", (n - 1).toString())
+                cols.insertBefore(head, own)
+            }
+            if (range.last > n) old.setAttribute("min", (n + 1).toString()) else cols.removeChild(old)
+        }
+        own.setAttribute("min", n.toString())
+        own.setAttribute("max", n.toString())
+        own.setAttribute("width", formatXmlNumber(width.toDouble()))
+        own.setAttribute("customWidth", "1")
+        own.removeAttribute("hidden")
+        own.removeAttribute("bestFit")
+    }
+
+    /** What the schema puts before `<mergeCells>`. */
+    private val BEFORE_MERGE_CELLS = setOf(
+        "sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection",
+        "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews",
+    )
+
+    /** Makes [ranges] the merged areas; those there already stay as they are written. */
+    private fun setMerges(root: Element, ranges: List<CellRange>) {
+        val doc = root.ownerDocument
+        val old = XmlDom.firstChild(root, "mergeCells")
+        if (ranges.isEmpty()) {
+            old?.let { root.removeChild(it) }
+            return
+        }
+        val list = old ?: XmlDom.createElement(doc, root.namespaceURI, root.prefix, "mergeCells").also { e ->
+            root.insertBefore(e, XmlDom.childElements(root).firstOrNull { XmlDom.localNameOf(it) !in BEFORE_MERGE_CELLS })
+        }
+        val missing = LinkedHashSet(ranges)
+        for (m in XmlDom.childElements(list, "mergeCell")) {
+            if (!missing.remove(SheetBuilder.parseRange(m.getAttribute("ref")))) list.removeChild(m)
+        }
+        for (r in missing) {
+            list.appendChild(XmlDom.createElement(doc, root.namespaceURI, root.prefix, "mergeCell").also { it.setAttribute("ref", formatRange(r)) })
+        }
+        list.setAttribute("count", ranges.size.toString())
     }
 
     // ---------------------------------------------------------------------- row insert/delete XML shifters
@@ -467,7 +551,7 @@ internal object XlsxSheetPatcher {
             var kept = 0
             for (m in XmlDom.childElements(mc, "mergeCell")) {
                 val range = SheetBuilder.parseRange(m.getAttribute("ref"))
-                val shifted = range?.let { shiftRangeRows(it, op.at, op.delta) }
+                val shifted = range?.let { shiftMergeRows(it, op.at, op.delta) }
                 if (shifted == null) {
                     mc.removeChild(m)
                 } else {

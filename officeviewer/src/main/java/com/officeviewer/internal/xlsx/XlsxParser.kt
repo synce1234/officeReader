@@ -573,6 +573,7 @@ internal class XlsxParser(
                             nextCol = 0
                             val hidden = x.attr(HIDDEN).let { it == "1" || it == "true" }
                             b.setRowHeight(row, x.attr(HT)?.toFloatOrNull(), hidden)
+                            if (x.attr(CUSTOM_HEIGHT).let { it == "1" || it == "true" }) b.markCustomRow(row)
                         }
                         x.isName(IS) -> inlineText = StringBuilder()
                         x.isName(T) -> if (inlineText != null) inIsT = true
@@ -599,6 +600,8 @@ internal class XlsxParser(
                             val hidden = x.attr(HIDDEN).let { it == "1" || it == "true" }
                             val pt = if (w != null) SheetBuilder.charsToPt(w) else b.defaultColWidthPt
                             for (c in min..max) b.setColumnWidth(c - 1, pt, hidden)
+                            // Wide ranges set the look of all the rest of the sheet, not of columns in use.
+                            if (max - min < 8 && x.attr(CUSTOM_WIDTH).let { it == "1" || it == "true" }) for (c in min..max) b.markCustomColumn(c - 1)
                         }
                         x.isName(MERGE_CELL) -> x.attr(REF)?.let { SheetBuilder.parseRange(it) }?.let { b.addMerge(it) }
                         x.isName(DRAWING) -> drawingId = x.prefixedAttr(ID)
@@ -747,12 +750,14 @@ internal class XlsxParser(
                             val hidden = p.attr("hidden").let { it == "1" || it == "true" }
                             val pt = if (w != null) SheetBuilder.charsToPt(w) else b.defaultColWidthPt
                             for (c in min..max) b.setColumnWidth(c - 1, pt, hidden)
+                            if (max - min < 8 && p.attr("customWidth").let { it == "1" || it == "true" }) for (c in min..max) b.markCustomColumn(c - 1)
                         }
                         "row" -> {
                             row = (p.attr("r")?.toIntOrNull() ?: (row + 2)) - 1
                             nextCol = 0
                             val hidden = p.attr("hidden").let { it == "1" || it == "true" }
                             b.setRowHeight(row, p.attr("ht")?.toFloatOrNull(), hidden)
+                            if (p.attr("customHeight").let { it == "1" || it == "true" }) b.markCustomRow(row)
                         }
                         "c" -> {
                             cellRef = p.attr("r")?.let { SheetBuilder.parseRef(it) } ?: (row to nextCol)
@@ -937,6 +942,8 @@ internal class XlsxParser(
         private val RPH = ByteXmlReader.name("rPh")
         private val PHONETIC_PR = ByteXmlReader.name("phoneticPr")
         private val HT = ByteXmlReader.name("ht")
+        private val CUSTOM_HEIGHT = ByteXmlReader.name("customHeight")
+        private val CUSTOM_WIDTH = ByteXmlReader.name("customWidth")
         private val HIDDEN = ByteXmlReader.name("hidden")
         private val SHEET_FORMAT_PR = ByteXmlReader.name("sheetFormatPr")
         private val DEFAULT_ROW_HEIGHT = ByteXmlReader.name("defaultRowHeight")

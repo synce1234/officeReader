@@ -9,6 +9,7 @@ import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.Sheet
+import com.officeviewer.model.SheetAnchorEnd
 import com.officeviewer.model.SheetCell
 import com.officeviewer.model.SheetChart
 import com.officeviewer.model.SheetComment
@@ -26,6 +27,8 @@ internal class SheetBuilder(private val name: String) {
     private val rowHeights = HashMap<Int, Float>()
     private val hiddenCols = HashSet<Int>()
     private val hiddenRows = HashSet<Int>()
+    private val customCols = HashSet<Int>()
+    private val customRows = HashSet<Int>()
     private val merges = ArrayList<CellRange>()
     private val links = ArrayList<SheetLink>()
     private val comments = ArrayList<SheetComment>()
@@ -120,6 +123,15 @@ internal class SheetBuilder(private val name: String) {
         if (hidden) hiddenCols.add(col) else hiddenCols.remove(col)
     }
 
+    /** Someone gave the column (or row) its size: it shows also when it is a little past the last cell. */
+    fun markCustomColumn(col: Int) {
+        if (col in 0 until MAX_COLS) customCols.add(col)
+    }
+
+    fun markCustomRow(row: Int) {
+        if (row in 0 until MAX_ROWS) customRows.add(row)
+    }
+
     fun setRowHeight(row: Int, heightPt: Float?, hidden: Boolean) {
         if (row < 0 || row >= MAX_ROWS) return
         if (heightPt != null) rowHeights[row] = heightPt
@@ -170,6 +182,8 @@ internal class SheetBuilder(private val name: String) {
 
     fun build(): Sheet {
         coverAnchors()
+        for (c in customCols.sorted()) if (c > maxCol && c <= maxCol + CUSTOM_COLS && c !in hiddenCols) maxCol = c
+        for (r in customRows.sorted()) if (r > maxRow && r <= maxRow + CUSTOM_ROWS && r !in hiddenRows) maxRow = r
         val rowCount = (maxRow + 1).coerceAtLeast(1)
         val colCount = (maxCol + 1).coerceAtLeast(1)
         val widths = FloatArray(colCount) { c -> if (c in hiddenCols) 0f else colWidths[c] ?: defaultColWidthPt }
@@ -194,14 +208,15 @@ internal class SheetBuilder(private val name: String) {
         }
         fun w(a: Anchor) = (a.widthPt ?: ((x(a.toCol ?: a.col) + a.toDx) - (x(a.col) + a.dx))).coerceAtLeast(1f)
         fun h(a: Anchor) = (a.heightPt ?: ((y(a.toRow ?: a.row) + a.toDy) - (y(a.row) + a.dy))).coerceAtLeast(1f)
+        fun end(a: Anchor) = if (a.widthPt != null || a.toRow == null || a.toCol == null) null else SheetAnchorEnd(a.toRow, a.toCol, a.toDx, a.toDy)
         val images = anchors.mapNotNull { a ->
-            a.image?.let { SheetImage(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
+            a.image?.let { SheetImage(it, a.row, a.col, a.dx, a.dy, w(a), h(a), end(a)) }
         }
         val charts = anchors.mapNotNull { a ->
-            a.chart?.let { SheetChart(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
+            a.chart?.let { SheetChart(it, a.row, a.col, a.dx, a.dy, w(a), h(a), end(a)) }
         }
         val diagrams = anchors.mapNotNull { a ->
-            a.diagram?.let { SheetDiagram(it, a.row, a.col, a.dx, a.dy, w(a), h(a)) }
+            a.diagram?.let { SheetDiagram(it, a.row, a.col, a.dx, a.dy, w(a), h(a), end(a)) }
         }
         return Sheet(
             name, arr, widths, heights, merges.toList(), showGridLines, images, charts, diagrams, links.toList(), comments.toList(),
@@ -212,6 +227,9 @@ internal class SheetBuilder(private val name: String) {
     companion object {
         const val MAX_ROWS = 1_048_576
         const val MAX_COLS = 16_384
+        /** How far past the cells in use a sized column or row is still shown: as far as the view scrolls. */
+        private const val CUSTOM_COLS = 8
+        private const val CUSTOM_ROWS = 30
         private const val SPARE_CELLS = 500
 
         /** Column width in characters (as stored by Excel, padding included) to points. */

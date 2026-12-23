@@ -79,6 +79,7 @@ import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
@@ -91,6 +92,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -190,6 +192,15 @@ internal fun WorkbookView(
     var index by rememberSaveable(book.sheets.map { it.name }) { mutableIntStateOf(book.activeSheet.coerceIn(0, max(0, book.sheets.size - 1))) }
     val editing = edit != null && edit.enabled && edit.isEditable
     var editCell by remember(edit, index) { mutableStateOf<Pair<Int, Int>?>(null) }
+    // The cell the selection was dragged to, from [editCell].
+    var rangeEnd by remember(edit, index) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(3500)
+            notice = null
+        }
+    }
     val formulaText = rememberTextFieldState()
     // The cell whose comment is being written in the comment editor card (edit mode only).
     var commentEditCell by remember(edit, index) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -203,7 +214,13 @@ internal fun WorkbookView(
     }
     LaunchedEffect(editCell, edit?.revision, index, editing) {
         if (editing && editCell != null) {
-            val (r, c) = editCell!!
+            // An undo may have merged the cell into another.
+            val at = editCell!!.let { (r, c) -> book.sheets.getOrNull(index)?.merges?.firstOrNull { it.contains(r, c) }?.let { it.firstRow to it.firstCol } ?: (r to c) }
+            if (at != editCell) {
+                editCell = at
+                return@LaunchedEffect
+            }
+            val (r, c) = at
             val raw = edit!!.rawCell(index, r, c)
             if (formulaText.text.toString() != raw) {
                 formulaText.setTextAndPlaceCursorAtEnd(raw)
@@ -261,6 +278,7 @@ internal fun WorkbookView(
     Column(modifier.background(Color.White)) {
         if (book.sheets.isNotEmpty()) {
             val sheet = book.sheets[index]
+            val selection = editCell?.takeIf { editing }?.let { cell -> remember(sheet, cell, rangeEnd) { selectedRange(sheet, cell, rangeEnd ?: cell) } }
             if (editing && editCell != null) {
                 val (er, ec) = editCell!!
                 val canRows = edit!!.supportsRowEdit
@@ -276,7 +294,9 @@ internal fun WorkbookView(
                 }
                 val pickImage = if (!edit.supportsSheetImages) null else rememberImagePicker { edit.insertSheetImage(index, er, ec, it) }
                 FormulaBar(
-                    cellRef = "${columnName(ec)}${er + 1}",
+                    cellRef = "${columnName(ec)}${er + 1}".let { ref ->
+                        if (rangeEnd == null || selection == null) ref else "${columnName(selection.firstCol)}${selection.firstRow + 1}:${columnName(selection.lastCol)}${selection.lastRow + 1}"
+                    },
                     state = formulaText,
                     onCommit = {
                         commitEditCell()
@@ -333,6 +353,32 @@ internal fun WorkbookView(
                             pick()
                         }
                     },
+                    onMerge = if (!edit.supportsLayoutEdit || selection == null) null else {
+                        {
+                            commitEditCell()
+                            val now = (edit.document as? Workbook)?.sheets?.getOrNull(index) ?: sheet
+                            var values = 0
+                            for (r in selection.firstRow..min(selection.lastRow, now.rowCount - 1)) {
+                                for (c in selection.firstCol..min(selection.lastCol, now.colCount - 1)) if (edit.rawCell(index, r, c).isNotEmpty()) values++
+                            }
+                            when {
+                                selection.firstRow == selection.lastRow && selection.firstCol == selection.lastCol || selection in now.merges ->
+                                    notice = "Kéo chấm tròn ở góc ô để chọn vùng cần gộp."
+                                edit.mergeCells(index, selection) -> {
+                                    editCell = selection.firstRow to selection.firstCol
+                                    rangeEnd = null
+                                    if (values > 1) notice = "Chỉ giữ lại giá trị đầu tiên của vùng; hoàn tác để lấy lại các giá trị khác."
+                                }
+                                else -> notice = "Không gộp được ô nằm trong bảng (Table)."
+                            }
+                        }
+                    },
+                    onUnmerge = if (!edit.supportsLayoutEdit || selection == null || sheet.merges.none { it.overlaps(selection) }) null else {
+                        {
+                            commitEditCell()
+                            edit.unmergeCells(index, selection)
+                        }
+                    },
                     showCommentAction = canComment,
                     hasComment = hasComment,
                     onComment = {
@@ -374,11 +420,38 @@ internal fun WorkbookView(
                                 picked = null
                                 commentCell = null
                                 commentEditCell = null
+                                rangeEnd = null
                                 editCell = cell
                             }
                         } else {
                             null
                         },
+                        layout = if (selection == null || edit?.supportsLayoutEdit != true) null else {
+                            SheetLayoutEdits(
+                                range = selection,
+                                onRange = { rangeEnd = it },
+                                onColumnWidth = { col, pt ->
+                                    commitEditCell()
+                                    edit.setColumnWidth(index, col, pt)
+                                },
+                                onRowHeight = { row, pt ->
+                                    commitEditCell()
+                                    edit.setRowHeight(index, row, pt)
+                                },
+                            )
+                        },
+                    )
+                }
+                notice?.let {
+                    Text(
+                        it,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(12.dp)
+                            .background(Color(0xE0303030), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
                 val editingComment = commentEditCell?.takeIf { editing }
@@ -423,6 +496,34 @@ internal fun WorkbookView(
     }
 }
 
+private fun CellRange.overlaps(o: CellRange) =
+    firstRow <= o.lastRow && lastRow >= o.firstRow && firstCol <= o.lastCol && lastCol >= o.firstCol
+
+/** The cells from [a] to [b], with all of each merged area among them. */
+private fun selectedRange(sheet: Sheet, a: Pair<Int, Int>, b: Pair<Int, Int>): CellRange {
+    var out = CellRange(min(a.first, b.first), min(a.second, b.second), max(a.first, b.first), max(a.second, b.second))
+    while (true) {
+        val next = sheet.merges.fold(out) { r, m ->
+            if (!m.overlaps(r)) r else CellRange(min(r.firstRow, m.firstRow), min(r.firstCol, m.firstCol), max(r.lastRow, m.lastRow), max(r.lastCol, m.lastCol))
+        }
+        if (next == out) return out
+        out = next
+    }
+}
+
+/** The selected cells while editing, and what dragging their handles does. */
+private class SheetLayoutEdits(
+    val range: CellRange,
+    /** The selection was dragged to a cell. */
+    val onRange: (Pair<Int, Int>) -> Unit,
+    /** Sizes in points at 100%. */
+    val onColumnWidth: (Int, Float) -> Unit,
+    val onRowHeight: (Int, Float) -> Unit,
+)
+
+/** What can be dragged: the corner of the selection, and the edges of its last column and row in the headers. */
+private enum class SheetGrip { RANGE, COLUMN, ROW }
+
 @Composable
 private fun FormulaBar(
     cellRef: String,
@@ -446,6 +547,8 @@ private fun FormulaBar(
     hasComment: Boolean = false,
     onComment: () -> Unit = {},
     onImage: (() -> Unit)? = null,
+    onMerge: (() -> Unit)? = null,
+    onUnmerge: (() -> Unit)? = null,
 ) {
     val green = Color(0xFF107C41)
     var colorPicker by remember(cellRef) { mutableIntStateOf(0) } // 0 = closed, 1 = text color, 2 = fill color
@@ -579,6 +682,8 @@ private fun FormulaBar(
                     StructureChip(if (hasComment) "💬 Sửa bình luận" else "💬 Thêm bình luận", onClick = onComment)
                 }
                 onImage?.let { StructureChip("🖼 Chèn ảnh", onClick = it) }
+                onMerge?.let { StructureChip("Gộp ô", onClick = it) }
+                onUnmerge?.let { StructureChip("Tách ô", onClick = it) }
                 if (showRowActions) {
                     StructureChip("+ Hàng trên", onClick = onInsertRowAbove)
                     StructureChip("+ Hàng dưới", onClick = onInsertRowBelow)
@@ -879,6 +984,7 @@ private fun SheetCanvas(
     commentCell: Pair<Int, Int>?,
     onComment: (Pair<Int, Int>?) -> Unit,
     onEditTap: ((Pair<Int, Int>) -> Unit)? = null,
+    layout: SheetLayoutEdits? = null,
 ) {
     val follow by rememberUpdatedState(onLink)
     val pick by rememberUpdatedState(onPick)
@@ -886,6 +992,7 @@ private fun SheetCanvas(
     val showComment by rememberUpdatedState(onComment)
     val commentNow by rememberUpdatedState(commentCell)
     val editTapNow by rememberUpdatedState(onEditTap)
+    val layoutNow by rememberUpdatedState(layout)
     val density = LocalDensity.current.density
     val resolver = LocalFontFamilyResolver.current
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0) }
@@ -959,6 +1066,41 @@ private fun SheetCanvas(
         clamp(viewW, viewH)
     }
 
+    /** Where the selection's last column (or row) starts and ends on the canvas, in pixels; the end is null when out of view. */
+    fun columnEdges(col: Int): Pair<Float, Float?> {
+        val s = base * zoom
+        val viewW = viewSize.width / s - hdrW
+        val (_, fc) = panes(viewW, viewSize.height / s - hdrH)
+        val dx = if (col < fc) 0f else scrollX
+        val end = geo.colLeft(col + 1) - dx
+        val from = if (col < fc) 0f else geo.colLeft(fc)
+        return (hdrW + geo.colLeft(col) - dx) * s to ((hdrW + end) * s).takeIf { end > from && end <= viewW }
+    }
+
+    fun rowEdges(row: Int): Pair<Float, Float?> {
+        val s = base * zoom
+        val viewH = viewSize.height / s - hdrH
+        val (fr, _) = panes(viewSize.width / s - hdrW, viewH)
+        val dy = if (row < fr) 0f else scrollY
+        val end = geo.rowTop(row + 1) - dy
+        val from = if (row < fr) 0f else geo.rowTop(fr)
+        return (hdrH + geo.rowTop(row) - dy) * s to ((hdrH + end) * s).takeIf { end > from && end <= viewH }
+    }
+
+    /** Where grip [g] of the selection is, or null when it is out of view. */
+    fun gripAt(g: SheetGrip, range: CellRange): Offset? {
+        val s = base * zoom
+        val x = if (g == SheetGrip.ROW) hdrW * s / 2 else columnEdges(range.lastCol).second
+        val y = if (g == SheetGrip.COLUMN) hdrH * s / 2 else rowEdges(range.lastRow).second
+        return if (x == null || y == null) null else Offset(x, y)
+    }
+
+    // The finger is on a grip; and it has dragged it since it went down.
+    var onGrip by remember { mutableStateOf(false) }
+    var gripped by remember { mutableStateOf(false) }
+    // The new edge of the column (or row) being sized, in pixels.
+    var guide by remember { mutableStateOf<Pair<SheetGrip, Float>?>(null) }
+
     // Picking a cell: a long press picks the cell under the finger, moving on picks the next.
     val haptic = LocalHapticFeedback.current
     var touching by remember { mutableStateOf(false) }
@@ -974,6 +1116,7 @@ private fun SheetCanvas(
             override fun handleAt(p: Offset, touch: Float): Handle? = null
             override fun handlePoint(h: Handle): Offset? = null
             override fun selectAt(p: Offset): Boolean {
+                if (onGrip) return false
                 val cell = cellAt(p) ?: return false
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 pick(cell)
@@ -1040,6 +1183,60 @@ private fun SheetCanvas(
         modifier
             .clipToBounds()
             .onGloballyPositioned { coords = it }
+            // Before all other gestures, so that a dragged grip does not scroll or pick; a tap goes on to the cell.
+            .pointerInput(sheet) {
+                val reach = 22.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    gripped = false
+                    val range = layoutNow?.range ?: return@awaitEachGesture
+                    val (grip, at) = SheetGrip.entries
+                        .mapNotNull { g -> gripAt(g, range)?.let { g to it } }
+                        .minByOrNull { (_, p) -> (p - down.position).getDistance() }
+                        ?.takeIf { (_, p) -> (p - down.position).getDistance() <= reach } ?: return@awaitEachGesture
+                    val from = Offset(scrollX, scrollY)
+                    onGrip = true
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!gripped) {
+                                if (!c.pressed || ev.changes.size > 1) break
+                                if ((c.position - down.position).getDistance() <= viewConfiguration.touchSlop) continue
+                                gripped = true
+                                scrollX = from.x
+                                scrollY = from.y
+                            }
+                            ev.changes.forEach { it.consume() }
+                            val p = at + (c.position - down.position)
+                            val s = base * zoom
+                            if (grip == SheetGrip.RANGE) {
+                                // Just inside the corner, so that a small move does not take in the next cell.
+                                val inside = Offset(
+                                    (p.x - 4.dp.toPx()).coerceIn(hdrW * s, max(hdrW * s, size.width - 1f)),
+                                    (p.y - 4.dp.toPx()).coerceIn(hdrH * s, max(hdrH * s, size.height - 1f)),
+                                )
+                                if (c.pressed) cellUnder(inside, size.width.toFloat(), size.height.toFloat())?.let { layoutNow?.onRange?.invoke(it) }
+                            } else {
+                                val column = grip == SheetGrip.COLUMN
+                                val start = if (column) columnEdges(range.lastCol).first else rowEdges(range.lastRow).first
+                                val edge = max(if (column) p.x else p.y, start + 6f * s)
+                                if (c.pressed) {
+                                    guide = grip to edge
+                                } else if (column) {
+                                    layoutNow?.onColumnWidth?.invoke(range.lastCol, (edge - start) / s)
+                                } else {
+                                    layoutNow?.onRowHeight?.invoke(range.lastRow, (edge - start) / s)
+                                }
+                            }
+                            if (!c.pressed) break
+                        }
+                    } finally {
+                        onGrip = false
+                        guide = null
+                    }
+                }
+            }
             .selectionGestures(picker, onTouch = { touching = it })
             .onSizeChanged { sz ->
                 viewSize = sz
@@ -1083,7 +1280,7 @@ private fun SheetCanvas(
                                 it.consume()
                             }
                         } while (ev.changes.any { it.pressed })
-                        if (!multi) {
+                        if (!multi && !gripped) {
                             val v = tracker.calculateVelocity()
                             fling = launch {
                                 launch {
@@ -1205,6 +1402,33 @@ private fun SheetCanvas(
             if (fr > 0) drawLine(FREEZE_LINE, Offset(hdrW, hdrH + fh), Offset(hdrW + viewW, hdrH + fh), px)
             if (fc > 0) drawLine(FREEZE_LINE, Offset(hdrW + fw, hdrH), Offset(hdrW + fw, hdrH + viewH), px)
             drawHeaders(geo, dc, hdrW, hdrH, viewW, viewH, scrollX, scrollY, r0, r1, c0, c1, fr, fc, px)
+        }
+        layout?.range?.let { range ->
+            val pill = 4.dp.toPx()
+            fun x(col: Int) = (hdrW + if (col <= fc) geo.colLeft(col) else max(fw, geo.colLeft(col) - scrollX)) * s
+            fun y(row: Int) = (hdrH + if (row <= fr) geo.rowTop(row) else max(fh, geo.rowTop(row) - scrollY)) * s
+            if (selected != null && geo.mergeAt[SheetGeometry.key(selected.row, selected.col)] != range &&
+                (range.firstRow != range.lastRow || range.firstCol != range.lastCol)
+            ) {
+                val corner = Offset(x(range.firstCol), y(range.firstRow))
+                val area = Size(x(range.lastCol + 1) - corner.x, y(range.lastRow + 1) - corner.y)
+                drawRect(SELECTION.copy(alpha = 0.12f), corner, area)
+                drawRect(SELECTION, corner, area, style = Stroke(1.5.dp.toPx()))
+            }
+            gripAt(SheetGrip.COLUMN, range)?.let {
+                drawRoundRect(SELECTION, Offset(it.x - pill / 2, hdrH * s * 0.15f), Size(pill, hdrH * s * 0.7f), CornerRadius(pill / 2))
+            }
+            gripAt(SheetGrip.ROW, range)?.let {
+                drawRoundRect(SELECTION, Offset(hdrW * s * 0.25f, it.y - pill / 2), Size(hdrW * s * 0.5f, pill), CornerRadius(pill / 2))
+            }
+            gripAt(SheetGrip.RANGE, range)?.let {
+                drawCircle(Color.White, 7.dp.toPx(), it)
+                drawCircle(SELECTION, 5.5.dp.toPx(), it)
+            }
+            guide?.let { (g, at) ->
+                val end = if (g == SheetGrip.COLUMN) Offset(at, size.height) else Offset(size.width, at)
+                drawLine(SELECTION, if (g == SheetGrip.COLUMN) Offset(at, 0f) else Offset(0f, at), end, 1.5.dp.toPx())
+            }
         }
     }
 }

@@ -88,6 +88,9 @@ class SheetLink(val range: CellRange, val target: LinkTarget)
 /** One comment (note or threaded comment) on cell ([row], [col]). */
 class SheetComment(val row: Int, val col: Int, val author: String, val text: String, val date: String? = null)
 
+/** The point in cell ([row], [col]) that the bottom right corner of a picture or chart is tied to. */
+class SheetAnchorEnd(val row: Int, val col: Int, val offsetXPt: Float, val offsetYPt: Float)
+
 /** Picture placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
 class SheetImage(
     val image: ImageData,
@@ -97,6 +100,8 @@ class SheetImage(
     val offsetYPt: Float,
     val widthPt: Float,
     val heightPt: Float,
+    /** Set when it grows and shrinks with the cells under it. */
+    val end: SheetAnchorEnd? = null,
 )
 
 /** Chart placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
@@ -108,6 +113,8 @@ class SheetChart(
     val offsetYPt: Float,
     val widthPt: Float,
     val heightPt: Float,
+    /** Set when it grows and shrinks with the cells under it. */
+    val end: SheetAnchorEnd? = null,
 )
 
 /** SmartArt diagram placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
@@ -119,6 +126,8 @@ class SheetDiagram(
     val offsetYPt: Float,
     val widthPt: Float,
     val heightPt: Float,
+    /** Set when it grows and shrinks with the cells under it. */
+    val end: SheetAnchorEnd? = null,
 )
 
 enum class CellHAlign { GENERAL, LEFT, CENTER, RIGHT, FILL, JUSTIFY, CENTER_CONTINUOUS }

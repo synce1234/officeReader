@@ -1,6 +1,7 @@
 package com.officeviewer.internal.edit
 
 import com.officeviewer.model.CellHAlign
+import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
@@ -163,6 +164,20 @@ internal interface SheetEditSession : EditSession {
 
     /** Puts a picture over the sheet with its top left corner at that of a cell. */
     fun insertImage(sheetIndex: Int, row: Int, col: Int, image: NewImage): EditCommand? = null
+
+    /** Whether cells can be merged and columns and rows sized. */
+    val supportsLayoutEdit: Boolean get() = false
+
+    /**
+     * Merges the cells of [range], and of any merged area it touches, into one, which keeps the first value
+     * found; null when they cannot be, such as in a table.
+     */
+    fun mergeCells(sheetIndex: Int, range: CellRange): EditCommand? = null
+
+    /** Splits every merged area that [range] touches; null when there is none. */
+    fun unmergeCells(sheetIndex: Int, range: CellRange): EditCommand? = null
+    fun setColumnWidth(sheetIndex: Int, col: Int, widthPt: Float): EditCommand? = null
+    fun setRowHeight(sheetIndex: Int, row: Int, heightPt: Float): EditCommand? = null
 }
 
 /**
@@ -214,6 +229,9 @@ internal interface SlideEditSession : EditSession {
 
 /** A picture put on a slide: how to undo it, and its item in the shape tree. */
 internal class SlidePicture(val command: EditCommand, val item: Int)
+
+/** What can be done to a Word table at one of its cells. */
+internal enum class WordTableEdit { ROW_ABOVE, ROW_BELOW, COLUMN_LEFT, COLUMN_RIGHT, DELETE_ROW, DELETE_COLUMN, DELETE_TABLE }
 
 /** Formatting to set on Word text; what is null stays as it is. */
 internal data class WordFormat(
@@ -306,6 +324,15 @@ internal interface WordEditSession : EditSession {
 
     /** Moves a list paragraph [by] levels in, or out when negative; null when there is no such level. */
     fun moveListLevel(id: Int, by: Int): WordEdit?
+
+    /** Whether a paragraph is in a table's cell. */
+    fun inTable(id: Int): Boolean
+
+    /**
+     * Changes the rows or columns of the table a paragraph is in, at that paragraph's cell; null when that
+     * cannot be done, such as deleting a locked content control.
+     */
+    fun editTable(id: Int, how: WordTableEdit): WordEdit?
 
     /** Puts a picture, in line with the text, before character [at] of a paragraph's text, no larger than there is room for. */
     fun insertImage(id: Int, at: Int, image: NewImage): WordEdit?

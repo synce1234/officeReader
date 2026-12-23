@@ -9,12 +9,14 @@ import com.officeviewer.internal.edit.EditCommand
 import com.officeviewer.internal.edit.FormulaShifter
 import com.officeviewer.internal.edit.NewImage
 import com.officeviewer.internal.edit.SheetEditSession
+import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
+import com.officeviewer.model.SheetAnchorEnd
 import com.officeviewer.model.SheetCell
 import com.officeviewer.model.SheetChart
 import com.officeviewer.model.SheetComment
@@ -29,6 +31,7 @@ import java.util.TimeZone
 import java.util.TreeMap
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Surgical XLSX editing session backed by an immutable baseline copy ([workingFile]) of the source
@@ -54,6 +57,8 @@ internal class XlsxEditSession(
     override val supportsCommentEdit: Boolean = true
 
     override val supportsImages: Boolean = true
+
+    override val supportsLayoutEdit: Boolean = true
 
     override val suggestedMimeType: String = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -112,6 +117,26 @@ internal class XlsxEditSession(
     }
 
     private val addedImages = Array(sheetCount) { ArrayList<AddedImage>() }
+
+    /** Merged areas of each sheet as it now is. */
+    private val merges = Array(sheetCount) { i -> parsed.workbook.sheets[i].merges }
+
+    /** Widths set for columns, in the characters the file counts them in. */
+    private val colWidthEdits = Array(sheetCount) { HashMap<Int, Float>() }
+
+    /** Heights set for rows, in points, keyed by stable row ID. */
+    private val rowHeightEdits = Array(sheetCount) { HashMap<Int, Float>() }
+
+    /** Ranges of the tables (list objects) of each sheet as opened; their cells cannot be merged. */
+    private val tableRanges: List<List<CellRange>> by lazy {
+        OpcPackage(workingFile).use { pkg ->
+            parsed.sheetParts.map { part ->
+                pkg.rels(part).values.filter { !it.external && it.type.endsWith("/table") }.mapNotNull { rel ->
+                    pkg.bytes(rel.target)?.let { XmlDom.parse(it).documentElement.getAttribute("ref") }?.let { SheetBuilder.parseRange(it) }
+                }
+            }
+        }
+    }
 
     /** Per-sheet freshly computed formula caches keyed by final visual `cellKey(vr, vc)`. */
     private val formulaCaches = Array(sheetCount) { HashMap<Long, CachedValue?>() }
@@ -279,17 +304,132 @@ internal class XlsxEditSession(
         return cmd
     }
 
+    override fun mergeCells(sheetIndex: Int, range: CellRange): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount || range.firstRow < 0 || range.firstCol < 0) return null
+        if (range.lastRow >= SheetBuilder.MAX_ROWS || range.lastCol >= SheetBuilder.MAX_COLS) return null
+        val before = merges[sheetIndex]
+        // An area that is partly in the range comes in whole.
+        var all = range
+        while (true) {
+            val next = before.filter { it.touches(all) }.fold(all) { a, m ->
+                CellRange(min(a.firstRow, m.firstRow), min(a.firstCol, m.firstCol), max(a.lastRow, m.lastRow), max(a.lastCol, m.lastCol))
+            }
+            if (next == all) break
+            all = next
+        }
+        if ((all.firstRow == all.lastRow && all.firstCol == all.lastCol) || all in before) return null
+        if (shiftMerges(tableRanges[sheetIndex], rowOps[sheetIndex]).any { it.touches(all) }) return null
+        val after = before.filterNot { it.touches(all) } + all
+
+        val order = rowOrders[sheetIndex]
+        val prevRows = order.size
+        val addedRowIds = if (all.lastRow >= prevRows) IntArray(all.lastRow - prevRows + 1) { nextRowIds[sheetIndex]-- } else EMPTY_INTS
+        // As in Excel, the first value, read row by row, is kept, in the first cell; the others go.
+        class Change(val rowId: Int, val col: Int, val old: String, val new: String)
+        val changes = ArrayList<Change>()
+        val lastCol = min(all.lastCol, max(document.sheets[sheetIndex].colCount, parsed.workbook.sheets[sheetIndex].colCount) - 1)
+        for (r in all.firstRow..min(all.lastRow, prevRows - 1)) {
+            for (c in all.firstCol..lastCol) {
+                if (r == all.firstRow && c == all.firstCol) continue
+                val raw = rawCell(sheetIndex, r, c)
+                if (raw.isNotEmpty()) changes.add(Change(order[r], c, raw, ""))
+            }
+        }
+        if (changes.isNotEmpty() && rawCell(sheetIndex, all.firstRow, all.firstCol).isEmpty()) {
+            changes.add(Change(order[all.firstRow], all.firstCol, "", changes.first().old))
+        }
+        val cmd = object : EditCommand {
+            override fun undo() {
+                merges[sheetIndex] = before
+                for (ch in changes) putRawById(sheetIndex, ch.rowId, ch.col, ch.old)
+                if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
+                rebuildSheet(sheetIndex)
+            }
+
+            override fun redo() {
+                for (id in addedRowIds) order.add(id)
+                merges[sheetIndex] = after
+                for (ch in changes) putRawById(sheetIndex, ch.rowId, ch.col, ch.new)
+                rebuildSheet(sheetIndex)
+            }
+        }
+        cmd.redo()
+        return cmd
+    }
+
+    override fun unmergeCells(sheetIndex: Int, range: CellRange): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount) return null
+        val before = merges[sheetIndex]
+        val after = before.filterNot { it.touches(range) }
+        if (after.size == before.size) return null
+        val cmd = object : EditCommand {
+            override fun undo() = put(before)
+            override fun redo() = put(after)
+            private fun put(list: List<CellRange>) {
+                merges[sheetIndex] = list
+                rebuildSheet(sheetIndex)
+            }
+        }
+        cmd.redo()
+        return cmd
+    }
+
+    private fun CellRange.touches(o: CellRange) =
+        firstRow <= o.lastRow && lastRow >= o.firstRow && firstCol <= o.lastCol && lastCol >= o.firstCol
+
+    override fun setColumnWidth(sheetIndex: Int, col: Int, widthPt: Float): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount || col !in 0 until SheetBuilder.MAX_COLS || widthPt.isNaN()) return null
+        // Whole pixels, of which a character takes seven, as Excel sizes columns.
+        val chars = (widthPt / 0.75f).roundToInt().coerceIn(MIN_COL_PX, MAX_COL_PX) / 7f
+        val now = document.sheets[sheetIndex].columnWidthsPt
+        if (SheetBuilder.charsToPt(chars) == (now.getOrNull(col) ?: DEFAULT_COL_PT)) return null
+        return resize(sheetIndex, colWidthEdits[sheetIndex], col, chars, EMPTY_INTS)
+    }
+
+    override fun setRowHeight(sheetIndex: Int, row: Int, heightPt: Float): EditCommand? {
+        if (sheetIndex !in 0 until sheetCount || row !in 0 until SheetBuilder.MAX_ROWS || heightPt.isNaN()) return null
+        val height = ((heightPt / 0.75f).roundToInt() * 0.75f).coerceIn(MIN_ROW_PT, MAX_ROW_PT)
+        if (height == (document.sheets[sheetIndex].rowHeightsPt.getOrNull(row) ?: DEFAULT_ROW_PT)) return null
+        val order = rowOrders[sheetIndex]
+        val added = if (row >= order.size) IntArray(row - order.size + 1) { nextRowIds[sheetIndex]-- } else EMPTY_INTS
+        return resize(sheetIndex, rowHeightEdits[sheetIndex], if (added.isEmpty()) order[row] else added.last(), height, added)
+    }
+
+    private fun resize(sheetIndex: Int, sizes: HashMap<Int, Float>, key: Int, size: Float, addedRowIds: IntArray): EditCommand {
+        val order = rowOrders[sheetIndex]
+        val prevRows = order.size
+        val before = sizes[key]
+        val cmd = object : EditCommand {
+            override fun undo() {
+                if (before == null) sizes.remove(key) else sizes[key] = before
+                if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
+                rebuildSheet(sheetIndex)
+            }
+
+            override fun redo() {
+                for (id in addedRowIds) order.add(id)
+                sizes[key] = size
+                rebuildSheet(sheetIndex)
+            }
+        }
+        cmd.redo()
+        return cmd
+    }
+
     override fun insertRow(sheetIndex: Int, at: Int): EditCommand? {
         if (sheetIndex !in 0 until sheetCount || at < 0) return null
         val order = rowOrders[sheetIndex]
         val idx = min(at, order.size)
         val newId = nextRowIds[sheetIndex]--
         val op = RowOp(idx, +1)
+        val mergesBefore = merges[sheetIndex]
+        val mergesAfter = shiftMerges(mergesBefore, op)
         val shifted = computeFormulaShifts(sheetIndex, at = idx, delta = +1, excludedRowId = Int.MIN_VALUE)
         val cmd = object : EditCommand {
             override fun undo() {
                 order.removeAt(idx)
                 rowOps[sheetIndex].removeAt(rowOps[sheetIndex].lastIndex)
+                merges[sheetIndex] = mergesBefore
                 for (s in shifted) putRawById(sheetIndex, s.rowId, s.col, s.oldFormula)
                 rebuildSheet(sheetIndex)
             }
@@ -297,6 +437,7 @@ internal class XlsxEditSession(
             override fun redo() {
                 order.insert(idx, newId)
                 rowOps[sheetIndex].add(op)
+                merges[sheetIndex] = mergesAfter
                 for (s in shifted) putRawById(sheetIndex, s.rowId, s.col, s.newFormula)
                 rebuildSheet(sheetIndex)
             }
@@ -311,11 +452,14 @@ internal class XlsxEditSession(
         if (at !in 0 until order.size) return null
         val removedId = order[at]
         val op = RowOp(at, -1)
+        val mergesBefore = merges[sheetIndex]
+        val mergesAfter = shiftMerges(mergesBefore, op)
         val shifted = computeFormulaShifts(sheetIndex, at = at, delta = -1, excludedRowId = removedId)
         val cmd = object : EditCommand {
             override fun undo() {
                 order.insert(at, removedId)
                 rowOps[sheetIndex].removeAt(rowOps[sheetIndex].lastIndex)
+                merges[sheetIndex] = mergesBefore
                 for (s in shifted) putRawById(sheetIndex, s.rowId, s.col, s.oldFormula)
                 rebuildSheet(sheetIndex)
             }
@@ -323,6 +467,7 @@ internal class XlsxEditSession(
             override fun redo() {
                 order.removeAt(at)
                 rowOps[sheetIndex].add(op)
+                merges[sheetIndex] = mergesAfter
                 for (s in shifted) putRawById(sheetIndex, s.rowId, s.col, s.newFormula)
                 rebuildSheet(sheetIndex)
             }
@@ -367,7 +512,8 @@ internal class XlsxEditSession(
         cacheMap.clear()
 
         val sheetComments = commentEdits[sheetIndex]
-        if (sheetEdits.isEmpty() && sheetStyles.isEmpty() && sheetComments.isEmpty() && addedImages[sheetIndex].isEmpty() && ops.isEmpty() && order.size == baseSheet.rowCount && order.isIdentity()) {
+        if (sheetEdits.isEmpty() && sheetStyles.isEmpty() && sheetComments.isEmpty() && addedImages[sheetIndex].isEmpty() && merges[sheetIndex] === baseSheet.merges &&
+            colWidthEdits[sheetIndex].isEmpty() && rowHeightEdits[sheetIndex].isEmpty() && ops.isEmpty() && order.size == baseSheet.rowCount && order.isIdentity()) {
             replaceSheet(sheetIndex, baseSheet)
             return
         }
@@ -389,16 +535,18 @@ internal class XlsxEditSession(
         }
 
         val defaultColPt = SheetBuilder.charsToPt(8.43f + 0.71f)
+        val setWidths = colWidthEdits[sheetIndex]
+        fun colWidth(c: Int) = setWidths[c]?.let { SheetBuilder.charsToPt(it) } ?: baseSheet.columnWidthsPt.getOrElse(c) { defaultColPt }
         for (img in addedImages[sheetIndex]) {
             var last = img.col
-            var left = img.widthPt - baseSheet.columnWidthsPt.getOrElse(last) { defaultColPt }
-            while (left > 0f && last < SheetBuilder.MAX_COLS - 1) left -= baseSheet.columnWidthsPt.getOrElse(++last) { defaultColPt }
+            var left = img.widthPt - colWidth(last)
+            while (left > 0f && last < SheetBuilder.MAX_COLS - 1) left -= colWidth(++last)
             maxCol = max(maxCol, last)
         }
+        for (c in setWidths.keys) maxCol = max(maxCol, c)
+        for (m in merges[sheetIndex]) maxCol = max(maxCol, min(m.lastCol, SheetBuilder.MAX_COLS - 1))
         val colCount = max(0, maxCol + 1)
-        val colWidths = FloatArray(colCount) { c ->
-            if (c < baseSheet.columnWidthsPt.size) baseSheet.columnWidthsPt[c] else defaultColPt
-        }
+        val colWidths = FloatArray(colCount) { colWidth(it) }
         val rowHeights = FloatArray(rowCount)
         val rows = arrayOfNulls<SheetRow>(rowCount)
 
@@ -473,6 +621,10 @@ internal class XlsxEditSession(
             rows[vr] = buildRow(map)
         }
 
+        for ((rId, height) in rowHeightEdits[sheetIndex]) {
+            for (vr in 0 until rowCount) if (order[vr] == rId) rowHeights[vr] = height
+        }
+
         // Collect all visible active formulas when values or row structure changed.
         val activeFormulas = HashMap<Long, String>() // keyed by visual cellKey(vr, vc)
         if (sheetEdits.isNotEmpty() || ops.isNotEmpty()) {
@@ -501,13 +653,30 @@ internal class XlsxEditSession(
         }
 
         // Shift row-dependent sheet structures cleanly for live rendering.
-        val merges = shiftMerges(baseSheet.merges, ops)
         val links = shiftLinks(baseSheet.links, ops)
         val comments = if (sheetComments.isEmpty()) shiftComments(baseSheet.comments, ops) else mergeComments(sheetIndex)
-        val images = shiftImages(baseSheet.images, ops) +
-            addedImages[sheetIndex].map { SheetImage(it.data, it.rowAfter(ops), it.col, 0f, 0f, it.widthPt, it.heightPt) }
-        val charts = shiftCharts(baseSheet.charts, ops)
-        val diagrams = shiftDiagrams(baseSheet.diagrams, ops)
+        // What is tied to the cells at both ends grows and shrinks with those between.
+        val left = colWidths.runningFold(0f, Float::plus)
+        val top = rowHeights.runningFold(0f, Float::plus)
+        fun x(col: Int) = left[col.coerceIn(0, colCount)]
+        fun y(row: Int) = top[row.coerceIn(0, rowCount)]
+        fun width(end: SheetAnchorEnd, col: Int, dx: Float) = (x(end.col) + end.offsetXPt - x(col) - dx).coerceAtLeast(1f)
+        fun height(end: SheetAnchorEnd, row: Int, dy: Float) = (y(max(row, anchorRow(end.row, ops))) + end.offsetYPt - y(row) - dy).coerceAtLeast(1f)
+        val images = baseSheet.images.map {
+            val r = anchorRow(it.row, ops)
+            val end = it.end ?: return@map if (r == it.row) it else SheetImage(it.image, r, it.col, it.offsetXPt, it.offsetYPt, it.widthPt, it.heightPt)
+            SheetImage(it.image, r, it.col, it.offsetXPt, it.offsetYPt, width(end, it.col, it.offsetXPt), height(end, r, it.offsetYPt), end)
+        } + addedImages[sheetIndex].map { SheetImage(it.data, it.rowAfter(ops), it.col, 0f, 0f, it.widthPt, it.heightPt) }
+        val charts = baseSheet.charts.map {
+            val r = anchorRow(it.row, ops)
+            val end = it.end ?: return@map if (r == it.row) it else SheetChart(it.chart, r, it.col, it.offsetXPt, it.offsetYPt, it.widthPt, it.heightPt)
+            SheetChart(it.chart, r, it.col, it.offsetXPt, it.offsetYPt, width(end, it.col, it.offsetXPt), height(end, r, it.offsetYPt), end)
+        }
+        val diagrams = baseSheet.diagrams.map {
+            val r = anchorRow(it.row, ops)
+            val end = it.end ?: return@map if (r == it.row) it else SheetDiagram(it.diagram, r, it.col, it.offsetXPt, it.offsetYPt, it.widthPt, it.heightPt)
+            SheetDiagram(it.diagram, r, it.col, it.offsetXPt, it.offsetYPt, width(end, it.col, it.offsetXPt), height(end, r, it.offsetYPt), end)
+        }
         val frozenRows = shiftFrozenRows(baseSheet.frozenRows, ops)
 
         val sheet = Sheet(
@@ -515,7 +684,7 @@ internal class XlsxEditSession(
             rows = rows,
             columnWidthsPt = colWidths,
             rowHeightsPt = rowHeights,
-            merges = merges,
+            merges = merges[sheetIndex],
             showGridLines = baseSheet.showGridLines,
             images = images,
             charts = charts,
@@ -664,7 +833,9 @@ internal class XlsxEditSession(
         // 2. Build per-sheet surgical patches in final visual coordinates.
         val patches = HashMap<String, SheetPatch>()
         for (i in 0 until sheetCount) {
-            if (edits[i].isEmpty() && stylePatches[i].isEmpty() && rowOps[i].isEmpty() && commentEdits[i].isEmpty() && addedImages[i].isEmpty()) continue
+            if (edits[i].isEmpty() && stylePatches[i].isEmpty() && rowOps[i].isEmpty() && commentEdits[i].isEmpty() && addedImages[i].isEmpty() &&
+                merges[i] === parsed.workbook.sheets[i].merges && colWidthEdits[i].isEmpty() && rowHeightEdits[i].isEmpty()
+            ) continue
             val part = parsed.sheetParts[i]
             val rMap = rowMaps[i] ?: buildRowIdToVisual(rowOrders[i])
             val commentChanges = HashMap<Long, CommentChange>(commentEdits[i].size * 2)
@@ -697,7 +868,16 @@ internal class XlsxEditSession(
                 val baseIdx = baseStyleIdxById(i, rId, vc)
                 styleIndexMap[baseIdx to patch]?.let { resolvedStyles[XlsxSheetPatcher.cellKey(vr, vc)] = it }
             }
-            patches[part] = SheetPatch(cellValues, uneditedCaches, resolvedStyles, rowOps[i].toList(), commentChanges, pictures)
+            // Row operations alone move the file's own merged areas.
+            val moved = shiftMerges(parsed.workbook.sheets[i].merges, rowOps[i])
+            val heights = HashMap<Int, Float>()
+            for ((rId, height) in rowHeightEdits[i]) rMap[rId]?.let { heights[it] = height }
+            patches[part] = SheetPatch(
+                cellValues, uneditedCaches, resolvedStyles, rowOps[i].toList(), commentChanges, pictures,
+                merges = merges[i].takeIf { it.toSet() != moved.toSet() },
+                colWidths = colWidthEdits[i].toMap(),
+                rowHeights = heights,
+            )
         }
         XlsxSheetPatcher.save(workingFile, target, parsed.mainPart, patches, streamThresholdBytes, extraModified)
     }
@@ -757,6 +937,13 @@ internal class XlsxEditSession(
     companion object {
         private val EMPTY_INTS = IntArray(0)
         private const val DEFAULT_ROW_PT = 15f
+        private const val DEFAULT_COL_PT = 48f
+
+        /** Sizes a column or row can be given; narrower ones would be hard to take hold of again. */
+        private const val MIN_COL_PX = 12
+        private const val MAX_COL_PX = 1790
+        private const val MIN_ROW_PT = 6f
+        private const val MAX_ROW_PT = 409.5f
 
         /** A picture put on a sheet is at most this wide and high. */
         private const val MAX_IMAGE_PT = 360f
@@ -774,9 +961,14 @@ internal class XlsxEditSession(
         private fun shiftMerges(base: List<CellRange>, ops: List<RowOp>): List<CellRange> {
             if (ops.isEmpty() || base.isEmpty()) return base
             var list = base
-            for (op in ops) list = list.mapNotNull { XlsxSheetPatcher.shiftRangeRows(it, op.at, op.delta) }
+            for (op in ops) list = shiftMerges(list, op)
             return list
         }
+
+        private fun shiftMerges(base: List<CellRange>, op: RowOp): List<CellRange> =
+            if (base.isEmpty()) base else base.mapNotNull { XlsxSheetPatcher.shiftMergeRows(it, op.at, op.delta) }
+
+        private fun anchorRow(row: Int, ops: List<RowOp>): Int = ops.fold(row) { r, op -> XlsxSheetPatcher.shiftAnchorRow(r, op.at, op.delta) }
 
         private fun shiftLinks(base: List<SheetLink>, ops: List<RowOp>): List<SheetLink> {
             if (ops.isEmpty() || base.isEmpty()) return base
@@ -798,33 +990,6 @@ internal class XlsxEditSession(
                 }
             }
             return list
-        }
-
-        private fun shiftImages(base: List<SheetImage>, ops: List<RowOp>): List<SheetImage> {
-            if (ops.isEmpty() || base.isEmpty()) return base
-            return base.map { img ->
-                var r = img.row
-                for (op in ops) r = XlsxSheetPatcher.shiftAnchorRow(r, op.at, op.delta)
-                if (r == img.row) img else SheetImage(img.image, r, img.col, img.offsetXPt, img.offsetYPt, img.widthPt, img.heightPt)
-            }
-        }
-
-        private fun shiftCharts(base: List<SheetChart>, ops: List<RowOp>): List<SheetChart> {
-            if (ops.isEmpty() || base.isEmpty()) return base
-            return base.map { ch ->
-                var r = ch.row
-                for (op in ops) r = XlsxSheetPatcher.shiftAnchorRow(r, op.at, op.delta)
-                if (r == ch.row) ch else SheetChart(ch.chart, r, ch.col, ch.offsetXPt, ch.offsetYPt, ch.widthPt, ch.heightPt)
-            }
-        }
-
-        private fun shiftDiagrams(base: List<SheetDiagram>, ops: List<RowOp>): List<SheetDiagram> {
-            if (ops.isEmpty() || base.isEmpty()) return base
-            return base.map { d ->
-                var r = d.row
-                for (op in ops) r = XlsxSheetPatcher.shiftAnchorRow(r, op.at, op.delta)
-                if (r == d.row) d else SheetDiagram(d.diagram, r, d.col, d.offsetXPt, d.offsetYPt, d.widthPt, d.heightPt)
-            }
         }
 
         private fun shiftFrozenRows(base: Int, ops: List<RowOp>): Int {

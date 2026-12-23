@@ -10,6 +10,7 @@ import com.officeviewer.internal.edit.WordEditSession
 import com.officeviewer.internal.edit.WordFormat
 import com.officeviewer.internal.edit.WordList
 import com.officeviewer.internal.edit.WordStructure
+import com.officeviewer.internal.edit.WordTableEdit
 import com.officeviewer.internal.edit.WordSpan
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.xml.XElement
@@ -273,6 +274,78 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         return change(listOf(Swap(listOf(old), listOf(new))), if (changed == null) parts else parts + changed.result(), listOf(new))
     }
 
+    // ------------------------------------------------------------------ tables
+
+    /** The table cell paragraph [p] is in, or null. */
+    private fun cellOf(p: Element): Element? {
+        var e = p.parentNode as? Element
+        while (e != null) {
+            when (XmlDom.localNameOf(e)) {
+                "tc" -> return e
+                "sdtContent", "sdt", "customXml", "ins", "moveTo" -> e = e.parentNode as? Element
+                else -> return null
+            }
+        }
+        return null
+    }
+
+    private fun tableOf(cell: Element): Element? =
+        generateSequence(cell.parentNode) { it.parentNode }.firstOrNull { it is Element && XmlDom.localNameOf(it) == "tbl" } as Element?
+
+    @Synchronized
+    override fun inTable(id: Int): Boolean = editable(id)?.let { cellOf(it) } != null
+
+    @Synchronized
+    override fun editTable(id: Int, how: WordTableEdit): WordEdit? {
+        val p = editable(id) ?: return null
+        val cell = cellOf(p) ?: return null
+        val old = tableOf(cell) ?: return null
+        if (how == WordTableEdit.DELETE_TABLE) return deleteTable(old, id)
+        // The change is made to a copy, whose paragraphs keep their ids.
+        val new = old.cloneNode(true) as Element
+        val tc = copyIds(old, new, cell) ?: return null
+        val table = DocxTable(new)
+        val row = table.rows.indexOfFirst { r -> r.cells.any { it.el === tc } }
+        val column = table.rows.getOrNull(row)?.cells?.first { it.el === tc }?.start ?: return null
+        val shown = when (how) {
+            WordTableEdit.ROW_ABOVE -> table.insertRow(tc, below = false)
+            WordTableEdit.ROW_BELOW -> table.insertRow(tc, below = true)
+            WordTableEdit.COLUMN_LEFT -> table.insertColumn(tc, right = false)
+            WordTableEdit.COLUMN_RIGHT -> table.insertColumn(tc, right = true)
+            WordTableEdit.DELETE_ROW -> if (table.deleteRow(tc)) table.cellNear(row, column) ?: return deleteTable(old, id) else null
+            else -> if (table.deleteColumn(tc)) table.cellNear(row, column) ?: return deleteTable(old, id) else null
+        } ?: return null
+        val at = descendants(shown).firstOrNull { XmlDom.localNameOf(it) == "p" }
+        return change(listOf(Swap(listOf(old), listOf(new))), parts, listOfNotNull(at), before = id)
+    }
+
+    /** Gives the paragraphs of [new], a copy of [old], their ids; returns the copy of [wanted]. */
+    private fun copyIds(old: Element, new: Element, wanted: Element): Element? {
+        var found: Element? = if (old === wanted) new else null
+        idOf[old]?.let { idOf[new] = it }
+        val a = XmlDom.childElements(old)
+        val b = XmlDom.childElements(new)
+        for (i in a.indices) copyIds(a[i], b[i], wanted)?.let { found = it }
+        return found
+    }
+
+    private fun deleteTable(table: Element, id: Int): WordEdit? {
+        if (!DocxTable.removable(table)) return null
+        val prev = block(table) { previous(it) }
+        val next = block(table) { next(it) }
+        val marks = DocxTextPatcher.openRanges(table)
+        val beside = listOfNotNull(next, prev).filter { XmlDom.localNameOf(it) == "p" }
+        // A cell and the body need a paragraph, and one keeps two tables apart.
+        val empty = if (beside.isEmpty()) listOf(DocxTextPatcher.create(table, "p")) else emptyList()
+        val shown = (empty + beside).firstOrNull { e -> e in empty || idOf[e]?.let { editable(it) } != null }
+        return change(listOf(Swap(listOf(table), empty + marks)), parts, listOfNotNull(shown), before = id)
+    }
+
+    private fun descendants(e: Element): Sequence<Element> = sequence {
+        yield(e)
+        for (c in XmlDom.childElements(e)) yieldAll(descendants(c))
+    }
+
     // ------------------------------------------------------------------ pictures
 
     /** Names of picture files ever added; none is used twice, so what was read by name stays true through undo. */
@@ -387,11 +460,11 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         private fun put(out: List<Node>, into: List<Node>) {
             for (n in out) {
                 parent.removeChild(n)
-                idOf[n]?.let { current.remove(it) }
+                if (n is Element) for (e in descendants(n)) idOf[e]?.let { current.remove(it) }
             }
             for (n in into) {
                 parent.insertBefore(n, anchor)
-                if (n is Element) idOf[n]?.let { current[it] = n }
+                if (n is Element) for (e in descendants(n)) idOf[e]?.let { current[it] = e }
             }
         }
     }
@@ -399,27 +472,37 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     private fun replace(old: List<Node>, new: List<Node>, shown: List<Element>, caret: Int = 0): WordEdit =
         change(listOf(Swap(old, new)), parts, shown, caret)
 
-    /** Makes [swaps] in the text and [newParts] the changed parts; [shown] are the paragraphs to tell of. */
-    private fun change(swaps: List<Swap>, newParts: Map<String, ByteArray>, shown: List<Element>, caret: Int = 0): WordEdit {
+    /**
+     * Makes [swaps] in the text and [newParts] the changed parts; [shown] are the paragraphs to tell of,
+     * and [before] the one to go back to on undo where the swaps do not say.
+     */
+    private fun change(
+        swaps: List<Swap>,
+        newParts: Map<String, ByteArray>,
+        shown: List<Element>,
+        caret: Int = 0,
+        before: Int? = null,
+    ): WordEdit {
         val oldParts = parts
         val from = state
         val to = if (swaps.isEmpty()) from else ++states
-        fun show(p: Map<String, ByteArray>, newState: Int, touched: List<Node>) {
+        fun show(p: Map<String, ByteArray>, newState: Int, touched: List<Node>, otherwise: Int?) {
             if (p !== parts) {
                 parts = p
                 pkg.setOverlay(p)
             }
             state = newState
             document = read()
-            if (swaps.isNotEmpty()) lastTouched = touched.firstNotNullOfOrNull { idOf[it] }
+            if (swaps.isNotEmpty()) lastTouched = touched.firstNotNullOfOrNull { idOf[it] } ?: otherwise
         }
         fun forward() {
             swaps.forEach { it.apply() }
-            show(newParts, to, swaps.flatMap { it.new })
+            show(newParts, to, swaps.flatMap { it.new }, null)
+            if (lastTouched == null) lastTouched = shown.firstNotNullOfOrNull { idOf[it] }
         }
         fun back() {
             swaps.asReversed().forEach { it.revert() }
-            show(oldParts, from, swaps.flatMap { it.old })
+            show(oldParts, from, swaps.flatMap { it.old }, before)
         }
         forward()
         return WordEdit(
