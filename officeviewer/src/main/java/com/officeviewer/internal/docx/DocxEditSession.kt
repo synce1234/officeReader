@@ -17,7 +17,9 @@ import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.ChangeKind
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
@@ -83,11 +85,20 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     override var lastTouched: Int? = null
         private set
 
+    /** Changes the reader was told of, by the ids it was given for them. */
+    private val changeOf = HashMap<Int, Element>()
+    private val changeIds = IdentityHashMap<Element, Int>()
+
+    override var tracking: String? = null
+
+    override val tracksChanges: Boolean
+
     init {
         try {
             main = pkg.mainPart() ?: throw OfficeReadException("Missing document part")
             dom = XmlDom.parse(pkg.originalBytes(main) ?: throw OfficeReadException("Missing $main"))
             document = read()
+            tracksChanges = parser.tracksChanges
         } catch (e: Throwable) {
             pkg.close()
             throw e
@@ -104,8 +115,11 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     @Synchronized
     override fun setParagraphText(id: Int, text: String): WordEdit? {
         val p = editable(id) ?: return null
-        val now = DocxTextPatcher.setText(p, text)
+        val by = reviser()
+        val now = if (by != null) DocxRevisions.setText(p, text, by) else DocxTextPatcher.setText(p, text)
         if (now.isNullOrEmpty()) return null
+        // Splitting a paragraph may have split a change as well.
+        if (now.size > 1) DocxRevisions.distinctIds(now, ::newRevisionId)
         // A new paragraph after a heading is plain text, as the heading's style says.
         val last = now.last()
         val next = if (now.size > 1 && DocxTextPatcher.isEmpty(last)) parser.nextStyle(parser.place(id)?.style) else null
@@ -130,12 +144,21 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val prevId = idOf[prev]?.takeIf { editable(it) === prev } ?: return null
         val caret = DocxTextPatcher.textOf(prev)?.length ?: return null
         if (DocxTextPatcher.textOf(p) == null) return null
+        val by = reviser()
+        if (by != null && DocxRevisions.markChange(prev, setOf("ins"))?.let { DocxRevisions.authorOf(it) } != by.author) {
+            // The two stay apart, with the line end between them marked as deleted.
+            if (DocxTextPatcher.sectionOf(prev) != null || DocxRevisions.markChange(prev, DocxRevisions.DELETED) != null) return null
+            val marked = prev.cloneNode(true) as Element
+            DocxRevisions.setMark(marked, "del", by)
+            idOf[marked] = prevId
+            return replace(listOf(prev), listOf(marked), listOf(marked), caret)
+        }
         // A section ends with the paragraph before: joining would move this text into it, so only an empty one goes.
         if (DocxTextPatcher.sectionOf(prev) != null && (DocxTextPatcher.sectionOf(p) != null || !DocxTextPatcher.isEmpty(p))) return null
         val joined = if (DocxTextPatcher.sectionOf(prev) != null) {
-            DocxTextPatcher.withSection(DocxTextPatcher.join(prev, between, p), DocxTextPatcher.sectionOf(prev)!!)
+            DocxTextPatcher.withSection(DocxRevisions.join(prev, between, p), DocxTextPatcher.sectionOf(prev)!!)
         } else {
-            DocxTextPatcher.join(prev, between, p)
+            DocxRevisions.join(prev, between, p)
         }
         idOf[joined] = prevId
         return replace(siblings(prev, p), listOf(joined), listOf(joined), caret)
@@ -149,6 +172,21 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val next = block(p) { next(it) }
         fun isParagraph(e: Element?) = e != null && XmlDom.localNameOf(e) == "p"
         val section = DocxTextPatcher.sectionOf(p)
+        val by = reviser()
+        if (by != null) {
+            val marked = p.cloneNode(true) as Element
+            val deleted = DocxRevisions.delete(marked, 0, end(marked), by)
+            val mine = DocxRevisions.markChange(p, setOf("ins"))?.let { DocxRevisions.authorOf(it) } == by.author
+            // What this author added, line end and all, just goes.
+            if (!mine || !DocxRevisions.isBare(marked)) {
+                val ends = !mine && section == null && isParagraph(next) && DocxRevisions.markChange(p, DocxRevisions.DELETED) == null
+                if (!deleted && !ends) return null
+                if (ends) DocxRevisions.setMark(marked, "del", by)
+                idOf[marked] = id
+                val target = listOfNotNull(prev, next).firstOrNull { e -> isParagraph(e) && idOf[e]?.let { editable(it) } != null }
+                return replace(listOf(p), listOf(marked), listOf(target ?: marked), if (target != null && target === prev) end(target) else 0)
+            }
+        }
         val ranges = DocxTextPatcher.openRanges(p)
 
         if (section != null && prev != null && isParagraph(prev) && DocxTextPatcher.sectionOf(prev) == null) {
@@ -202,7 +240,8 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val p = editable(id) ?: return emptyList()
         return DocxRangePatcher.spans(p, DocxRangePatcher.commentsBefore(p)).map { s ->
             val comments = document.comments.indices.filter { document.comments[it].id in s.comments }
-            WordSpan(s.start, s.end, look(id, s.rPr, direct = true).copy(comments = comments))
+            val change = s.insertedBy?.let { WordChange(ChangeKind.INSERTED, it, null, "") }
+            WordSpan(s.start, s.end, look(id, s.rPr, direct = true).copy(comments = comments, change = change))
         }
     }
 
@@ -214,6 +253,89 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val now = DocxRangePatcher.format(p, from, to, format) { look(id, it, direct = false) } ?: return null
         idOf[now] = id
         return replace(listOf(p), listOf(now), listOf(now), from)
+    }
+
+    // ------------------------------------------------------------------ tracked changes
+
+    /** Who edits are to be tracked as, or null when they are just made. */
+    private fun reviser(): Reviser? = tracking?.let { Reviser(it.ifBlank { NO_AUTHOR }, localTime(), ::newRevisionId) }
+
+    /** Word writes the local time and marks it as UTC. */
+    private fun localTime(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+
+    /** Ids of annotations in any part, those given to changes since included. */
+    private val usedIds: HashSet<Int> by lazy {
+        val used = HashSet<Int>()
+        for (e in descendants(dom.documentElement)) e.getAttributeNS(DocxTextPatcher.W_NS, "id").toIntOrNull()?.let { used.add(it) }
+        val stories = listOf("/header", "/footer", "/footnotes", "/endnotes", "/comments")
+        for (rel in pkg.rels(main).values) {
+            if (stories.none { rel.type.endsWith(it) }) continue
+            val x = pkg.xml(rel.target) ?: continue
+            for (name in listOf("ins", "del", "moveFrom", "moveTo", "comment", "bookmarkStart")) {
+                for (e in x.descendants(name)) e.attr("id")?.toIntOrNull()?.let { used.add(it) }
+            }
+        }
+        used
+    }
+    private var nextRevisionId = -1
+
+    private fun newRevisionId(): String {
+        if (nextRevisionId < 0) nextRevisionId = (usedIds.maxOrNull() ?: 0).let { if (it > Int.MAX_VALUE - 1_000_000) 1 else maxOf(it, 0) + 1 }
+        while (!usedIds.add(nextRevisionId)) nextRevisionId++
+        return (nextRevisionId++).toString()
+    }
+
+    @Synchronized
+    override fun resolveChanges(ids: Collection<Int>, accept: Boolean): WordEdit? {
+        val chosen = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
+        val holders = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
+        for (id in ids) {
+            val e = changeOf[id] ?: continue
+            val p = generateSequence(e.parentNode) { it.parentNode }.firstOrNull { it is Element && it in idOf } as Element? ?: continue
+            if (editable(idOf.getValue(p)) !== p) continue
+            chosen.add(e)
+            holders.add(p)
+        }
+        if (chosen.isEmpty()) return null
+        fun canJoin(p: Element?) = p != null && XmlDom.localNameOf(p) == "p" && idOf[p]?.let { editable(it) } === p
+        val done = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
+        val swaps = ArrayList<Swap>()
+        val shown = ArrayList<Element>()
+        for (p in descendants(dom.documentElement).filter { it in holders }.toList()) {
+            if (p in done) continue
+            val first = DocxRevisions.resolve(p, chosen, accept)
+            var now = first.paragraph
+            var joins = first.joins
+            var last = p
+            var gone = false
+            while (joins) {
+                val between = ArrayList<Element>()
+                var n = next(last)
+                while (n != null && XmlDom.localNameOf(n).let { it in DocxTextPatcher.RANGE_ENDS || it == "proofErr" }) {
+                    between.add(n)
+                    n = next(n)
+                }
+                if (DocxTextPatcher.sectionOf(now) != null || !canJoin(n)) {
+                    // Nothing to join: an empty paragraph goes, unless the place needs one.
+                    gone = DocxTextPatcher.sectionOf(now) == null && DocxRevisions.isBare(now) &&
+                        block(p) { previous(it) }?.let { XmlDom.localNameOf(it) } == "p"
+                    break
+                }
+                val following = DocxRevisions.resolve(n!!, chosen, accept)
+                now = DocxRevisions.join(now, between, following.paragraph)
+                joins = following.joins
+                done.add(n)
+                last = n
+            }
+            if (gone) {
+                swaps.add(Swap(siblings(p, last), DocxTextPatcher.openRanges(now)))
+            } else {
+                idOf[now] = idOf.getValue(p)
+                swaps.add(Swap(siblings(p, last), listOf(now)))
+                shown.add(now)
+            }
+        }
+        return change(swaps, parts, shown)
     }
 
     // ------------------------------------------------------------------ headings and lists
@@ -361,6 +483,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val (w, h) = image.fit((roomW - indent).coerceAtLeast(36f), roomH)
         val rel = images.add(image, mediaNames)
         val now = DocxImages.insert(p, at, rel, images.drawingId(dom.documentElement), w, h) ?: return null
+        reviser()?.let { by -> at.coerceIn(0, end(p)).let { DocxRevisions.insert(now, it, it + 1, by) } }
         idOf[now] = id
         val caret = at.coerceIn(0, end(p)) + 1
         return change(listOf(Swap(listOf(p), listOf(now))), parts + images.result(), listOf(now), caret)
@@ -383,9 +506,8 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val new = newAnnotationId(comments.ids())
         val now = DocxRangePatcher.comment(p, from, to, new, comments.style("annotation reference")) ?: return null
         idOf[now] = id
-        // Word writes the local time and marks it as UTC.
-        val date = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
-        comments.add(new, text.trim(), author, date)
+        new.toIntOrNull()?.let { usedIds.add(it) }
+        comments.add(new, text.trim(), author, localTime())
         return change(listOf(Swap(listOf(p), listOf(now))), parts + comments.result(), listOf(now), from)
     }
 
@@ -555,11 +677,29 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     private fun paragraph(p: Element): XElement {
         val id = idOf.getOrPut(p) { nextId++ }
         current[id] = p
-        val c = converted.getOrPut(p) { convert(p).also { it.xml.editId = id } }
+        val c = converted.getOrPut(p) {
+            convert(p).also {
+                it.xml.editId = id
+                nameChanges(p, it.xml)
+            }
+        }
         val open = fieldDepth > 0
         fieldDepth = (fieldDepth + c.fieldBegins - c.fieldEnds).coerceAtLeast(0)
         if (open || fieldDepth > 0) inField.add(id)
         return c.xml
+    }
+
+    /** Names the changes of paragraph [e] in [x], what it was converted to. Those in a locked control or a text box have to stay. */
+    private fun nameChanges(e: Element, x: XElement) {
+        val name = XmlDom.localNameOf(e)
+        if (name == "r" || (name == "sdt" && DocxTextPatcher.isLocked(e))) return
+        if (name in DocxRevisions.INSERTED || name in DocxRevisions.DELETED) {
+            x.editId = changeIds.getOrPut(e) { changeIds.size }.also { changeOf[it] = e }
+        }
+        val children = XmlDom.childElements(e)
+        // An mc:AlternateContent is read as what one of its branches holds.
+        if (children.size != x.children.size) return
+        for (i in children.indices) nameChanges(children[i], x.children[i])
     }
 
     private fun convert(e: Element): Converted {
@@ -614,5 +754,10 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     override fun close() {
         pkg.close()
         workingFile.delete()
+    }
+
+    private companion object {
+        /** A change has to have an author. */
+        const val NO_AUTHOR = "Author"
     }
 }

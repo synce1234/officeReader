@@ -14,6 +14,8 @@ class WordDocument(
     val endnotes: List<WordNote> = emptyList(),
     /** Comments in the order the text refers to them. */
     val comments: List<WordComment> = emptyList(),
+    /** Tracked changes of the text, in order, that were neither accepted nor rejected yet. */
+    val changes: List<WordChange> = emptyList(),
 ) : OfficeDocument {
     /** For writing the document in another format: the levels of each list paragraphs are in (see [WordParagraph.list]). */
     internal var lists: Map<Int, List<WordListLevel>> = emptyMap()
@@ -45,6 +47,22 @@ class WordComment(
     val resolved: Boolean = false,
     /** What the file calls the comment by; null when the format has no such name. */
     val id: String? = null,
+)
+
+enum class ChangeKind { INSERTED, DELETED }
+
+/** A tracked change: text added or deleted, still shown both ways until someone accepts or rejects it. */
+data class WordChange(
+    val kind: ChangeKind,
+    val author: String,
+    /** As in the file: ISO 8601, in the author's local time. */
+    val date: String?,
+    val text: String,
+    /** The change is of the line end that closes a paragraph, shown as "¶". */
+    val isLineEnd: Boolean = false,
+    /** In an editing session, names the change and the paragraph ([WordParagraph.source]) it is in. */
+    internal val id: Int? = null,
+    internal val paragraph: Int? = null,
 )
 
 /** Page size and margins in points. Defaults are US Letter with 1 inch margins. */
@@ -190,4 +208,6 @@ data class RunProps(
     val link: LinkTarget? = null,
     /** Indices into [WordDocument.comments] attached to this text. */
     val comments: List<Int> = emptyList(),
+    /** The tracked change this text is part of. Text of a [ChangeKind.DELETED] one is gone once that is accepted. */
+    val change: WordChange? = null,
 )

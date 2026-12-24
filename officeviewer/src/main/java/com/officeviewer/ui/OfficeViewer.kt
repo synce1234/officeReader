@@ -245,6 +245,7 @@ private fun SourceViewer(
                     appCacheDir = source.workDir.parentFile,
                     legacy = result.opened.session == null && result.opened.document.format.isLegacy,
                     password = result.opened.password,
+                    version = result.opened.version,
                 )
                 if (source is NewSource) editState.enabled = true
             }

@@ -13,8 +13,8 @@ import org.w3c.dom.Element
  */
 internal object DocxRangePatcher {
 
-    /** Characters [start] until [end] of a paragraph's text, in a run with properties [rPr] and in the ranges of [comments]. */
-    class Span(val start: Int, val end: Int, val rPr: Element?, val comments: Set<String>)
+    /** Characters [start] until [end] of a paragraph's text, in a run with properties [rPr] and in the ranges of [comments]; [insertedBy] is the author of the tracked insertion it is in. */
+    class Span(val start: Int, val end: Int, val rPr: Element?, val comments: Set<String>, val insertedBy: String? = null)
 
     /** How the text of [p] is divided; [open] are the comments whose ranges begin before it. */
     fun spans(p: Element, open: Set<String> = emptySet()): List<Span> {
@@ -27,10 +27,10 @@ internal object DocxRangePatcher {
             if (a.ch == DocxTextPatcher.NONE) continue
             val last = out.lastOrNull()
             if (last != null && a.run === run && last.comments == comments) {
-                out[out.size - 1] = Span(last.start, at + 1, last.rPr, comments)
+                out[out.size - 1] = Span(last.start, at + 1, last.rPr, comments, last.insertedBy)
             } else {
                 run = a.run
-                out.add(Span(at, at + 1, run?.let { XmlDom.firstChild(it, "rPr") }, comments))
+                out.add(Span(at, at + 1, run?.let { XmlDom.firstChild(it, "rPr") }, comments, run?.let { DocxRevisions.insertedBy(it, p) }))
             }
             at++
         }
@@ -132,7 +132,7 @@ internal object DocxRangePatcher {
      * Splits runs of [p], in place, so that each is wholly in or out of [from] until [to]; returns the
      * runs, and the elements outside runs, that are in. Null when the paragraph cannot be edited.
      */
-    private fun cut(p: Element, from: Int, to: Int): List<Element>? {
+    fun cut(p: Element, from: Int, to: Int): List<Element>? {
         val atoms = DocxTextPatcher.atoms(p) ?: return null
         val inside = BooleanArray(atoms.size)
         var at = 0

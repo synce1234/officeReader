@@ -14,8 +14,10 @@ import com.officeviewer.internal.crypto.AgileEncryptor
 import com.officeviewer.internal.edit.WordTableEdit
 import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.edit.EditSession
+import com.officeviewer.internal.edit.FileVersion
 import com.officeviewer.internal.edit.NewImage
 import com.officeviewer.internal.edit.SafeFileSaver
+import com.officeviewer.internal.edit.SaveGuard
 import com.officeviewer.internal.edit.SheetEditSession
 import com.officeviewer.internal.edit.SlideEditSession
 import com.officeviewer.internal.edit.UndoStack
@@ -29,6 +31,8 @@ import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.SlideSource
+import com.officeviewer.model.WordChange
+import com.officeviewer.model.WordDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -40,6 +44,13 @@ sealed interface SaveResult {
 
     /** The original destination is read-only or unavailable; prompt the user to pick a copy via Save As. */
     data object NeedsSaveAs : SaveResult
+
+    /**
+     * The file was changed by another app or device since it was opened or last saved here, so nothing
+     * was written. Ask the user: [OfficeEditState.save] with `overwrite = true` replaces what is there
+     * now, and [OfficeEditState.saveAs] keeps both.
+     */
+    data object Conflict : SaveResult
 
     /** Writing failed with an I/O or serialization error; the original destination was left intact. */
     data class Failed(val error: Throwable) : SaveResult
@@ -62,6 +73,31 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     /** Author name written on comments added from now on; a blank name writes the comment without one. */
     var commentAuthor by mutableStateOf(commentAuthor)
+
+    /**
+     * While true, text added to or deleted from a DOCX file is kept as tracked changes by
+     * [commentAuthor], for someone to accept or reject. Turned on by opening a file that asks for it.
+     */
+    var trackChanges by mutableStateOf(false)
+
+    /** Set when the open file turned [trackChanges] on, to turn it off again for the next one. */
+    private var trackedByFile = false
+
+    /** Whether the document being edited can have tracked changes: DOCX. */
+    val canTrackChanges: Boolean get() = isEditable && format == OfficeFormat.DOCX
+
+    /** Tracked changes of the document being edited that can be accepted or rejected, in order. */
+    val changes: List<WordChange>
+        get() = if (isEditable) (document as? WordDocument)?.changes.orEmpty().filter { it.id != null } else emptyList()
+
+    /**
+     * Accepts [changes], some of this state's [OfficeEditState.changes], or rejects them; one undo
+     * brings all of them back. Returns false when none of them could be.
+     */
+    fun resolveChanges(changes: Collection<WordChange>, accept: Boolean): Boolean {
+        val ids = changes.mapNotNull { it.id }
+        return applyWordEdit { it.resolveChanges(ids, accept) } != null
+    }
 
     /** Whether the currently loaded document supports editing. */
     var isEditable by mutableStateOf(false)
@@ -154,6 +190,9 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     private var password: String? = null
     private var savedPassword: String? = null
 
+    /** What the target held when it was opened or last saved here. */
+    private var version: FileVersion? = null
+
     /**
      * Protects the document with [password] from the next save on, or takes its password away when
      * null or empty. Undo does not change it back. Returns false, changing nothing, when the
@@ -207,9 +246,10 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     /**
      * Saves changes back to the opened [Uri] or [File] by staging to a temp file first and
-     * truncating on overwrite. Returns [SaveResult.NeedsSaveAs] when the source is read-only.
+     * truncating on overwrite. Returns [SaveResult.NeedsSaveAs] when the source is read-only, and
+     * [SaveResult.Conflict] when someone else changed it meanwhile, unless [overwrite] is true.
      */
-    suspend fun save(context: Context): SaveResult {
+    suspend fun save(context: Context, overwrite: Boolean = false): SaveResult {
         beforeSaveHook?.invoke()
         val s = session ?: return SaveResult.Failed(IllegalStateException("No active edit session"))
         if (isSaving) return SaveResult.Failed(IllegalStateException("Save already in progress"))
@@ -219,15 +259,17 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         val appContext = context.applicationContext
         isSaving = true
         val secret = password
+        val guard = SaveGuard(version, overwrite)
         return try {
             val result = withContext(Dispatchers.IO) {
                 when {
-                    uri != null -> SafeFileSaver.saveToUri(appContext, uri) { staged -> write(s, staged, secret) }
-                    file != null -> SafeFileSaver.saveToFile(file, appContext.cacheDir) { staged -> write(s, staged, secret) }
+                    uri != null -> SafeFileSaver.saveToUri(appContext, uri, guard) { staged -> write(s, staged, secret) }
+                    file != null -> SafeFileSaver.saveToFile(file, appContext.cacheDir, guard) { staged -> write(s, staged, secret) }
                     else -> SaveResult.NeedsSaveAs
                 }
             }
             if (result is SaveResult.Saved) {
+                version = guard.version
                 markSaved(secret)
             } else if (result is SaveResult.NeedsSaveAs) {
                 canOverwrite = false
@@ -249,13 +291,15 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         val appContext = context.applicationContext
         isSaving = true
         val secret = password
+        val guard = SaveGuard(null, overwrite = true)
         return try {
             val result = withContext(Dispatchers.IO) {
-                SafeFileSaver.saveToUri(appContext, uri) { staged -> write(s, staged, secret) }
+                SafeFileSaver.saveToUri(appContext, uri, guard) { staged -> write(s, staged, secret) }
             }
             if (result is SaveResult.Saved) {
                 targetUri = uri
                 targetFile = null
+                version = guard.version
                 hasFile = true
                 canOverwrite = true
                 markSaved(secret)
@@ -266,20 +310,29 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         }
     }
 
-    /** Writes the document to a local [file] via staging. Useful for local files and JVM tests. */
-    suspend fun saveTo(file: File, stageDir: File = file.parentFile ?: cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")): SaveResult {
+    /**
+     * Writes the document to a local [file] via staging. Useful for local files and JVM tests. When
+     * [file] is the one opened or last saved, returns [SaveResult.Conflict] as [save] does.
+     */
+    suspend fun saveTo(
+        file: File,
+        stageDir: File = file.parentFile ?: cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: "."),
+        overwrite: Boolean = false,
+    ): SaveResult {
         beforeSaveHook?.invoke()
         val s = session ?: return SaveResult.Failed(IllegalStateException("No active edit session"))
         if (isSaving) return SaveResult.Failed(IllegalStateException("Save already in progress"))
         isSaving = true
         val secret = password
+        val guard = SaveGuard(version.takeIf { file == targetFile }, overwrite)
         return try {
             val result = withContext(Dispatchers.IO) {
-                SafeFileSaver.saveToFile(file, stageDir) { staged -> write(s, staged, secret) }
+                SafeFileSaver.saveToFile(file, stageDir, guard) { staged -> write(s, staged, secret) }
             }
             if (result is SaveResult.Saved) {
                 targetFile = file
                 targetUri = null
+                version = guard.version
                 hasFile = true
                 canOverwrite = true
                 markSaved(secret)
@@ -445,6 +498,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
 
     private inline fun applyWordEdit(action: (WordEditSession) -> WordEdit?): WordEdit? {
         val s = wordSession ?: return null
+        s.tracking = if (trackChanges) commentAuthor.trim() else null
         return action(s)?.also { push(s, it.command) }
     }
 
@@ -476,10 +530,13 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         appCacheDir: File?,
         legacy: Boolean = false,
         password: String? = null,
+        version: FileVersion? = null,
     ) {
         if (session === newSession && targetFile == file && targetUri == uri) return
         session?.close()
         session = newSession
+        this.version = version
+        followFile()
         targetFile = file
         targetUri = uri
         cacheDir = appCacheDir
@@ -501,6 +558,8 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     internal fun detach() {
         session?.close()
         session = null
+        version = null
+        followFile()
         targetFile = null
         targetUri = null
         password = null
@@ -517,6 +576,14 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
         beforeSaveHook = null
         beforeUndoHook = null
         syncHistory()
+    }
+
+    /** Tracks changes while the open file asks for it. */
+    private fun followFile() {
+        val asks = wordSession?.tracksChanges == true
+        if (trackedByFile && !asks) trackChanges = false
+        trackedByFile = asks && (trackedByFile || !trackChanges)
+        if (asks) trackChanges = true
     }
 
     private fun syncHistory() {

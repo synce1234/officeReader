@@ -29,7 +29,9 @@ import com.officeviewer.model.TabStop
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
+import com.officeviewer.model.ChangeKind
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordComment
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
@@ -57,6 +59,11 @@ internal class DocxParser(
     private val compatibilityMode: Int = settings?.child("compat")?.children("compatSetting")
         ?.firstOrNull { it.attr("name") == "compatibilityMode" }?.intAttr("val") ?: 12
 
+    /** Whether the file asks for changes to be tracked. */
+    val tracksChanges: Boolean get() = settings?.child("trackRevisions")?.boolVal() == true
+
+    private val changes = ArrayList<WordChange>()
+
     /** Reads the document; [edited], when given, stands for the main part's XML. A parser reads once. */
     fun parse(edited: XElement? = null): WordDocument {
         val doc = edited ?: pkg.xml(main) ?: throw OfficeReadException("Missing $main")
@@ -78,6 +85,7 @@ internal class DocxParser(
             footnotes = footnotes.notes,
             endnotes = endnotes.notes,
             comments = comments.list,
+            changes = changes,
         )
     }
 
@@ -452,6 +460,28 @@ internal class DocxParser(
     ) {
         private val fieldStack = ArrayList<FieldState>()
         private var pendingBreak = false
+        /** The paragraph being read, as an editing session names it. */
+        private var paragraphId = -1
+
+        private fun change(e: XElement, lineEnd: Boolean = false): WordChange {
+            val kind = if (e.name in DocxRevisions.INSERTED) ChangeKind.INSERTED else ChangeKind.DELETED
+            val sb = StringBuilder()
+            fun collect(x: XElement) {
+                when (x.name) {
+                    "t", "delText" -> sb.append(x.text)
+                    "tab" -> sb.append('\t')
+                    "br", "cr" -> sb.append('\n')
+                    "drawing", "pict", "object", "footnoteReference", "endnoteReference" -> sb.append(DELETED_OBJECT)
+                    "rPr" -> Unit
+                    else -> if (kind == ChangeKind.DELETED || x.name !in DocxRevisions.DELETED) x.children.forEach { collect(it) }
+                }
+            }
+            if (!lineEnd) e.children.forEach { collect(it) }
+            return WordChange(
+                kind, e.attr("author").orEmpty(), e.attr("date")?.takeIf { it.isNotBlank() }, sb.toString(), lineEnd,
+                e.editId.takeIf { it >= 0 }, paragraphId.takeIf { it >= 0 },
+            ).also { if (trackComments) changes.add(it) }
+        }
         /** Bookmarks started in the paragraph being read. */
         private var bookmarks = ArrayList<String>()
 
@@ -569,7 +599,11 @@ internal class DocxParser(
                 paragraphRuns[p.editId] = run
                 places[p.editId] = Place(styleId, numId, ilvl, styledList = (styledNum ?: 0) != 0)
             }
+            paragraphId = p.editId
             inlines(p.children, run, parts, extraBlocks)
+            pPr?.child("rPr")?.children?.firstOrNull { it.name in DocxRevisions.INSERTED || it.name in DocxRevisions.DELETED }?.let { mark ->
+                text(parts, "¶", markRun.copy(change = change(mark, lineEnd = true)))
+            }
             val marks = bookmarks
             bookmarks = outerBookmarks
 
@@ -608,8 +642,10 @@ internal class DocxParser(
                     "bookmarkStart" -> e.attr("name")?.takeIf { it.isNotEmpty() }?.let { bookmarks.add(it) }
                     "commentRangeStart" -> if (trackComments) comments.start(e.attr("id"))
                     "commentRangeEnd" -> if (trackComments) comments.end(e.attr("id"))
-                    "smartTag", "customXml", "ins", "moveTo", "bdo", "dir" ->
+                    "smartTag", "customXml", "bdo", "dir" ->
                         inlines(e.children, paraRun, parts, extra)
+                    "ins", "moveTo" -> inlines(e.children, paraRun.copy(change = change(e)), parts, extra)
+                    "del", "moveFrom" -> deleted(e.children, paraRun.copy(change = change(e)), parts)
                     "sdt" -> e.child("sdtContent")?.let { inlines(it.children, paraRun, parts, extra) }
                     "fldSimple" -> {
                         val type = when (e.attr("instr")?.trim()?.split(' ')?.firstOrNull()?.uppercase()) {
@@ -699,6 +735,35 @@ internal class DocxParser(
                         if (idx != null && idx !in comments.anchored) {
                             comments.anchored.add(idx)
                             parts.last().add(WordInline.Text("\u00A0", base.copy(comments = listOf(idx))))
+                        }
+                    }
+                }
+            }
+        }
+
+        /** The text of a tracked deletion. What else it holds is only hinted at, and takes no number. */
+        private fun deleted(elements: List<XElement>, paraRun: RunProps, parts: MutableList<MutableList<WordInline>>) {
+            for (e in elements) {
+                when (e.name) {
+                    "commentRangeStart" -> if (trackComments) comments.start(e.attr("id"))
+                    "commentRangeEnd" -> if (trackComments) comments.end(e.attr("id"))
+                    "hyperlink", "smartTag", "customXml", "bdo", "dir", "ins", "del", "moveTo", "moveFrom" -> deleted(e.children, paraRun, parts)
+                    "sdt" -> e.child("sdtContent")?.let { deleted(it.children, paraRun, parts) }
+                    "r" -> {
+                        var props = paraRun
+                        val rPr = e.child("rPr")
+                        rPr?.child("rStyle")?.attr("val")?.let { id ->
+                            for (s in styles.chain(id)) props = applyRPr(props, s.el.child("rPr"))
+                        }
+                        props = applyRPr(props, rPr)
+                        if (suppressed() || props.hidden) continue
+                        if (trackComments && comments.active.isNotEmpty()) props = props.copy(comments = comments.active.toList())
+                        for (c in e.children) when (c.name) {
+                            "delText", "t" -> text(parts, c.text, props)
+                            "tab", "ptab" -> text(parts, "\t", props)
+                            "br", "cr" -> text(parts, if (c.attr("type") == "page") " " else "\n", props)
+                            "noBreakHyphen" -> text(parts, "‑", props)
+                            "drawing", "pict", "object", "footnoteReference", "endnoteReference" -> text(parts, DELETED_OBJECT.toString(), props)
                         }
                     }
                 }
@@ -1020,6 +1085,9 @@ internal class DocxParser(
     }
 
     companion object {
+        /** Stands for a picture, or a note's mark, in deleted text. */
+        private const val DELETED_OBJECT = '▣'
+
         const val EMU_PER_PT = 12700f
         const val LIST_PARAGRAPH = "list paragraph"
         private val HEADING = Regex("heading ([1-9])")

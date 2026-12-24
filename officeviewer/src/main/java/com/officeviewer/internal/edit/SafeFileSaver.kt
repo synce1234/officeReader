@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 
 /**
  * Stages every save to a temporary file before touching the destination so a write failure never
@@ -15,14 +16,15 @@ import java.io.IOException
  */
 internal object SafeFileSaver {
 
-    fun saveToFile(target: File, cacheDir: File, writer: (File) -> Unit): SaveResult {
+    /** With [guard], returns [SaveResult.Conflict] instead of writing over what someone else put there. */
+    fun saveToFile(target: File, cacheDir: File, guard: SaveGuard? = null, writer: (File) -> Unit): SaveResult {
         if (target.exists() && !target.canWrite()) return SaveResult.NeedsSaveAs
         val parent = target.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             return SaveResult.Failed(IOException("Cannot create directory: $parent"))
         }
         val stageDir = if (parent != null && parent.canWrite()) parent else cacheDir
-        return stageAndCommit(stageDir, writer) { staged ->
+        return stageAndCommit(stageDir, writer, guard, { FileStamp.of(target) }, { target.inputStream() }) { staged ->
             if (staged.parentFile == target.parentFile && staged.renameTo(target)) {
                 return@stageAndCommit SaveResult.Saved
             }
@@ -35,13 +37,14 @@ internal object SafeFileSaver {
         }
     }
 
-    fun saveToUri(context: Context, uri: Uri, writer: (File) -> Unit): SaveResult {
+    fun saveToUri(context: Context, uri: Uri, guard: SaveGuard? = null, writer: (File) -> Unit): SaveResult {
         if (uri.scheme == "file") {
             val path = uri.path ?: return SaveResult.Failed(IOException("Invalid file URI: $uri"))
-            return saveToFile(File(path), context.cacheDir, writer)
+            return saveToFile(File(path), context.cacheDir, guard, writer)
         }
         if (isExplicitlyReadOnly(context, uri)) return SaveResult.NeedsSaveAs
-        return stageAndCommit(context.cacheDir, writer) { staged ->
+        val stamp = { FileStamp.of(context, uri) }
+        return stageAndCommit(context.cacheDir, writer, guard, stamp, { context.contentResolver.openInputStream(uri) }) { staged ->
             commitToContentUri(context, uri, staged)
         }
     }
@@ -54,6 +57,9 @@ internal object SafeFileSaver {
     private fun stageAndCommit(
         stageDir: File,
         writer: (File) -> Unit,
+        guard: SaveGuard?,
+        stamp: () -> FileStamp?,
+        content: () -> InputStream?,
         commit: (File) -> SaveResult,
     ): SaveResult {
         stageDir.mkdirs()
@@ -64,7 +70,12 @@ internal object SafeFileSaver {
         }
         return try {
             writer(staged)
-            commit(staged)
+            // Looked at last, so that as little as possible can happen between this and writing.
+            if (guard?.overwrite == false && guard.version?.isReplaced(stamp(), content) == true) return SaveResult.Conflict
+            val digest = if (guard != null) FileVersion.digest(staged.inputStream()) else null
+            val result = commit(staged)
+            if (guard != null && result == SaveResult.Saved) guard.version = FileVersion(stamp(), digest)
+            result
         } catch (e: SecurityException) {
             SaveResult.NeedsSaveAs
         } catch (e: Throwable) {

@@ -56,6 +56,9 @@ private const val SP_PER_PT = 1.4f
 /** Behind text with comments. */
 internal val COMMENTED = Color(0x38FFB300)
 
+/** Behind the tracked change being reviewed. */
+internal val REVIEWED = Color(0x40185ABD)
+
 /** Large titles would fill a phone's screen. */
 private const val MAX_PT = 24f
 
@@ -67,7 +70,7 @@ private const val MAX_PT = 24f
 internal fun WordFlowEditor(doc: WordDocument, editor: WordEditor, modifier: Modifier = Modifier) {
     val keys = remember(doc) { flowKeys(doc.blocks) }
     val state = rememberLazyListState()
-    val active = editor.active
+    val active = editor.active ?: editor.change?.paragraph
     // Composed only when on screen, the field must be brought there before it can take the focus.
     LaunchedEffect(active) {
         val index = active?.let { id -> doc.blocks.indexOfFirst { holds(it, id) } }?.takeIf { it >= 0 } ?: return@LaunchedEffect
@@ -89,6 +92,7 @@ internal fun WordFlowEditor(doc: WordDocument, editor: WordEditor, modifier: Mod
             }
         }
         WordCommentCards(doc, editor, Modifier.align(Alignment.BottomCenter).imePadding())
+        WordChangeCard(editor, Modifier.align(Alignment.BottomCenter))
         WordNotice(editor, Modifier.align(Alignment.TopCenter))
     }
 }
@@ -187,7 +191,8 @@ private fun FlowParagraph(p: WordParagraph, editor: WordEditor) {
                 WordTextField(editor, base, TextFieldLineLimits.MultiLine(), Modifier.weight(1f), size = { it.coerceAtMost(MAX_PT) * SP_PER_PT })
             }
         } else {
-            val text = remember(p) { flowText(p) }
+            val reviewed = editor.change?.takeIf { it.paragraph == p.source }?.id
+            val text = remember(p, reviewed) { flowText(p, reviewed) }
             val layout = remember { arrayOfNulls<TextLayoutResult>(1) }
             val shown by rememberUpdatedState(p)
             Row(Modifier.fillMaxWidth()) {
@@ -201,8 +206,7 @@ private fun FlowParagraph(p: WordParagraph, editor: WordEditor) {
                         .pointerInput(editor) {
                             detectTapGestures { pos ->
                                 val l = layout[0]
-                                val plain = l?.layoutInput?.text?.text.orEmpty()
-                                editor.openAt(shown.source, plain, l?.getOffsetForPosition(pos) ?: 0)
+                                editor.openAt(shown.source, l?.layoutInput?.text ?: AnnotatedString(""), l?.getOffsetForPosition(pos) ?: 0)
                             }
                         },
                 )
@@ -244,12 +248,16 @@ private fun FlowObjects(p: WordParagraph) {
 
 private fun RunProps.onScreen(): RunProps = copy(sizePt = sizePt.coerceAtMost(MAX_PT) * SP_PER_PT)
 
-private fun flowText(p: WordParagraph): AnnotatedString {
+/** The text of [p], with that of tracked change [reviewed] marked. */
+private fun flowText(p: WordParagraph, reviewed: Int?): AnnotatedString {
     val b = AnnotatedString.Builder()
     fun add(text: String, rp: RunProps) {
         if (rp.hidden || text.isEmpty()) return
         val style = spanStyle(rp.onScreen())
-        b.withStyle(if (rp.comments.isEmpty()) style else style.copy(background = COMMENTED)) { append(if (rp.allCaps) text.uppercase() else text) }
+        val back = if (reviewed != null && rp.change?.id == reviewed) REVIEWED else if (rp.comments.isNotEmpty()) COMMENTED else null
+        val begin = b.length
+        b.withStyle(if (back == null) style else style.copy(background = back)) { append(if (rp.allCaps) text.uppercase() else text) }
+        rp.change?.let { b.markChange(begin, it) }
     }
     for (i in p.inlines) when (i) {
         is WordInline.Text -> add(i.text, i.props)

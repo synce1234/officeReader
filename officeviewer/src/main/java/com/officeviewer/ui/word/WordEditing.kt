@@ -45,6 +45,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +61,9 @@ import com.officeviewer.internal.edit.WordStructure
 import com.officeviewer.internal.edit.WordTableEdit
 import com.officeviewer.internal.edit.WordSpan
 import com.officeviewer.model.RunProps
+import com.officeviewer.model.ChangeKind
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
@@ -72,6 +76,7 @@ import com.officeviewer.ui.CommentPanel
 import com.officeviewer.ui.FormatChip
 import com.officeviewer.ui.TEXT_COLOR_SWATCHES
 import com.officeviewer.ui.OfficeEditState
+import com.officeviewer.ui.formatCommentDate
 import com.officeviewer.ui.rememberImagePicker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -122,6 +127,24 @@ internal class WordEditor(private val edit: OfficeEditState) {
     /** Ids of the comments shown in a card, or null. */
     var viewing by mutableStateOf<List<String>?>(null)
 
+    /** Which of [changes] is shown for review, or null. */
+    private var reviewing by mutableStateOf<Int?>(null)
+
+    /** Tracked changes that can be accepted or rejected, in order. */
+    val changes: List<WordChange> get() = edit.changes
+
+    /** The tracked change being reviewed, or null. */
+    val change: WordChange? get() = reviewing?.let { i -> changes.let { it.getOrNull(i.coerceAtMost(it.size - 1)) } }
+
+    var tracking: Boolean
+        get() = edit.trackChanges
+        set(value) {
+            // What was typed before is still as it was then.
+            flush()
+            edit.trackChanges = value
+            notice = if (value) "Chữ thêm và xoá từ đây được ghi thành thay đổi." else "Đã tắt ghi thay đổi."
+        }
+
     /** The active paragraph's text in the document, and all of [field] as last seen. */
     private var base = ""
     private var seen = ""
@@ -137,15 +160,59 @@ internal class WordEditor(private val edit: OfficeEditState) {
             return false
         }
         active = id
+        reviewing = null
         closeComments()
         load(t, caret ?: t.length)
         return true
     }
 
     /** Opens paragraph [id] with the caret where [shown], its text as laid out, was tapped at [offset]. */
-    fun openAt(id: Int?, shown: String, offset: Int) {
+    fun openAt(id: Int?, shown: AnnotatedString, offset: Int) {
+        if (reviewing != null) {
+            // While reviewing, a tap on another change goes to it.
+            val tapped = shown.getStringAnnotations(CHANGE, offset, offset).lastOrNull()?.item?.toIntOrNull()
+            val index = changes.indexOfFirst { it.id == tapped }
+            if (tapped != null && index >= 0) {
+                reviewing = index
+                return
+            }
+        }
         if (id != null && id == active) flush()
-        open(id, id?.let { edit.paragraphText(it) }?.let { caretIn(it, shown, offset) })
+        val (text, at) = kept(shown, offset)
+        open(id, id?.let { edit.paragraphText(it) }?.let { caretIn(it, text, at) })
+    }
+
+    // ------------------------------------------------------------------ tracked changes
+
+    /** Shows the tracked changes for review, from the first one of the open paragraph on. */
+    fun startReview() {
+        flush()
+        val from = changes.indexOfFirst { it.paragraph == active }
+        close()
+        reviewing = if (changes.isEmpty()) null else from.coerceAtLeast(0)
+    }
+
+    fun stopReview() {
+        reviewing = null
+    }
+
+    fun position(): Int = changes.indexOfFirst { it === change }
+
+    fun stepReview(by: Int) {
+        if (changes.isNotEmpty()) reviewing = (position() + by).mod(changes.size)
+    }
+
+    /** Accepts or rejects the change shown, and goes on to the next; or does so with [all] of them. */
+    fun resolve(accept: Boolean, all: Boolean = false) {
+        val at = position()
+        val chosen = if (all) changes else listOfNotNull(change)
+        if (!edit.resolveChanges(chosen, accept)) {
+            notice = "Không xử lý được thay đổi này (vùng bị khoá hoặc trường tự động)."
+            return
+        }
+        reviewing = if (changes.isEmpty()) null else at.coerceIn(0, changes.size - 1)
+        if (changes.isEmpty()) notice = "Đã xử lý hết các thay đổi."
+        else if (all) notice = "Còn ${changes.size} thay đổi ở vùng bị khoá hoặc trường tự động."
     }
 
     fun close() {
@@ -267,6 +334,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
         val id = active ?: return
         val done = edit.editWordTable(id, how)
         if (done == null) notice = "Không sửa được bảng ở đây (có vùng bị khoá hoặc trường tự động)." else moveTo(done)
+        if (done != null && edit.trackChanges) notice = "Thêm, xoá hàng cột không được ghi thành thay đổi."
     }
 
     /** Puts [image] where the caret is. */
@@ -451,6 +519,13 @@ internal class WordEditor(private val edit: OfficeEditState) {
             return null
         }
 
+        /** [shown] and [offset] in it without what is not in the paragraph's text; see [GONE]. */
+        fun kept(shown: AnnotatedString, offset: Int): Pair<String, Int> {
+            val gone = BooleanArray(shown.length)
+            for (r in shown.getStringAnnotations(GONE, 0, shown.length)) gone.fill(true, r.start, r.end)
+            return shown.text.filterIndexed { i, _ -> !gone[i] } to (0 until offset.coerceAtMost(shown.length)).count { !gone[it] }
+        }
+
         private const val MAX_LABEL = 12
 
         /** The word of [text] with [caret] inside it; [touching] takes one it is only next to as well. */
@@ -579,11 +654,16 @@ internal fun WordModeBar(doc: WordDocument, editor: WordEditor) {
     Row(
         Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        ModeChip("Trang in", !editor.flow) { editor.flow = false }
-        ModeChip("Soạn thảo", editor.flow) { editor.flow = true }
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            ModeChip("Trang in", !editor.flow) { editor.flow = false }
+            ModeChip("Soạn thảo", editor.flow) { editor.flow = true }
+            ModeChip("Ghi thay đổi", editor.tracking) { editor.tracking = !editor.tracking }
+            val count = editor.changes.size
+            if (count > 0) ModeChip("± $count", editor.change != null) { if (editor.change == null) editor.startReview() else editor.stopReview() }
+        }
         if (editor.flow && editor.active != null) {
-            Spacer(Modifier.weight(1f))
             BarAction("Xoá đoạn", Color(0xFFC5221F)) { editor.delete() }
             BarAction("Đóng", WORD_ACCENT) { editor.close() }
         }
@@ -740,6 +820,65 @@ internal fun WordCommentCards(doc: WordDocument, editor: WordEditor, modifier: M
             onDelete = { i -> items[i].id?.let { editor.deleteComment(it) } },
         ),
     )
+}
+
+/** The card with the tracked change being reviewed, and what to do with it. */
+@Composable
+internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
+    val change = editor.change ?: return
+    val count = editor.changes.size
+    Surface(
+        modifier = modifier.padding(12.dp).widthIn(max = 520.dp).fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        shadowElevation = 8.dp,
+    ) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Thay đổi ${editor.position() + 1}/$count", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF202020))
+                Spacer(Modifier.weight(1f))
+                if (count > 1) {
+                    TextButton(onClick = { editor.stepReview(-1) }) { Text("Trước", fontSize = 13.sp, color = WORD_ACCENT) }
+                    TextButton(onClick = { editor.stepReview(1) }) { Text("Sau", fontSize = 13.sp, color = WORD_ACCENT) }
+                }
+                TextButton(onClick = { editor.stopReview() }) { Text("Đóng", fontSize = 13.sp, color = Color(0xFF555555)) }
+            }
+            HorizontalDivider(color = Color(0xFFEEEEEE))
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    listOfNotNull(change.author.ifBlank { "Ẩn danh" }, formatCommentDate(change.date)).joinToString(" · "),
+                    fontSize = 12.sp,
+                    color = Color(0xFF757575),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val added = change.kind == ChangeKind.INSERTED
+                Text(
+                    (if (added) "Đã thêm: " else "Đã xoá: ") + if (change.isLineEnd) "dấu xuống đoạn (¶)" else "“${change.text.replace(OBJECT, '▣')}”",
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = changeColor(change.kind),
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { editor.resolve(accept = true) }) {
+                    Text("Chấp nhận", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF137333))
+                }
+                TextButton(onClick = { editor.resolve(accept = false) }) {
+                    Text("Từ chối", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC5221F))
+                }
+            }
+            if (count > 1) {
+                HorizontalDivider(color = Color(0xFFEEEEEE))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { editor.resolve(accept = true, all = true) }) { Text("Chấp nhận tất cả", fontSize = 13.sp, color = Color(0xFF555555)) }
+                    TextButton(onClick = { editor.resolve(accept = false, all = true) }) { Text("Từ chối tất cả", fontSize = 13.sp, color = Color(0xFF555555)) }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -138,16 +138,17 @@ internal object DocxTextPatcher {
 
     /**
      * The paragraphs that [p] becomes with text [newText]: one, and one more for each line end typed in it.
-     * Null when [p] cannot be edited, an empty list when the text is the same.
+     * Null when [p] cannot be edited, an empty list when the text is the same. [match], if given, says for
+     * each character which of the old ones it is, or -1.
      */
-    fun setText(p: Element, newText: String): List<Element>? {
+    fun setText(p: Element, newText: String, match: IntArray? = null): List<Element>? {
         val copy = p.cloneNode(true) as Element
         val atoms = atoms(copy) ?: return null
         val shown = atoms.indices.filter { atoms[it].ch != NONE }
         val old = CharArray(shown.size) { atoms[shown[it]].ch }
         val text = normalize(newText)
         if (String(old) == text) return emptyList()
-        val pieces = pieces(atoms, shown, text, TextDiff.diff(old, text))
+        val pieces = pieces(atoms, shown, text, match ?: TextDiff.diff(old, text))
         if (pieces.size == atoms.size && pieces.indices.all { pieces[it].atom === atoms[it] }) return emptyList()
         placeTyped(copy, pieces)
         val splits = rewriteRuns(copy, atoms, pieces)
@@ -348,7 +349,7 @@ internal object DocxTextPatcher {
     }
 
     /** Removes [e], and the links and other wrappers in [p] it leaves empty. */
-    private fun removeEmpty(e: Element, p: Element) {
+    fun removeEmpty(e: Element, p: Element) {
         var n = e
         while (true) {
             val parent = n.parentNode as? Element ?: return

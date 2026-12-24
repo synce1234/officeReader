@@ -280,6 +280,15 @@ internal class WordEdit(
 internal interface WordEditSession : EditSession {
     override val document: WordDocument
 
+    /** While not null, text added and deleted is kept as tracked changes by this author. */
+    var tracking: String?
+
+    /** Whether the file asks for changes to be tracked. */
+    val tracksChanges: Boolean
+
+    /** Accepts, or rejects, the tracked changes with these [com.officeviewer.model.WordChange.id]s; null when there are none. */
+    fun resolveChanges(ids: Collection<Int>, accept: Boolean): WordEdit?
+
     /** A paragraph the last change, undo or redo touched, to show it; null for none. */
     val lastTouched: Int?
 

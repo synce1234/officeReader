@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.officeviewer.OfficeFonts
+import com.officeviewer.model.ChangeKind
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Chart
@@ -37,6 +38,7 @@ import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
@@ -896,6 +898,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
             }
             if (start < t.length) b.append(t, start, t.length)
             b.pop()
+            rp.change?.let { b.markChange(begin, it) }
             rp.link?.let { link ->
                 val last = links.lastOrNull()
                 if (last != null && last.second == link && last.first.last + 1 == begin) {
@@ -1048,6 +1051,21 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
     }
 }
 
+/** Colours of tracked changes: green for what was added, red for what was deleted. */
+internal fun changeColor(kind: ChangeKind) = if (kind == ChangeKind.INSERTED) Color(0xFF137333) else Color(0xFFC5221F)
+
+/** Annotates text laid out with the id of the tracked change it is in. */
+internal const val CHANGE = "change"
+
+/** Annotates text laid out that is not in the paragraph's text: what was deleted, and marks of line ends. */
+internal const val GONE = "gone"
+
+/** Annotates the text from [begin] on as part of [change]. */
+internal fun AnnotatedString.Builder.markChange(begin: Int, change: WordChange) {
+    if (change.kind == ChangeKind.DELETED || change.isLineEnd) addStringAnnotation(GONE, "", begin, length)
+    change.id?.let { addStringAnnotation(CHANGE, it.toString(), begin, length) }
+}
+
 /** How text with [rp] looks, with sizes in points given as sp. */
 internal fun spanStyle(rp: RunProps): SpanStyle {
     val font = OfficeFonts.resolve(rp.fontFamily)
@@ -1056,11 +1074,11 @@ internal fun spanStyle(rp: RunProps): SpanStyle {
     val linkLook = link != null && !(link is LinkTarget.Bookmark && link.name.startsWith("_"))
     val scripted = rp.vertAlign != VertAlign.BASELINE
     val decorations = listOfNotNull(
-        if (rp.underline || linkLook) TextDecoration.Underline else null,
-        if (rp.strike) TextDecoration.LineThrough else null,
+        if (rp.underline || linkLook || rp.change?.kind == ChangeKind.INSERTED) TextDecoration.Underline else null,
+        if (rp.strike || rp.change?.kind == ChangeKind.DELETED) TextDecoration.LineThrough else null,
     )
     return SpanStyle(
-        color = Color(rp.color ?: if (linkLook) WordLayoutEngine.LINK_BLUE else WordLayoutEngine.BLACK),
+        color = rp.change?.let { changeColor(it.kind) } ?: Color(rp.color ?: if (linkLook) WordLayoutEngine.LINK_BLUE else WordLayoutEngine.BLACK),
         fontSize = (if (scripted) rp.sizePt * 0.65f else rp.sizePt).sp,
         fontWeight = if (rp.bold) FontWeight.Bold else FontWeight.Normal,
         fontStyle = if (rp.italic) FontStyle.Italic else FontStyle.Normal,

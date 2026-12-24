@@ -164,9 +164,42 @@ when (edit.save(context)) {         // gọi trong coroutine
     SaveResult.Saved -> …
     SaveResult.NeedsSaveAs -> …     // mở hộp thoại CreateDocument với edit.suggestedMimeType và
                                     // edit.suggestedFileName, rồi gọi edit.saveAs(context, uri)
+    SaveResult.Conflict -> …        // tệp đã bị sửa ở nơi khác, xem dưới đây
     is SaveResult.Failed -> …
 }
 ```
+
+### Tệp bị sửa ở nơi khác
+
+Trước khi ghi đè, `save` so thời điểm sửa đổi (`COLUMN_LAST_MODIFIED` với `content://`) và kích thước của tệp với lúc mở hoặc lần lưu
+trước. Tệp nằm trên máy (Downloads, bộ nhớ, media) thì hỏi thẳng tệp thật, vì thông tin hệ thống lưu lại có thể đã cũ. Nếu khác, hoặc nơi chứa tệp không cho biết thời điểm, thì so tiếp nội dung, nên ổ đĩa đám mây chỉ đổi ngày sau khi tải lên
+không bị báo nhầm. Nội dung đã khác thì `save` trả về `SaveResult.Conflict` và không ghi gì. App hỏi người dùng rồi gọi một trong hai:
+
+```kotlin
+edit.save(context, overwrite = true)   // ghi đè bản đang có
+edit.saveAs(context, uri)              // lưu thành bản sao; các lần lưu sau ghi vào bản sao
+```
+
+`save` chỉ so sánh ngay trước khi ghi: bản sửa xảy ra đúng trong lúc đang ghi thì không phát hiện được.
+
+### Ghi thay đổi (Track Changes) trong DOCX
+
+```kotlin
+edit.commentAuthor = "Lan"            // tên ghi trên thay đổi và bình luận
+edit.trackChanges = true              // chữ thêm và xoá từ đây thành w:ins và w:del
+edit.changes                          // các thay đổi chưa xử lý: kind, author, date, text
+edit.resolveChanges(edit.changes, accept = true)    // false để từ chối; hoàn tác được bằng một lần undo()
+```
+
+Chữ thêm hiện màu xanh gạch chân, chữ xoá màu đỏ gạch ngang, dấu xuống đoạn được thêm hoặc xoá hiện là ¶, cả khi chỉ xem. Khi sửa,
+thanh trên cùng có nút "Ghi thay đổi" và nút "± số thay đổi" để duyệt, chấp nhận hoặc từ chối từng cái hay tất cả.
+Tệp có bật sẵn `w:trackRevisions` thì chế độ này tự bật khi mở; bật hay tắt trong app không ghi lại vào tệp.
+
+- Xoá chữ do chính mình vừa thêm thì chữ mất hẳn, như Word. Xoá chữ người khác thêm thì được ghi là một thay đổi.
+- Định dạng, tiêu đề, danh sách và việc thêm, xoá hàng cột của bảng được sửa thẳng, không ghi thành thay đổi. Thay đổi loại này có sẵn
+  trong tệp được giữ nguyên nhưng không hiện.
+- Thay đổi trong đầu/chân trang, chú thích, khung chữ và vùng bị khoá không xử lý được trong app.
+- Ô đang sửa không hiện chữ đã xoá; đóng ô sửa để thấy lại.
 
 ### Mật khẩu
 

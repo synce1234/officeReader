@@ -6,6 +6,8 @@ import android.provider.OpenableColumns
 import com.officeviewer.internal.csv.CsvEditSession
 import com.officeviewer.internal.csv.CsvParser
 import com.officeviewer.internal.edit.EditSession
+import com.officeviewer.internal.edit.FileStamp
+import com.officeviewer.internal.edit.FileVersion
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.doc.DocParser
 import com.officeviewer.internal.docx.DocxEditSession
@@ -115,14 +117,25 @@ object OfficeReader {
         val fileName: String?,
         /** What the file was opened with, to protect it again when it is saved; null for an open file. */
         val password: String? = null,
-    )
+    ) {
+        /** What the file held when it was read, to see on saving whether someone else changed it. */
+        var version: FileVersion? = null
+    }
 
     internal fun readEditable(
         file: File,
         password: String? = null,
         progress: ReadProgress? = null,
         workDir: File? = null,
-    ): OpenedDocument = readFileEditable(file, password, progress, file.name, null, workingFile = null, workDir = workDir)
+    ): OpenedDocument {
+        // Taken before reading: a change made meanwhile then counts as one.
+        val version = try {
+            FileVersion(FileStamp.of(file), FileVersion.digest(file.inputStream()))
+        } catch (_: Exception) {
+            null
+        }
+        return readFileEditable(file, password, progress, file.name, null, workingFile = null, workDir = workDir).also { it.version = version }
+    }
 
     internal fun readEditable(context: Context, uri: Uri, password: String? = null, progress: ReadProgress? = null): OpenedDocument {
         val workDir = File(context.cacheDir, "office_edit").apply { mkdirs() }
@@ -133,11 +146,14 @@ object OfficeReader {
         } catch (_: Exception) {
             null
         }
+        val stamp = FileStamp.of(context, uri)
         val tmp = copyToWork(context, uri, workDir)
         var keepWorking = false
         try {
+            val version = FileVersion(stamp, FileVersion.digest(tmp.inputStream()))
             val opened = readFileEditable(tmp, password, progress, name, mime, workingFile = tmp, workDir = workDir)
             keepWorking = opened.session != null
+            opened.version = version
             return opened
         } finally {
             if (!keepWorking) tmp.delete()

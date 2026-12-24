@@ -82,6 +82,9 @@ private class CreateDocumentWithMime : ActivityResultContract<Pair<String, Strin
 /** A document to show: a picked or shared [uri], a bundled sample [file], or a [new] empty one. */
 private class Opened(val name: String, val uri: Uri? = null, val file: File? = null, val new: OfficeFormat? = null)
 
+/** A save that found the file changed by someone else; [then] is what was to follow it. */
+private class Conflict(val then: (() -> Unit)?)
+
 class MainActivity : ComponentActivity() {
     private var opened by mutableStateOf<Opened?>(null)
 
@@ -152,6 +155,7 @@ private fun App(
     var pendingLeave by remember(opened) { mutableStateOf<(() -> Unit)?>(null) }
     var askPassword by remember(opened) { mutableStateOf(false) }
     var afterSaveAs by remember(opened) { mutableStateOf<(() -> Unit)?>(null) }
+    var conflict by remember(opened) { mutableStateOf<Conflict?>(null) }
 
     val saveAsLauncher = rememberLauncherForActivityResult(CreateDocumentWithMime()) { uri ->
         val next = afterSaveAs
@@ -163,25 +167,26 @@ private fun App(
                     snackbar.showSnackbar("Đã lưu bản sao")
                     next?.invoke()
                 }
-                SaveResult.NeedsSaveAs -> snackbar.showSnackbar("Không thể ghi vào vị trí đã chọn")
+                SaveResult.NeedsSaveAs, SaveResult.Conflict -> snackbar.showSnackbar("Không thể ghi vào vị trí đã chọn")
                 is SaveResult.Failed -> snackbar.showSnackbar("Lỗi lưu: ${r.error.message ?: "không rõ"}")
             }
         }
     }
 
-    fun launchSave(then: (() -> Unit)? = null) {
+    fun launchSaveAs(name: String, then: (() -> Unit)?) {
+        afterSaveAs = then
+        saveAsLauncher.launch((edit.suggestedMimeType ?: "text/csv") to name)
+    }
+
+    fun launchSave(then: (() -> Unit)? = null, overwrite: Boolean = false) {
         scope.launch {
-            when (val r = edit.save(context)) {
+            when (val r = edit.save(context, overwrite)) {
                 SaveResult.Saved -> {
                     snackbar.showSnackbar("Đã lưu")
                     then?.invoke()
                 }
-                SaveResult.NeedsSaveAs -> {
-                    afterSaveAs = then
-                    val mime = edit.suggestedMimeType ?: "text/csv"
-                    val name = edit.suggestedFileName ?: opened?.name ?: "document.csv"
-                    saveAsLauncher.launch(mime to name)
-                }
+                SaveResult.NeedsSaveAs -> launchSaveAs(edit.suggestedFileName ?: opened?.name ?: "document.csv", then)
+                SaveResult.Conflict -> conflict = Conflict(then)
                 is SaveResult.Failed -> snackbar.showSnackbar("Lỗi lưu: ${r.error.message ?: "không rõ"}")
             }
         }
@@ -200,6 +205,31 @@ private fun App(
     }
 
     if (askPassword) OfficePasswordDialog(edit, onDismiss = { askPassword = false })
+
+    conflict?.let { c ->
+        AlertDialog(
+            onDismissRequest = { conflict = null },
+            title = { Text("Tệp đã bị thay đổi ở nơi khác") },
+            text = { Text("Ứng dụng hoặc thiết bị khác đã sửa tệp này sau khi bạn mở. Ghi đè sẽ làm mất những thay đổi đó.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    conflict = null
+                    val name = edit.suggestedFileName ?: opened?.name ?: "document.csv"
+                    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+                    launchSaveAs(name.substring(0, dot) + " (bản sao)" + name.substring(dot), c.then)
+                }) { Text("Lưu thành bản sao") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { conflict = null }) { Text("Huỷ") }
+                    TextButton(onClick = {
+                        conflict = null
+                        launchSave(c.then, overwrite = true)
+                    }) { Text("Ghi đè") }
+                }
+            },
+        )
+    }
 
     if (pendingLeave != null) {
         val action = pendingLeave!!

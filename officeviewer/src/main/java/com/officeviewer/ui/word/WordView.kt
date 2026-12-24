@@ -158,8 +158,8 @@ private fun WordPages(doc: WordDocument, engine: WordLayoutEngine, modifier: Mod
         scrollTo(m.page, m.rects[0].top)
     }
 
-    // Editing: bring the paragraph being edited above the editor and the keyboard.
-    val active = editor?.active
+    // Editing: bring the paragraph being edited or reviewed above the editor and the keyboard.
+    val active = editor?.active ?: editor?.change?.paragraph
     LaunchedEffect(active, pages != null) {
         val (page, y) = active?.let { id -> pages?.let { paragraphAt(it, id) } } ?: return@LaunchedEffect
         scrollTo(page, y)
@@ -302,6 +302,7 @@ private fun WordPages(doc: WordDocument, engine: WordLayoutEngine, modifier: Mod
         if (editor != null) {
             WordEditorPanel(doc, editor, Modifier.align(Alignment.BottomCenter).imePadding())
             WordCommentCards(doc, editor, Modifier.align(Alignment.BottomCenter).imePadding())
+            WordChangeCard(editor, Modifier.align(Alignment.BottomCenter))
             WordNotice(editor, Modifier.align(Alignment.TopCenter))
         }
         val items = openComments?.mapNotNull { doc.comments.getOrNull(it) }.orEmpty()
@@ -421,6 +422,12 @@ internal fun findInPages(pages: List<Page>, folded: String): List<WordMatch> {
     return out
 }
 
+/** The boxes of tracked change [id] on [page], in points. */
+private fun changeBoxes(page: Page, id: Int): List<Rect> = page.ops.filterIsInstance<TextOp>().flatMap { op ->
+    val text = op.layout.layoutInput.text
+    text.getStringAnnotations(CHANGE, 0, text.length).filter { it.item == id.toString() }.flatMap { rangeBoxes(op, it.start until it.end) }
+}
+
 /** Commented ranges on [page]: each pair holds the comment indices and their highlight boxes in points. */
 private fun commentBoxes(page: Page): List<Pair<List<Int>, List<Rect>>> {
     val out = ArrayList<Pair<List<Int>, List<Rect>>>()
@@ -463,6 +470,7 @@ private fun PageView(
     val activeNow by rememberUpdatedState(activeComments)
     val editing by rememberUpdatedState(editor)
     val outline = editor?.active?.let { id -> remember(page, id) { paragraphBox(page, id) } }
+    val reviewed = editor?.change?.id?.let { id -> remember(page, id) { changeBoxes(page, id) } }.orEmpty()
     val pageLayer = rememberGraphicsLayer()
     val comments = remember(page) { commentBoxes(page) }
     val selected = remember(pages, index, selection) { selection?.let { selectionPaths(pages, it, index) }.orEmpty() }
@@ -481,12 +489,12 @@ private fun PageView(
                 editing?.let { e ->
                     // While editing, a tap edits the text under it instead of following a link.
                     val op = textAt(page, px, py, slop) ?: lastTextAbove(page, py)?.let { last ->
-                        val text = last.layout.layoutInput.text.text
+                        val text = last.layout.layoutInput.text
                         e.openAt(last.source, text, text.length)
                         return@tapWhere true
                     } ?: return@tapWhere false
                     val offset = op.layout.getOffsetForPosition(Offset((px - op.x) * U, (py - op.y) * U))
-                    e.openAt(op.source, op.layout.layoutInput.text.text, offset)
+                    e.openAt(op.source, op.layout.layoutInput.text, offset)
                     return@tapWhere true
                 }
                 linkAt(page, px, py, slop)?.let { follow(it); return@tapWhere true }
@@ -521,7 +529,7 @@ private fun PageView(
                             style = Stroke(1.5.dp.toPx()),
                         )
                     }
-                    if (comments.isNotEmpty() || marks.isNotEmpty() || currentMarks.isNotEmpty() || selected.isNotEmpty() || handles.isNotEmpty()) {
+                    if (reviewed.isNotEmpty() || comments.isNotEmpty() || marks.isNotEmpty() || currentMarks.isNotEmpty() || selected.isNotEmpty() || handles.isNotEmpty()) {
                         scale(s, s, pivot = Offset.Zero) {
                             for ((ids, rects) in comments) {
                                 val active = activeComments != null && ids.any { it in activeComments }
@@ -533,6 +541,7 @@ private fun PageView(
                                     drawLine(line, Offset(r.left, r.bottom), Offset(r.right, r.bottom), if (active) 1.5f else 0.9f)
                                 }
                             }
+                            for (r in reviewed) drawRect(REVIEWED, r.topLeft, r.size)
                             for (r in marks) drawRect(MARK, r.topLeft, r.size)
                             for (r in currentMarks) drawRect(CURRENT_MARK, r.topLeft, r.size)
                             for ((op, path) in selected) {
