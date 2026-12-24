@@ -19,6 +19,7 @@ import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.model.Chart
 import com.officeviewer.internal.edit.FormulaShifter
+import com.officeviewer.internal.formula.FormulaText
 import com.officeviewer.internal.xml.ByteXmlReader
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
@@ -26,6 +27,7 @@ import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
 import com.officeviewer.model.CellHAlign
 import com.officeviewer.model.CellKind
+import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
@@ -40,13 +42,24 @@ import java.util.concurrent.CancellationException
 internal class XlsxParseResult(
     val workbook: Workbook,
     val mainPart: String,
+    /** The sheets not shown, whose cells formulas may use. In all lists by sheet they come after those shown. */
+    val hiddenSheets: List<Sheet>,
     val sheetParts: List<String>,
     val styles: List<CellStyle>,
     val xfFormats: List<String?>,
     val date1904: Boolean,
     val cellStyles: List<HashMap<Long, Int>>,
     val formulas: List<HashMap<Long, String>>,
+    /** Ranges of the array formulas of each sheet, by the cell that holds the formula. */
+    val arrayFormulas: List<HashMap<Long, CellRange>>,
+    /** The workbook's defined names, all of them and in the file's order. */
+    val names: List<XlsxName>,
+    /** Formulas that depend on themselves are meant to, and are worked out in rounds. */
+    val iterates: Boolean,
 )
+
+/** A defined name; [sheet] is the index of the only sheet it is for, -1 for all, -2 for one that was not read. */
+internal class XlsxName(val name: String, val sheet: Int, val text: String)
 
 /** Parses SpreadsheetML (XLSX). Worksheets and shared strings are streamed. */
 internal class XlsxParser(
@@ -79,25 +92,26 @@ internal class XlsxParser(
         readStyles(pkg.xml(pkg.relByType(main, "/styles")))
         val stringsPart = pkg.relByType(main, "/sharedStrings")
 
-        class Entry(val name: String, val part: String, val active: Boolean)
+        class Entry(val name: String, val part: String, val active: Boolean, val index: Int)
         val activeTab = wb.path("bookViews", "workbookView")?.intAttr("activeTab") ?: 0
         val entries = ArrayList<Entry>()
+        val hidden = ArrayList<Entry>()
         wb.child("sheets")?.children("sheet")?.forEachIndexed { index, s ->
-            if (s.attr("state") == "hidden" || s.attr("state") == "veryHidden") return@forEachIndexed
+            val isHidden = s.attr("state") == "hidden" || s.attr("state") == "veryHidden"
+            if (isHidden && !captureEdit) return@forEachIndexed
             val rel = pkg.rels(main)[s.relAttr("id")] ?: return@forEachIndexed
             if (!rel.type.endsWith("/worksheet")) return@forEachIndexed
-            entries.add(Entry(s.attr("name") ?: "Sheet${index + 1}", rel.target, index == activeTab))
+            (if (isHidden) hidden else entries).add(Entry(s.attr("name") ?: "Sheet${index + 1}", rel.target, index == activeTab, index))
         }
         // Progress counts the bytes of the shared strings and the worksheets, the parts that take time.
-        totalBytes = (listOfNotNull(stringsPart) + entries.map { it.part }).sumOf { pkg.size(it) }.coerceAtLeast(1)
+        totalBytes = (listOfNotNull(stringsPart) + (entries + hidden).map { it.part }).sumOf { pkg.size(it) }.coerceAtLeast(1)
         stringsPart?.let { readSharedStrings(it) }
 
         if (entries.isEmpty()) throw OfficeReadException("The workbook has no worksheets")
         val active = entries.indexOfFirst { it.active }.coerceAtLeast(0)
         // The sheet shown first is read first, so a large one can be shown before the others are read.
         val sheets = arrayOfNulls<Sheet>(entries.size)
-        val sheetStyles = Array(entries.size) { HashMap<Long, Int>() }
-        val sheetFormulas = Array(entries.size) { HashMap<Long, String>() }
+        val captures = List(entries.size + hidden.size) { SheetEditCapture() }
         val order = listOf(active) + entries.indices.filter { it != active }
         for (i in order) {
             val e = entries[i]
@@ -109,33 +123,46 @@ internal class XlsxParser(
             } else {
                 null
             }
-            val editCapture = if (captureEdit) SheetEditCapture(sheetStyles[i], sheetFormulas[i]) else null
+            val editCapture = if (captureEdit) captures[i] else null
             sheets[i] = readSheet(e.name, e.part, preview.takeIf { progress != null }, editCapture)
         }
         val book = Workbook(OfficeFormat.XLSX, sheets.map { it!! }, active)
+        val hiddenSheets = hidden.mapIndexed { i, e -> readSheet(e.name, e.part, null, captures[entries.size + i]) }
+        val all = entries + hidden
+        val names = if (!captureEdit) emptyList() else wb.child("definedNames")?.children("definedName").orEmpty().map { d ->
+            val local = d.intAttr("localSheetId")
+            val sheet = if (local == null) -1 else all.indexOfFirst { it.index == local }.let { if (it < 0) -2 else it }
+            XlsxName(d.attr("name") ?: "", sheet, d.text)
+        }
         return XlsxParseResult(
             workbook = book,
             mainPart = main,
-            sheetParts = entries.map { it.part },
+            hiddenSheets = hiddenSheets,
+            sheetParts = all.map { it.part },
             styles = styles,
             xfFormats = xfFormats,
             date1904 = date1904,
-            cellStyles = sheetStyles.toList(),
-            formulas = sheetFormulas.toList(),
+            cellStyles = captures.map { it.cellStyles },
+            formulas = captures.map { it.formulas },
+            arrayFormulas = captures.map { it.arrays },
+            names = names,
+            iterates = wb.child("calcPr")?.attr("iterate").let { it == "1" || it == "true" },
         )
     }
 
-    private class SheetEditCapture(
-        val cellStyles: HashMap<Long, Int>,
-        val formulas: HashMap<Long, String>,
-    ) {
+    private class SheetEditCapture {
+        val cellStyles = HashMap<Long, Int>()
+        val formulas = HashMap<Long, String>()
+        val arrays = HashMap<Long, CellRange>()
         val sharedMasters = HashMap<String, Triple<Int, Int, String>>()
 
-        fun recordCell(row: Int, col: Int, styleIndex: Int, formulaText: String?, sharedSi: String?, sharedRef: String?) {
+        /** [ref] is the range of a shared formula, or without [sharedSi] that of an array formula. */
+        fun recordCell(row: Int, col: Int, styleIndex: Int, text: String?, sharedSi: String?, ref: String?) {
             val k = XlsxSheetPatcher.cellKey(row, col)
+            val formulaText = text?.let { FormulaText.shown(it) }
             if (styleIndex > 0) cellStyles[k] = styleIndex
             if (sharedSi != null) {
-                if (!sharedRef.isNullOrEmpty() && !formulaText.isNullOrEmpty()) {
+                if (!ref.isNullOrEmpty() && !formulaText.isNullOrEmpty()) {
                     sharedMasters[sharedSi] = Triple(row, col, formulaText)
                     formulas[k] = if (formulaText.startsWith("=")) formulaText else "=$formulaText"
                 } else {
@@ -146,6 +173,7 @@ internal class XlsxParser(
                 }
             } else if (!formulaText.isNullOrEmpty()) {
                 formulas[k] = if (formulaText.startsWith("=")) formulaText else "=$formulaText"
+                ref?.let { SheetBuilder.parseRange(it) }?.let { arrays[k] = it }
             }
         }
     }
@@ -502,6 +530,7 @@ internal class XlsxParser(
         } catch (e: Exception) {
             editCapture?.cellStyles?.clear()
             editCapture?.formulas?.clear()
+            editCapture?.arrays?.clear()
             editCapture?.sharedMasters?.clear()
             readSheetPull(name, part, editCapture)
         }
@@ -564,6 +593,8 @@ internal class XlsxParser(
                             formulaText = StringBuilder()
                             if (x.attr(T) == "shared") {
                                 sharedSi = x.attr(SI)
+                                sharedRef = x.attr(REF)
+                            } else if (x.attr(T) == "array") {
                                 sharedRef = x.attr(REF)
                             }
                         }
@@ -775,6 +806,8 @@ internal class XlsxParser(
                             formulaText = StringBuilder()
                             if (p.attr("t") == "shared") {
                                 sharedSi = p.attr("si")
+                                sharedRef = p.attr("ref")
+                            } else if (p.attr("t") == "array") {
                                 sharedRef = p.attr("ref")
                             }
                         }

@@ -1,0 +1,267 @@
+package com.officeviewer.internal.formula
+
+import com.officeviewer.internal.SheetBuilder
+
+/** What can be told from a formula's text without working it out: its references and function names. */
+internal object FormulaText {
+
+    /** A cell of a reference. A whole column has no [row] (-1) and a whole row no [col]. */
+    class Part(val row: Int, val col: Int, val rowAbs: Boolean, val colAbs: Boolean, private val lower: Boolean) {
+        fun at(row: Int, col: Int) = Part(row, col, rowAbs, colAbs, lower)
+
+        override fun toString(): String {
+            val sb = StringBuilder(8)
+            if (col >= 0) {
+                if (colAbs) sb.append('$')
+                val name = columnName(col)
+                sb.append(if (lower) name.lowercase() else name)
+            }
+            if (row >= 0) {
+                if (rowAbs) sb.append('$')
+                sb.append(row + 1)
+            }
+            return sb.toString()
+        }
+    }
+
+    fun columnName(index: Int): String {
+        val sb = StringBuilder(3)
+        var n = index + 1
+        while (n > 0) {
+            n--
+            sb.append('A' + n % 26)
+            n /= 26
+        }
+        return sb.reverse().toString()
+    }
+
+    fun isWordChar(c: Char) = c.isLetterOrDigit() || c == '_' || c == '.' || c == '$' || c == '\\' || c == '?'
+
+    /** Reads "B7", "$B$7", "B" or "7" as a part of a reference; null for any other word. */
+    fun part(word: String): Part? {
+        var i = 0
+        val firstAbs = word.startsWith('$')
+        if (firstAbs) i++
+        val letters = i
+        var col = 0
+        while (i < word.length && (word[i] in 'A'..'Z' || word[i] in 'a'..'z')) {
+            if (i - letters == 3) return null
+            col = col * 26 + (word[i].uppercaseChar() - 'A' + 1)
+            i++
+        }
+        val hasCol = i > letters
+        if (hasCol && col > SheetBuilder.MAX_COLS) return null
+        val lower = hasCol && word[letters] in 'a'..'z'
+        if (i == word.length) return if (hasCol) Part(-1, col - 1, false, firstAbs, lower) else null
+        val secondAbs = hasCol && word[i] == '$'
+        if (secondAbs) i++
+        if (word.length - i !in 1..7) return null
+        var row = 0
+        while (i < word.length) {
+            if (word[i] !in '0'..'9') return null
+            row = row * 10 + (word[i] - '0')
+            i++
+        }
+        if (row !in 1..SheetBuilder.MAX_ROWS) return null
+        return Part(row - 1, col - 1, if (hasCol) secondAbs else firstAbs, hasCol && firstAbs, lower)
+    }
+
+    /** Index after the text in quotes that starts at [i]; a doubled quote stands for one. */
+    fun quoteEnd(s: String, i: Int): Int {
+        val q = s[i]
+        var k = i + 1
+        while (k < s.length) {
+            if (s[k] == q) {
+                if (k + 1 < s.length && s[k + 1] == q) k++ else return k + 1
+            }
+            k++
+        }
+        return s.length
+    }
+
+    /** Index after the bracket that starts at [i], such as `[[#This Row],[Price]]`. */
+    fun bracketEnd(s: String, i: Int): Int {
+        var depth = 0
+        var k = i
+        while (k < s.length) {
+            when (s[k]) {
+                '\'' -> k++ // Escapes the next character.
+                '[' -> depth++
+                ']' -> if (--depth == 0) return k + 1
+            }
+            k++
+        }
+        return s.length
+    }
+
+    /**
+     * The formula with each reference replaced by what [change] returns; null leaves it. It gets the name of
+     * the sheet the reference is to, if it names one, and its one or two parts.
+     */
+    fun mapReferences(formula: String, change: (sheet: String?, a: Part, b: Part?) -> String?): String {
+        val out = StringBuilder(formula.length + 8)
+        var changed = false
+        var sheet: String? = null
+        walk(formula, { from, to -> out.append(formula, from, to) }) { from, to, kind ->
+            val word = formula.substring(from, to)
+            when (kind) {
+                Kind.SHEET -> {
+                    sheet = sheetName(word)
+                    out.append(word)
+                }
+                Kind.FUNCTION, Kind.OTHER -> {
+                    sheet = null
+                    out.append(word)
+                }
+                Kind.REFERENCE -> {
+                    val colon = word.indexOf(':')
+                    val a = part(if (colon < 0) word else word.substring(0, colon))!!
+                    val next = change(sheet, a, if (colon < 0) null else part(word.substring(colon + 1)))
+                    if (next != null && next != word) changed = true
+                    out.append(next ?: word)
+                    sheet = null
+                }
+            }
+        }
+        return if (changed) out.toString() else formula
+    }
+
+    /** "Sheet1!" or "'Tháng 1'!" without its quotes and mark. */
+    fun sheetName(prefix: String): String {
+        val s = prefix.removeSuffix("!")
+        return if (s.startsWith('\'')) s.substring(1, s.length - 1).replace("''", "'") else s
+    }
+
+    private enum class Kind { SHEET, FUNCTION, REFERENCE, OTHER }
+
+    /** Goes over the words of a formula; what is between them goes to [plain]. */
+    private inline fun walk(s: String, plain: (Int, Int) -> Unit, word: (Int, Int, Kind) -> Unit) {
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '"') {
+                val e = quoteEnd(s, i)
+                plain(i, e)
+                i = e
+            } else if (c == '\'') {
+                val e = quoteEnd(s, i)
+                if (e < s.length && s[e] == '!') {
+                    word(i, e + 1, Kind.SHEET)
+                    i = e + 1
+                } else {
+                    plain(i, e)
+                    i = e
+                }
+            } else if (c == '[') {
+                // Another workbook, with its sheet, or a column of a table.
+                var e = bracketEnd(s, i)
+                var k = e
+                while (k < s.length && isWordChar(s[k])) k++
+                if (k < s.length && s[k] == '!') {
+                    e = k + 1
+                    word(i, e, Kind.SHEET)
+                } else {
+                    plain(i, e)
+                }
+                i = e
+            } else if (c == '#') {
+                var e = i + 1
+                while (e < s.length && (s[e].isLetterOrDigit() || s[e] == '/')) e++
+                if (e < s.length && (s[e] == '!' || s[e] == '?') && e > i + 1) e++
+                word(i, e, Kind.OTHER)
+                i = e
+            } else if (isWordChar(c)) {
+                var e = i + 1
+                while (e < s.length && isWordChar(s[e])) e++
+                var kind = Kind.OTHER
+                if (e < s.length && s[e] == '!') {
+                    e++
+                    kind = Kind.SHEET
+                } else if (e < s.length && s[e] == '(') {
+                    kind = Kind.FUNCTION
+                } else if (e < s.length && s[e] == '[') {
+                    kind = Kind.OTHER
+                } else {
+                    val a = part(s.substring(i, e))
+                    if (a != null) {
+                        val e2 = secondEnd(s, e, a)
+                        if (e2 > 0) {
+                            // "Q1:Q4!A1" names the sheets from Q1 to Q4.
+                            if (e2 < s.length && s[e2] == '!') e = e2 + 1 else { e = e2; kind = Kind.REFERENCE }
+                        } else if (a.row >= 0 && a.col >= 0) {
+                            kind = Kind.REFERENCE
+                        }
+                    }
+                }
+                word(i, e, kind)
+                i = e
+            } else {
+                plain(i, i + 1)
+                i++
+            }
+        }
+    }
+
+    /** Where the second half of a range starting with [a] ends, when a colon follows at [at]; else 0. */
+    fun secondEnd(s: String, at: Int, a: Part): Int {
+        if (at >= s.length || s[at] != ':') return 0
+        var e = at + 1
+        while (e < s.length && isWordChar(s[e])) e++
+        val b = part(s.substring(at + 1, e)) ?: return 0
+        val same = (a.row >= 0) == (b.row >= 0) && (a.col >= 0) == (b.col >= 0)
+        return if (same && !(e < s.length && s[e] == '(')) e else 0
+    }
+
+    // ------------------------------------------------------------------ newer functions
+
+    /** Functions newer than the file format: files hold them with a prefix that nobody types or sees. */
+    private val NEWER = (
+        "IFNA XOR DAYS ISOWEEKNUM CONCAT TEXTJOIN IFS SWITCH MAXIFS MINIFS XLOOKUP XMATCH STDEV.S STDEV.P VAR.S VAR.P " +
+            "RANK.EQ RANK.AVG MODE.SNGL MODE.MULT PERCENTILE.INC PERCENTILE.EXC QUARTILE.INC QUARTILE.EXC CEILING.MATH FLOOR.MATH " +
+            "NUMBERVALUE UNICHAR UNICODE FORMULATEXT ISFORMULA SHEET SHEETS NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV T.DIST T.INV " +
+            "T.TEST CHISQ.TEST F.TEST Z.TEST BINOM.DIST POISSON.DIST EXPON.DIST CONFIDENCE.NORM CONFIDENCE.T COVARIANCE.P COVARIANCE.S " +
+            "PDURATION RRI ARABIC BASE DECIMAL COMBINA PERMUTATIONA SEC CSC COT ENCODEURL WEBSERVICE FILTERXML " +
+            "UNIQUE SEQUENCE SORTBY RANDARRAY TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL"
+        ).split(' ').toHashSet()
+    private const val PREFIX = "_xlfn."
+
+    /** A formula of a file as people write it. */
+    fun shown(formula: String): String {
+        if (!formula.contains(PREFIX, ignoreCase = true)) return formula
+        return mapFunctions(formula) { if (it.startsWith(PREFIX, ignoreCase = true) && it.substring(PREFIX.length).uppercase() in NEWER) it.substring(PREFIX.length) else it }
+    }
+
+    /** Whether brackets and quotes are closed and nothing is missing at the end. Excel calls a file with other formulas damaged. */
+    fun isWhole(formula: String): Boolean {
+        val open = ArrayList<Char>()
+        var i = 1
+        while (i < formula.length) {
+            when (val c = formula[i]) {
+                '"', '\'' -> if (open.lastOrNull() != ']') {
+                    // A doubled quote ends one part and starts another.
+                    i = formula.indexOf(c, i + 1)
+                    if (i < 0) return false
+                }
+                '(' -> open.add(')')
+                '{' -> open.add('}')
+                '[' -> open.add(']')
+                ')', '}', ']' -> if (open.isEmpty() || open.removeAt(open.size - 1) != c) return false
+            }
+            i++
+        }
+        val last = formula.trimEnd().last()
+        return open.isEmpty() && last !in "=+-*/^&<>,;:!("
+    }
+
+    /** The opposite of [shown]: without the prefix, Excel would not know the function. */
+    fun stored(formula: String): String = mapFunctions(formula) { if (it.uppercase() in NEWER) PREFIX + it.uppercase() else it }
+
+    private inline fun mapFunctions(formula: String, change: (String) -> String): String {
+        val out = StringBuilder(formula.length + 8)
+        walk(formula, { from, to -> out.append(formula, from, to) }) { from, to, kind ->
+            val word = formula.substring(from, to)
+            out.append(if (kind == Kind.FUNCTION) change(word) else word)
+        }
+        return out.toString()
+    }
+}

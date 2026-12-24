@@ -1,0 +1,622 @@
+package com.officeviewer.internal.formula
+
+import com.officeviewer.internal.SheetBuilder
+import com.officeviewer.internal.edit.FormulaShifter
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+/** Excel's error values. */
+internal enum class FormulaError(val code: String) {
+    NULL("#NULL!"), DIV0("#DIV/0!"), VALUE("#VALUE!"), REF("#REF!"), NAME("#NAME?"), NUM("#NUM!"), NA("#N/A");
+
+    override fun toString() = code
+
+    companion object {
+        fun of(code: String): FormulaError = entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: VALUE
+    }
+}
+
+/** Ends the work on a function or an operator with an error as its value. */
+internal class Fail(val error: FormulaError) : RuntimeException(null, null, false, false)
+
+/** Ends the work on a whole formula: its value cannot be known here, such as for a function not supported. */
+internal class NoValue : RuntimeException(null, null, false, false)
+
+/** The cells formulas are about, by the sheet's index and their place as shown. */
+internal interface FormulaCells {
+    /** Double, String, Boolean, [FormulaError], or null for a blank cell; throws [NoValue] when it is not known. */
+    fun value(sheet: Int, row: Int, col: Int): Any?
+    fun rowCount(sheet: Int): Int
+    fun colCount(sheet: Int): Int
+    fun isHidden(sheet: Int, row: Int): Boolean
+    fun formula(sheet: Int, row: Int, col: Int): Formula?
+}
+
+/** What stays the same while a workbook is recalculated. */
+internal class FormulaRun(val cells: FormulaCells, val now: Double, val date1904: Boolean) {
+    /** Where the values of a column's cells are first found, for lookups; see [FormulaFunctions]. */
+    val lookups = HashMap<CellArea, HashMap<Any, Int>>()
+}
+
+/** Where a formula is worked out. With [arrays], operators and functions take whole ranges, cell by cell. */
+internal class FormulaPlace(val run: FormulaRun, val sheet: Int, val row: Int, val col: Int, var arrays: Boolean)
+
+/** Values in rows and columns. Those past [usedRows] and [usedCols] are blank. */
+internal interface Grid {
+    val rows: Int
+    val cols: Int
+    val usedRows: Int
+    val usedCols: Int
+    fun get(r: Int, c: Int): Any?
+}
+
+/** Cells of a sheet. */
+internal data class CellArea(val sheet: Int, val r0: Int, val c0: Int, val r1: Int, val c1: Int) {
+    fun contains(row: Int, col: Int) = row in r0..r1 && col in c0..c1
+    val single: Boolean get() = r0 == r1 && c0 == c1
+}
+
+internal class AreaGrid(val area: CellArea, private val cells: FormulaCells) : Grid {
+    override val rows = area.r1 - area.r0 + 1
+    override val cols = area.c1 - area.c0 + 1
+    override val usedRows = (min(area.r1, cells.rowCount(area.sheet) - 1) - area.r0 + 1).coerceAtLeast(0)
+    override val usedCols = (min(area.c1, cells.colCount(area.sheet) - 1) - area.c0 + 1).coerceAtLeast(0)
+    override fun get(r: Int, c: Int): Any? = if (r >= usedRows || c >= usedCols) null else cells.value(area.sheet, area.r0 + r, area.c0 + c)
+
+    fun part(r0: Int, c0: Int, r1: Int, c1: Int) = AreaGrid(CellArea(area.sheet, area.r0 + r0, area.c0 + c0, area.r0 + r1, area.c0 + c1), cells)
+}
+
+internal class ArrayGrid(override val rows: Int, override val cols: Int, override val usedRows: Int, override val usedCols: Int, private val data: Array<Any?>) : Grid {
+    override fun get(r: Int, c: Int): Any? = if (r >= usedRows || c >= usedCols) null else data[r * usedCols + c]
+}
+
+/** A parsed formula: what it is worked out from, and how. */
+internal class Formula(
+    private val root: Node,
+    /** All cells it may read. */
+    val areas: List<CellArea>,
+    /** Its value may change though no cell it reads did: it uses the time or chance, or cells that cannot be told beforehand. */
+    val volatile: Boolean,
+    /** Its value depends on where it is. */
+    val usesPlace: Boolean,
+    val isSubtotal: Boolean,
+    val usesNames: Boolean,
+) {
+    /** The same but for its value, which is not to be worked out. */
+    fun withoutValue() = Formula(Unknown, areas, volatile, usesPlace, isSubtotal, usesNames)
+
+    /** The value: Double, String, Boolean or [FormulaError]. Throws [NoValue] when it cannot be worked out. */
+    fun eval(run: FormulaRun, sheet: Int, row: Int, col: Int, array: Boolean): Any {
+        val place = FormulaPlace(run, sheet, row, col, array)
+        val v = try {
+            Values.scalar(root.eval(place), place)
+        } catch (e: Fail) {
+            e.error
+        }
+        return when (v) {
+            null -> 0.0
+            is Double -> if (v.isNaN() || v.isInfinite()) FormulaError.NUM else v
+            else -> v
+        }
+    }
+
+    abstract class Node {
+        /** A plain value, or a [Grid]. An error is returned, or thrown as [Fail]. */
+        abstract fun eval(at: FormulaPlace): Any?
+    }
+
+    class Constant(val value: Any?) : Node() {
+        override fun eval(at: FormulaPlace) = value
+    }
+
+    class Reference(val area: CellArea) : Node() {
+        override fun eval(at: FormulaPlace): Any = AreaGrid(area, at.run.cells)
+    }
+
+    object Unknown : Node() {
+        override fun eval(at: FormulaPlace): Any = throw NoValue()
+    }
+
+    class Unary(private val op: Char, private val x: Node) : Node() {
+        override fun eval(at: FormulaPlace): Any? = Values.each(listOf(x.eval(at)), at) { (v) ->
+            if (op == '+') return@each v
+            val n = Values.number(v)
+            if (op == '-') -n else n / 100
+        }
+    }
+
+    class Binary(private val op: String, private val a: Node, private val b: Node) : Node() {
+        override fun eval(at: FormulaPlace): Any? = Values.each(listOf(a.eval(at), b.eval(at)), at) { (x, y) -> apply(Values.checked(x), Values.checked(y)) }
+
+        private fun apply(x: Any?, y: Any?): Any {
+            when (op) {
+                "&" -> return Values.text(x) + Values.text(y)
+                "=" -> return Values.compare(x, y) == 0
+                "<>" -> return Values.compare(x, y) != 0
+                "<" -> return Values.compare(x, y) < 0
+                ">" -> return Values.compare(x, y) > 0
+                "<=" -> return Values.compare(x, y) <= 0
+                ">=" -> return Values.compare(x, y) >= 0
+            }
+            val p = Values.number(x)
+            val q = Values.number(y)
+            return when (op) {
+                "+" -> settle(p + q, p)
+                "-" -> settle(p - q, p)
+                "*" -> p * q
+                "/" -> if (q == 0.0) throw Fail(FormulaError.DIV0) else p / q
+                else -> Values.power(p, q)
+            }
+        }
+
+        /** As Excel does, takes what is left of a sum by rounding alone, as in 0.3-0.2-0.1, for zero. */
+        private fun settle(sum: Double, p: Double) = if (sum != 0.0 && abs(sum) < abs(p) * 1e-15) 0.0 else sum
+    }
+
+    class Call(val name: String, val args: List<Node>) : Node() {
+        override fun eval(at: FormulaPlace): Any? = try {
+            FormulaFunctions.call(name, args, at)
+        } catch (e: Fail) {
+            e.error
+        }
+    }
+}
+
+/** How Excel takes one kind of value for another. */
+internal object Values {
+    private const val MAX_ARRAY = 2_000_000
+
+    fun checked(v: Any?): Any? = if (v is FormulaError) throw Fail(v) else v
+
+    /** One value of [v]: of a range, the cell in the formula's own row or column. */
+    fun scalar(v: Any?, at: FormulaPlace): Any? {
+        if (v !is Grid) return v
+        if (at.arrays || v !is AreaGrid || v.area.single) return v.get(0, 0)
+        val a = v.area
+        return when {
+            a.c0 == a.c1 && at.row in a.r0..a.r1 -> v.get(at.row - a.r0, 0)
+            a.r0 == a.r1 && at.col in a.c0..a.c1 -> v.get(0, at.col - a.c0)
+            else -> FormulaError.VALUE
+        }
+    }
+
+    /** Applies [f] to single values or, where arrays are taken, to each cell of those in [args]. */
+    inline fun each(args: List<Any?>, at: FormulaPlace, f: (List<Any?>) -> Any?): Any? {
+        if (!at.arrays || args.none { it is Grid && (it.rows > 1 || it.cols > 1) }) {
+            return try {
+                f(args.map { scalar(it, at) })
+            } catch (e: Fail) {
+                e.error
+            }
+        }
+        val grids = args.filterIsInstance<Grid>()
+        val rows = grids.maxOf { it.rows }
+        val cols = grids.maxOf { it.cols }
+        val usedRows = min(rows, max(1, grids.maxOf { it.usedRows }))
+        val usedCols = min(cols, max(1, grids.maxOf { it.usedCols }))
+        if (usedRows.toLong() * usedCols > MAX_ARRAY) throw NoValue()
+        val out = arrayOfNulls<Any?>(usedRows * usedCols)
+        for (r in 0 until usedRows) for (c in 0 until usedCols) {
+            out[r * usedCols + c] = try {
+                f(args.map { v ->
+                    if (v !is Grid) return@map v
+                    val gr = if (v.rows == 1) 0 else r
+                    val gc = if (v.cols == 1) 0 else c
+                    if (gr >= v.rows || gc >= v.cols) FormulaError.NA else v.get(gr, gc)
+                })
+            } catch (e: Fail) {
+                e.error
+            }
+        }
+        return ArrayGrid(rows, cols, usedRows, usedCols, out)
+    }
+
+    private val NUMBER = Regex("""[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?""")
+
+    /** The number a text is, or null. */
+    fun parse(s: String): Double? {
+        val t = s.trim()
+        if (t.isEmpty() || t.length > 40) return null
+        val percent = t.endsWith('%')
+        val body = if (percent) t.dropLast(1).trim() else t
+        if (!NUMBER.matches(body)) return null
+        return body.toDouble().let { if (percent) it / 100 else it }
+    }
+
+    fun number(v: Any?): Double = when (v) {
+        null -> 0.0
+        is Double -> v
+        is Boolean -> if (v) 1.0 else 0.0
+        is String -> parse(v) ?: throw Fail(FormulaError.VALUE)
+        is FormulaError -> throw Fail(v)
+        else -> throw Fail(FormulaError.VALUE)
+    }
+
+    fun text(v: Any?): String = when (v) {
+        null -> ""
+        is String -> v
+        is Boolean -> if (v) "TRUE" else "FALSE"
+        is Double -> plain(v)
+        is FormulaError -> throw Fail(v)
+        else -> throw Fail(FormulaError.VALUE)
+    }
+
+    /** A number as text joined to other text: up to 15 digits. */
+    private fun plain(v: Double): String {
+        if (v == 0.0) return "0"
+        if (v.isNaN() || v.isInfinite()) throw Fail(FormulaError.NUM)
+        if (abs(v) < 1e15 && v == Math.rint(v)) return v.toLong().toString()
+        val d = java.math.BigDecimal(v).round(java.math.MathContext(15)).stripTrailingZeros()
+        if (abs(v) in 1e-9..1e21) return d.toPlainString()
+        val exp = d.precision() - d.scale() - 1
+        return d.movePointLeft(exp).stripTrailingZeros().toPlainString() + "E" + (if (exp < 0) "-" else "+") + abs(exp).toString().padStart(2, '0')
+    }
+
+    fun truth(v: Any?): Boolean = when (v) {
+        null -> false
+        is Boolean -> v
+        is Double -> v != 0.0
+        is String -> when (v.uppercase()) {
+            "TRUE" -> true
+            "FALSE" -> false
+            else -> throw Fail(FormulaError.VALUE)
+        }
+        is FormulaError -> throw Fail(v)
+        else -> throw Fail(FormulaError.VALUE)
+    }
+
+    fun power(p: Double, q: Double): Double = when {
+        p == 0.0 && q == 0.0 -> throw Fail(FormulaError.NUM)
+        p == 0.0 && q < 0 -> throw Fail(FormulaError.DIV0)
+        else -> p.pow(q).also { if (it.isNaN() || it.isInfinite()) throw Fail(FormulaError.NUM) }
+    }
+
+    /** Numbers come before text, and text, whose case does not count, before FALSE and TRUE. A blank is like what it is compared with. */
+    fun compare(x: Any?, y: Any?): Int {
+        fun blank(other: Any?): Any = when (other) {
+            is String -> ""
+            is Boolean -> false
+            else -> 0.0
+        }
+        fun rank(v: Any) = when (v) {
+            is Double -> 0
+            is String -> 1
+            else -> 2
+        }
+        val a = x ?: blank(y)
+        val b = y ?: blank(x)
+        if (rank(a) != rank(b)) return rank(a).compareTo(rank(b))
+        return when (a) {
+            is Double -> {
+                val d = b as Double
+                if (a == d || abs(a - d) < max(abs(a), abs(d)) * 1e-15) 0 else a.compareTo(d)
+            }
+            is String -> a.lowercase().compareTo((b as String).lowercase())
+            else -> (a as Boolean).compareTo(b as Boolean)
+        }
+    }
+}
+
+/** Finds the sheets and names a formula mentions. */
+internal interface FormulaScope {
+    /** Index of a sheet, or -1. */
+    fun sheet(name: String): Int
+
+    /** What a name stands for on [sheet], as a formula without `=`; null when there is no such name. */
+    fun name(name: String, sheet: Int): String?
+}
+
+/**
+ * Reads formulas. [typed] ones are the user's: a function or name nobody knows is then an error, while in a
+ * formula of the file it may be one of a macro, whose value cannot be known.
+ */
+internal class FormulaParser private constructor(
+    private val s: String,
+    private val scope: FormulaScope,
+    private val sheet: Int,
+    private val row: Int,
+    private val col: Int,
+    private val typed: Boolean,
+    private val found: Found,
+    private val nested: Int,
+) {
+    private class Found {
+        val areas = LinkedHashSet<CellArea>()
+        var volatile = false
+        var usesPlace = false
+        var subtotal = false
+        var names = false
+    }
+
+    private class Unreadable : RuntimeException(null, null, false, false)
+
+    private var i = 0
+    private var depth = 0
+
+    private fun space() {
+        while (i < s.length && s[i].isWhitespace()) i++
+    }
+
+    private fun eat(t: String): Boolean {
+        space()
+        if (!s.startsWith(t, i)) return false
+        i += t.length
+        return true
+    }
+
+    private fun whole(): Formula.Node {
+        val n = comparison()
+        space()
+        if (i < s.length) throw Unreadable()
+        return n
+    }
+
+    private fun comparison(): Formula.Node {
+        if (++depth > MAX_DEPTH) throw Unreadable()
+        var n = joined()
+        while (true) {
+            val op = COMPARISONS.firstOrNull { eat(it) } ?: break
+            n = Formula.Binary(op, n, joined())
+        }
+        depth--
+        return n
+    }
+
+    private fun joined(): Formula.Node {
+        var n = sum()
+        while (eat("&")) n = Formula.Binary("&", n, sum())
+        return n
+    }
+
+    private fun sum(): Formula.Node {
+        var n = product()
+        while (true) {
+            n = if (eat("+")) Formula.Binary("+", n, product()) else if (eat("-")) Formula.Binary("-", n, product()) else return n
+        }
+    }
+
+    private fun product(): Formula.Node {
+        var n = power()
+        while (true) {
+            n = if (eat("*")) Formula.Binary("*", n, power()) else if (eat("/")) Formula.Binary("/", n, power()) else return n
+        }
+    }
+
+    private fun power(): Formula.Node {
+        var n = signed()
+        while (eat("^")) n = Formula.Binary("^", n, signed())
+        return n
+    }
+
+    private fun signed(): Formula.Node {
+        val signs = StringBuilder()
+        while (true) if (eat("-")) signs.append('-') else if (eat("+")) signs.append('+') else break
+        if (signs.length > MAX_DEPTH) throw Unreadable()
+        var n = primary()
+        while (eat("%")) n = Formula.Unary('%', n)
+        for (op in signs.reversed()) n = Formula.Unary(op, n)
+        return n
+    }
+
+    private fun primary(): Formula.Node {
+        space()
+        if (i >= s.length) throw Unreadable()
+        val c = s[i]
+        return when {
+            c == '(' -> {
+                i++
+                comparison().also { if (!eat(")")) throw Unreadable() }
+            }
+            c == '"' -> Formula.Constant(string())
+            c == '{' -> array()
+            c == '#' -> Formula.Constant(error())
+            c in '0'..'9' || c == '.' -> {
+                val rows = FormulaText.part(peekWord())
+                if (rows != null && FormulaText.secondEnd(s, i + peekWord().length, rows) > 0) reference(sheet) else Formula.Constant(number())
+            }
+            c == '\'' -> {
+                val e = FormulaText.quoteEnd(s, i)
+                if (e >= s.length || s[e] != '!') throw Unreadable()
+                prefixed(e)
+            }
+            c == '[' -> {
+                val from = i
+                i = FormulaText.bracketEnd(s, i)
+                val e = i + peekWord().length
+                if (e >= s.length || s[e] != '!') throw Unreadable()
+                i = from
+                prefixed(e)
+            }
+            FormulaText.isWordChar(c) -> word()
+            else -> throw Unreadable()
+        }
+    }
+
+    private fun peekWord(): String {
+        var e = i
+        while (e < s.length && FormulaText.isWordChar(s[e])) e++
+        return s.substring(i, e)
+    }
+
+    private fun string(): String {
+        val e = FormulaText.quoteEnd(s, i)
+        if (e - i < 2 || s[e - 1] != '"') throw Unreadable()
+        return s.substring(i + 1, e - 1).replace("\"\"", "\"").also { i = e }
+    }
+
+    private fun number(): Double {
+        val m = NUMBER.matchAt(s, i) ?: throw Unreadable()
+        i = m.range.last + 1
+        if (i < s.length && FormulaText.isWordChar(s[i])) throw Unreadable()
+        return m.value.toDouble()
+    }
+
+    private fun error(): FormulaError {
+        val e = FormulaError.entries.firstOrNull { s.startsWith(it.code, i, ignoreCase = true) } ?: throw Unreadable()
+        i += e.code.length
+        return e
+    }
+
+    /** {1,2;3,4} */
+    private fun array(): Formula.Node {
+        i++
+        val rows = ArrayList<List<Any?>>()
+        var line = ArrayList<Any?>()
+        while (true) {
+            space()
+            val sign = if (eat("-")) -1 else 1
+            space()
+            if (i >= s.length) throw Unreadable()
+            line.add(
+                when {
+                    s[i] == '"' -> string()
+                    s[i] == '#' -> error()
+                    s[i] in '0'..'9' || s[i] == '.' -> number() * sign
+                    else -> when (peekWord().uppercase()) {
+                        "TRUE" -> true
+                        "FALSE" -> false
+                        else -> throw Unreadable()
+                    }.also { i += peekWord().length }
+                },
+            )
+            if (eat(",")) continue
+            rows.add(line)
+            line = ArrayList()
+            if (eat(";")) continue
+            if (eat("}")) break
+            throw Unreadable()
+        }
+        val cols = rows[0].size
+        if (rows.any { it.size != cols }) throw Unreadable()
+        return Formula.Constant(ArrayGrid(rows.size, cols, rows.size, cols, rows.flatten().toTypedArray()))
+    }
+
+    /** A reference, or a name, of the sheet whose name ends before the mark at [mark]. */
+    private fun prefixed(mark: Int): Formula.Node {
+        val name = FormulaText.sheetName(s.substring(i, mark + 1))
+        i = mark + 1
+        if ('[' in name) {
+            // Another workbook, whose cells do not change here.
+            if (i < s.length && s[i] == '#') error() else {
+                val a = FormulaText.part(peekWord())
+                i = a?.let { FormulaText.secondEnd(s, i + peekWord().length, it) }?.takeIf { it > 0 } ?: (i + peekWord().length)
+            }
+            return Formula.Unknown
+        }
+        val index = scope.sheet(name)
+        // "Sheet1:Sheet3!A1" is of more than one sheet.
+        if (index < 0 && ':' in name) throw Unreadable()
+        if (i < s.length && s[i] == '#') return Formula.Constant(error())
+        val node = reference(index)
+        return if (index < 0) Formula.Constant(FormulaError.REF) else node
+    }
+
+    private fun word(): Formula.Node {
+        val word = peekWord()
+        val e = i + word.length
+        val next = s.getOrElse(e) { ' ' }
+        if (next == '!') return prefixed(e)
+        if (next == '[') throw Unreadable()
+        if (next == '(') {
+            i = e + 1
+            return call(word)
+        }
+        return reference(sheet)
+    }
+
+    /** A cell, a range or a name at [i], on sheet [on]. */
+    private fun reference(on: Int): Formula.Node {
+        val word = peekWord()
+        if (word.isEmpty()) throw Unreadable()
+        val e = i + word.length
+        val a = FormulaText.part(word)
+        val end = if (a == null) 0 else FormulaText.secondEnd(s, e, a)
+        if (a != null && end > 0) {
+            if (s.getOrElse(end) { ' ' } == '!') throw Unreadable()
+            val b = FormulaText.part(s.substring(e + 1, end))!!
+            i = end
+            return area(
+                if (a.row < 0) CellArea(on, 0, min(a.col, b.col), SheetBuilder.MAX_ROWS - 1, max(a.col, b.col))
+                else if (a.col < 0) CellArea(on, min(a.row, b.row), 0, max(a.row, b.row), SheetBuilder.MAX_COLS - 1)
+                else CellArea(on, min(a.row, b.row), min(a.col, b.col), max(a.row, b.row), max(a.col, b.col)),
+            )
+        }
+        i = e
+        if (s.getOrElse(e) { ' ' } == ':' || s.getOrElse(e) { ' ' } == '#') throw Unreadable()
+        if (a != null && a.row >= 0 && a.col >= 0) return area(CellArea(on, a.row, a.col, a.row, a.col))
+        when (word.uppercase()) {
+            "TRUE" -> return Formula.Constant(true)
+            "FALSE" -> return Formula.Constant(false)
+        }
+        found.names = true
+        val text = scope.name(word, on) ?: return if (typed) Formula.Constant(FormulaError.NAME) else Formula.Unknown
+        if (nested >= MAX_NAMES) throw Unreadable()
+        // A name's relative references are as seen from A1.
+        val moved = FormulaShifter.offsetRelative(text.removePrefix("="), row, col)
+        return FormulaParser(moved, scope, if (on >= 0) on else sheet, row, col, typed, found, nested + 1).whole()
+    }
+
+    private fun area(a: CellArea): Formula.Node {
+        if (a.sheet >= 0) found.areas.add(a)
+        return Formula.Reference(a)
+    }
+
+    private fun call(word: String): Formula.Node {
+        val name = word.uppercase().removePrefix("_XLFN.").removePrefix("_XLWS.")
+        val args = ArrayList<Formula.Node>()
+        if (!eat(")")) {
+            while (true) {
+                space()
+                val c = s.getOrElse(i) { ' ' }
+                args.add(if (c == ',' || c == ')') Formula.Constant(null) else comparison())
+                if (eat(",")) continue
+                if (eat(")")) break
+                throw Unreadable()
+            }
+        }
+        if (name in VOLATILE) found.volatile = true
+        if (name in PLACED && args.isEmpty()) found.usesPlace = true
+        if (name == "SUBTOTAL") found.subtotal = true
+        val counts = FormulaFunctions.ARGUMENTS[name]
+            ?: return if (typed && name !in FormulaFunctions.NOT_SUPPORTED && !word.contains("_xl", ignoreCase = true)) Formula.Constant(FormulaError.NAME) else Formula.Unknown
+        if (args.size !in counts) throw Unreadable()
+        if ((name == "SUMIF" || name == "AVERAGEIF") && args.size == 3) {
+            // The cells added up start where the third argument does, and are as many as the first has.
+            val test = (args[0] as? Formula.Reference)?.area
+            val sum = (args[2] as? Formula.Reference)?.area
+            if (test != null && sum != null) {
+                args[2] = area(
+                    CellArea(
+                        sum.sheet, sum.r0, sum.c0,
+                        min(sum.r0 + test.r1 - test.r0, SheetBuilder.MAX_ROWS - 1), min(sum.c0 + test.c1 - test.c0, SheetBuilder.MAX_COLS - 1),
+                    ),
+                )
+            }
+        }
+        return Formula.Call(name, args)
+    }
+
+    companion object {
+        private const val MAX_DEPTH = 100
+        private const val MAX_NAMES = 20
+        private val COMPARISONS = listOf("<>", "<=", ">=", "=", "<", ">")
+        private val NUMBER = Regex("""(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?""")
+        private val VOLATILE = setOf("TODAY", "NOW", "RAND", "RANDBETWEEN", "RANDARRAY", "OFFSET", "INDIRECT", "CELL", "INFO")
+        private val PLACED = setOf("ROW", "COLUMN")
+
+        /** Parses [formula], starting with `=`, of the cell at ([row], [col]) of [sheet]. */
+        fun parse(formula: String, scope: FormulaScope, sheet: Int, row: Int, col: Int, typed: Boolean): Formula {
+            val found = Found()
+            val root = try {
+                FormulaParser(formula.substring(1), scope, sheet, row, col, typed, found, 0).whole()
+            } catch (_: Unreadable) {
+                // What it reads is not known either, so any change may be one to it.
+                found.volatile = true
+                Formula.Unknown
+            }
+            return Formula(root, found.areas.toList(), found.volatile, found.usesPlace, found.subtotal, found.names)
+        }
+    }
+}

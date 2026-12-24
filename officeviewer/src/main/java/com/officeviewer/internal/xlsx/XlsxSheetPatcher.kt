@@ -61,9 +61,11 @@ internal class SheetPatch(
     val colWidths: Map<Int, Float> = emptyMap(),
     /** Heights of rows, in points, in final visual coordinates. */
     val rowHeights: Map<Int, Float> = emptyMap(),
+    /** New text, without `=`, of formulas that were not edited but whose references moved, in final visual coordinates. */
+    val formulaTexts: Map<Long, String> = emptyMap(),
 ) {
     val hasLayoutWork: Boolean
-        get() = merges != null || colWidths.isNotEmpty() || rowHeights.isNotEmpty()
+        get() = merges != null || colWidths.isNotEmpty() || rowHeights.isNotEmpty() || formulaTexts.isNotEmpty()
 
     val hasCellWork: Boolean
         get() = hasLayoutWork || edits.isNotEmpty() || formulaCaches.isNotEmpty() || styleOverrides.isNotEmpty() || rowOps.isNotEmpty()
@@ -168,7 +170,7 @@ internal object XlsxSheetPatcher {
             // 1. Patch each modified worksheet (DOM for normal sheets or rowOps, streaming for very large cell-only sheets).
             for ((part, patch) in sheetPatches) {
                 if (!patch.hasCellWork && patch.comments.isEmpty() && patch.pictures.isEmpty()) continue
-                if (patch.edits.isNotEmpty() || patch.formulaCaches.isNotEmpty() || patch.rowOps.isNotEmpty()) hasValueOrFormulaEdits = true
+                if (patch.edits.isNotEmpty() || patch.formulaCaches.isNotEmpty() || patch.formulaTexts.isNotEmpty() || patch.rowOps.isNotEmpty()) hasValueOrFormulaEdits = true
 
                 // Comments, threaded comments and their VML note shapes follow row ops, then take the comment edits.
                 var legacyRelId: String? = null
@@ -210,7 +212,7 @@ internal object XlsxSheetPatcher {
 
             if (hasValueOrFormulaEdits) {
                 // 2. Force full recalculation on open in workbook.xml.
-                pkg.bytes(mainPart)?.let { wbBytes ->
+                (modified[mainPart] ?: pkg.bytes(mainPart))?.let { wbBytes ->
                     modified[mainPart] = setFullCalcOnLoad(wbBytes)
                 }
 
@@ -243,6 +245,14 @@ internal object XlsxSheetPatcher {
         "oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes",
         "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst",
     )
+
+    /** Gives the workbook's defined names new text; null leaves one as it is. */
+    internal fun setNames(wbBytes: ByteArray, texts: List<String?>): ByteArray {
+        val doc = XmlDom.parse(wbBytes)
+        val names = XmlDom.firstChild(doc.documentElement, "definedNames") ?: return wbBytes
+        XmlDom.childElements(names, "definedName").forEachIndexed { i, e -> texts.getOrNull(i)?.let { e.textContent = it } }
+        return XmlDom.serialize(doc)
+    }
 
     internal fun setFullCalcOnLoad(wbBytes: ByteArray): ByteArray {
         val doc = XmlDom.parse(wbBytes)
@@ -303,7 +313,7 @@ internal object XlsxSheetPatcher {
                     val body = fEl.textContent.orEmpty()
                     if (si.isNotEmpty() && ref.isNotEmpty() && body.isNotEmpty()) {
                         masters[si] = SharedMaster(cr, cc, body)
-                        if (cellKey(cr, cc) in patch.edits) brokenGroups.add(si)
+                        if (cellKey(cr, cc) in patch.edits || patch.formulaTexts.isNotEmpty()) brokenGroups.add(si)
                     }
                 }
             }
@@ -330,6 +340,18 @@ internal object XlsxSheetPatcher {
                     fEl.textContent = expanded
                     if (needsXmlSpacePreserve(expanded)) XmlDom.setXmlSpacePreserve(fEl)
                 }
+            }
+        }
+
+        // References moved in formulas that were not edited: only their text changes.
+        for ((rIdx, keys) in patch.formulaTexts.keys.groupBy { keyRow(it) }) {
+            val cells = indexRowCells(rowElements[rIdx] ?: continue, rIdx)
+            for (k in keys) {
+                val fEl = cells[keyCol(k)]?.let { XmlDom.firstChild(it, "f") } ?: continue
+                val text = patch.formulaTexts.getValue(k)
+                if (fEl.getAttribute("t") == "shared") for (a in listOf("t", "si", "ref")) fEl.removeAttribute(a)
+                fEl.textContent = text
+                if (needsXmlSpacePreserve(text)) XmlDom.setXmlSpacePreserve(fEl)
             }
         }
 
@@ -526,6 +548,10 @@ internal object XlsxSheetPatcher {
                 nextCol = cc + 1
                 if (newRow != rIdx) cEl.setAttribute("r", cellRef(newRow, cc))
                 val fEl = XmlDom.firstChild(cEl, "f") ?: continue
+                if (fEl.getAttribute("t") == "array") {
+                    SheetBuilder.parseRange(fEl.getAttribute("ref"))?.let { shiftRangeRows(it, op.at, op.delta) }
+                        ?.let { fEl.setAttribute("ref", formatRange(it)) }
+                }
                 val body = fEl.textContent.orEmpty()
                 if (body.isNotEmpty()) {
                     val shifted = FormulaShifter.shift("=$body", isRow = true, at = op.at, delta = op.delta).removePrefix("=")
@@ -1082,18 +1108,47 @@ internal object XlsxSheetPatcher {
         if (expand) {
             val expr = masters[sharedSi]?.let { FormulaShifter.offsetRelative(it.expr, row - it.row, col - it.col) }
             if (expr != null) {
-                writeStreamCell(w, ref, attrs, XlsxCellValue.Formula(expr, if (cacheUpdate.first) cacheUpdate.second else null))
+                val old = formulaElement(rawXml)
+                if (cacheUpdate.first || old == null) {
+                    writeStreamCell(w, ref, attrs, XlsxCellValue.Formula(expr, cacheUpdate.second))
+                } else {
+                    // Its value still holds.
+                    w.write(rawXml, 0, old.first)
+                    writeFormula(w, expr)
+                    w.write(rawXml, old.last + 1, rawXml.length - old.last - 1)
+                }
                 return
             }
         }
         if (cacheUpdate.first && formulaText != null) {
-            writeStreamCell(w, ref, attrs, XlsxCellValue.Formula(formulaText, cacheUpdate.second))
+            // The formula stays as it is: shared by other cells, or an array's.
+            val element = formulaElement(rawXml)
+            writeStreamCell(w, ref, attrs, XlsxCellValue.Formula(formulaText, cacheUpdate.second), element?.let { rawXml.substring(it) })
             return
         }
         w.write(rawXml)
     }
 
-    private fun writeStreamCell(w: BufferedWriter, ref: String, origAttrs: List<Pair<String, String>>, edit: XlsxCellValue) {
+    private val FORMULA_START = Regex("""<((?:[\w.-]+:)?)f(?=[\s>])""")
+
+    /** Where the formula is in the XML of a cell as [appendStartTag] writes it, always with an end tag. */
+    private fun formulaElement(cellXml: String): IntRange? {
+        val start = FORMULA_START.find(cellXml) ?: return null
+        val endTag = "</${start.groupValues[1]}f>"
+        val end = cellXml.indexOf(endTag, start.range.first)
+        return if (end < 0) null else start.range.first until end + endTag.length
+    }
+
+    private fun writeFormula(w: BufferedWriter, expr: String) {
+        w.write("<f")
+        if (needsXmlSpacePreserve(expr)) w.write(" xml:space=\"preserve\"")
+        w.write('>'.code)
+        writeXmlText(w, expr)
+        w.write("</f>")
+    }
+
+    /** With [formulaXml], that is written for the formula of [edit]. */
+    private fun writeStreamCell(w: BufferedWriter, ref: String, origAttrs: List<Pair<String, String>>, edit: XlsxCellValue, formulaXml: String? = null) {
         w.write("<c r=\"")
         w.write(ref)
         w.write('"'.code)
@@ -1129,11 +1184,8 @@ internal object XlsxSheetPatcher {
                     w.write(" t=\""); w.write(tAttr); w.write('"'.code)
                 }
                 val expr = edit.expr.removePrefix("=")
-                w.write("><f")
-                if (needsXmlSpacePreserve(expr)) w.write(" xml:space=\"preserve\"")
                 w.write('>'.code)
-                writeXmlText(w, expr)
-                w.write("</f>")
+                if (formulaXml != null) w.write(formulaXml) else writeFormula(w, expr)
                 when (val cv = edit.cached) {
                     null -> Unit
                     is CachedValue.Num -> { w.write("<v>"); w.write(formatXmlNumber(cv.value)); w.write("</v>") }

@@ -182,6 +182,24 @@ OfficePasswordDialog(edit, onDismiss = { … })   // hộp thoại có sẵn, d�
 Hoàn tác không đổi lại mật khẩu. CSV và TSV không đặt được mật khẩu. Trong lúc sửa, bản đã giải mã nằm trong thư mục cache riêng của
 app và được xoá khi đóng tệp; nếu app bị tắt đột ngột thì bản này có thể còn lại trong cache.
 
+### Tính công thức khi sửa XLSX
+
+Sau mỗi lần sửa, chỉ những công thức phụ thuộc vào ô vừa đổi (trực tiếp hay qua ô khác, kể cả ở sheet khác và sheet ẩn) được
+tính lại, theo đúng thứ tự; kết quả hiện ngay trên lưới và được ghi vào tệp khi lưu. Các ô còn lại giữ giá trị của tệp.
+Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
+
+- Tham chiếu sang sheet khác (`'Tháng 1'!A1`), cả cột/hàng, tên vùng của cả tệp hoặc của riêng một sheet, công thức mảng nằm trong một ô.
+  Thêm hoặc xoá hàng thì tham chiếu ở mọi sheet và trong tên vùng dời theo.
+- Hàm: điều kiện (IF, IFS, SWITCH, IFERROR, IFNA, AND, OR…), tổng hợp (SUM, AVERAGE, COUNT, SUBTOTAL, SUMPRODUCT, STDEV, RANK…),
+  theo điều kiện (SUMIF(S), COUNTIF(S), AVERAGEIF(S), MAXIFS, MINIFS), tra cứu (VLOOKUP, HLOOKUP, XLOOKUP, LOOKUP, INDEX, MATCH, CHOOSE),
+  làm tròn và toán (ROUND, ROUNDUP, ROUNDDOWN, MOD…), chữ (LEFT, MID, SUBSTITUTE, TEXT, CONCAT, TEXTJOIN…), ngày giờ (DATE, YEAR,
+  EDATE, DATEDIF, NETWORKDAYS…), PMT, PV, FV. TODAY, NOW, RAND, RANDBETWEEN được tính lại sau mỗi lần sửa nội dung ô.
+- Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`. Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);
+  tệp bật tính lặp thì giữ giá trị cũ.
+- Công thức chưa tính được (hàm khác như OFFSET, INDIRECT, IRR; bảng có cấu trúc; tệp khác; công thức mảng nhiều ô) được giữ nguyên.
+  Nếu có ô nó dùng đã đổi thì lưới vẫn hiện giá trị cũ, còn giá trị lưu trong tệp bị bỏ để Excel tính lại.
+- Công thức gõ dở (thiếu ngoặc, thiếu vế) được lưu thành chữ.
+
 ### Tệp DOC, XLS, PPT cũ
 
 Tệp cũ được sửa trên một bản sao `.docx`, `.xlsx` hoặc `.pptx`; tệp gốc không bao giờ bị ghi. Khi `edit.enabled` bật lên
@@ -297,7 +315,7 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 
 Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
-hình vẽ trong XLS, tính lại công thức (dùng giá trị đã lưu trong tệp), mật khẩu kiểu XOR cũ của DOC/XLS và kiểu Standard của Office 2007, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
+hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), mật khẩu kiểu XOR cũ của DOC/XLS và kiểu Standard của Office 2007, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại
 từ đầu mỗi trang hoặc mỗi phần, endnote đặt cuối mỗi phần thay vì cuối tài liệu, kiểu số chú thích tự chọn trong tệp DOC

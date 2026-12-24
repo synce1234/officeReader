@@ -1,0 +1,822 @@
+package com.officeviewer.internal.formula
+
+import com.officeviewer.internal.NumberFormatter
+import com.officeviewer.internal.formula.FormulaError.DIV0
+import com.officeviewer.internal.formula.FormulaError.NA
+import com.officeviewer.internal.formula.FormulaError.NUM
+import com.officeviewer.internal.formula.FormulaError.REF
+import com.officeviewer.internal.formula.FormulaError.VALUE
+import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sqrt
+import kotlin.math.truncate
+import kotlin.random.Random
+
+/** Excel's functions, as far as they are supported. */
+internal object FormulaFunctions {
+    private const val MANY = 255
+
+    /** Functions of single values, which take arrays cell by cell. */
+    private val SINGLE = mapOf(
+        "ABS" to 1..1, "INT" to 1..1, "SIGN" to 1..1, "SQRT" to 1..1, "EXP" to 1..1, "LN" to 1..1, "LOG" to 1..2, "LOG10" to 1..1,
+        "POWER" to 2..2, "MOD" to 2..2, "QUOTIENT" to 2..2, "ROUND" to 2..2, "ROUNDUP" to 2..2, "ROUNDDOWN" to 2..2, "TRUNC" to 1..2,
+        "CEILING" to 2..2, "FLOOR" to 2..2, "MROUND" to 2..2, "EVEN" to 1..1, "ODD" to 1..1, "FACT" to 1..1, "PI" to 0..0,
+        "SIN" to 1..1, "COS" to 1..1, "TAN" to 1..1, "ASIN" to 1..1, "ACOS" to 1..1, "ATAN" to 1..1, "RADIANS" to 1..1, "DEGREES" to 1..1,
+        "RAND" to 0..0, "RANDBETWEEN" to 2..2,
+        "LEN" to 1..1, "TRIM" to 1..1, "LOWER" to 1..1, "UPPER" to 1..1, "PROPER" to 1..1, "LEFT" to 1..2, "RIGHT" to 1..2, "MID" to 3..3,
+        "SEARCH" to 2..3, "FIND" to 2..3, "SUBSTITUTE" to 3..4, "REPLACE" to 4..4, "REPT" to 2..2, "EXACT" to 2..2, "TEXT" to 2..2,
+        "VALUE" to 1..1, "CHAR" to 1..1, "CODE" to 1..1, "CLEAN" to 1..1, "T" to 1..1, "N" to 1..1,
+        "TODAY" to 0..0, "NOW" to 0..0, "DATE" to 3..3, "TIME" to 3..3, "YEAR" to 1..1, "MONTH" to 1..1, "DAY" to 1..1,
+        "HOUR" to 1..1, "MINUTE" to 1..1, "SECOND" to 1..1, "WEEKDAY" to 1..2, "EDATE" to 2..2, "EOMONTH" to 2..2, "DAYS" to 2..2, "DATEDIF" to 3..3,
+        "ISEVEN" to 1..1, "ISODD" to 1..1, "NOT" to 1..1, "TRUE" to 0..0, "FALSE" to 0..0, "NA" to 0..0,
+        "PMT" to 3..5, "PV" to 3..5, "FV" to 3..5,
+    )
+
+    /** Of [SINGLE]'s kind, but told of errors too. */
+    private val TESTS = mapOf(
+        "ISBLANK" to 1..1, "ISNUMBER" to 1..1, "ISTEXT" to 1..1, "ISNONTEXT" to 1..1, "ISLOGICAL" to 1..1, "ISERROR" to 1..1, "ISERR" to 1..1,
+        "ISNA" to 1..1, "IFERROR" to 2..2, "IFNA" to 2..2,
+    )
+
+    private val OTHERS = mapOf(
+        "IF" to 1..3, "IFS" to 2..MANY, "SWITCH" to 3..MANY, "CHOOSE" to 2..MANY, "AND" to 1..MANY, "OR" to 1..MANY, "XOR" to 1..MANY,
+        "SUM" to 1..MANY, "PRODUCT" to 1..MANY, "SUMSQ" to 1..MANY, "AVERAGE" to 1..MANY, "MIN" to 1..MANY, "MAX" to 1..MANY,
+        "COUNT" to 1..MANY, "COUNTA" to 1..MANY, "COUNTBLANK" to 1..1, "MEDIAN" to 1..MANY,
+        "STDEV" to 1..MANY, "STDEV.S" to 1..MANY, "STDEVP" to 1..MANY, "STDEV.P" to 1..MANY, "VAR" to 1..MANY, "VAR.S" to 1..MANY,
+        "VARP" to 1..MANY, "VAR.P" to 1..MANY, "LARGE" to 2..2, "SMALL" to 2..2, "RANK" to 2..3, "RANK.EQ" to 2..3,
+        "SUBTOTAL" to 2..MANY, "SUMPRODUCT" to 1..MANY,
+        "COUNTIF" to 2..2, "COUNTIFS" to 2..MANY, "SUMIF" to 2..3, "SUMIFS" to 3..MANY, "AVERAGEIF" to 2..3, "AVERAGEIFS" to 3..MANY,
+        "MAXIFS" to 3..MANY, "MINIFS" to 3..MANY,
+        "VLOOKUP" to 3..4, "HLOOKUP" to 3..4, "LOOKUP" to 2..3, "XLOOKUP" to 3..6, "INDEX" to 2..3, "MATCH" to 2..3,
+        "ROW" to 0..1, "COLUMN" to 0..1, "ROWS" to 1..1, "COLUMNS" to 1..1,
+        "CONCAT" to 1..MANY, "CONCATENATE" to 1..MANY, "TEXTJOIN" to 3..MANY, "NETWORKDAYS" to 2..3, "WORKDAY" to 2..3,
+    )
+
+    /** How many arguments each function takes. */
+    val ARGUMENTS: Map<String, IntRange> = SINGLE + TESTS + OTHERS
+
+    /** Excel's other functions, to tell them from words that are none. */
+    val NOT_SUPPORTED: Set<String> = (
+        "OFFSET INDIRECT ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS TRANSPOSE FILTER SORT SORTBY " +
+            "UNIQUE SEQUENCE RANDARRAY LET LAMBDA MAP REDUCE SCAN BYROW BYCOL MAKEARRAY XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
+            "FORECAST FORECAST.LINEAR SLOPE INTERCEPT CORREL RSQ PEARSON COVAR COVARIANCE.P COVARIANCE.S PERCENTILE PERCENTILE.INC PERCENTILE.EXC " +
+            "QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTRANK MODE MODE.SNGL MODE.MULT AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA AVEDEV DEVSQ " +
+            "GEOMEAN HARMEAN TRIMMEAN KURT SKEW RANK.AVG NORMDIST NORMINV NORMSDIST NORMSINV NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV " +
+            "STANDARDIZE TDIST TINV TTEST T.DIST T.INV T.TEST CHIDIST CHIINV CHITEST CHISQ.TEST FDIST FINV FTEST F.TEST ZTEST Z.TEST BINOMDIST " +
+            "BINOM.DIST POISSON POISSON.DIST EXPONDIST EXPON.DIST CONFIDENCE CONFIDENCE.NORM CONFIDENCE.T PROB PERMUT PERMUTATIONA COMBIN COMBINA " +
+            "GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM " +
+            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH NPV XNPV IRR XIRR MIRR NPER RATE IPMT PPMT CUMIPMT CUMPRINC " +
+            "SLN SYD DB DDB VDB EFFECT NOMINAL PDURATION RRI PRICE YIELD DISC ACCRINT DURATION TBILLPRICE DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
+            "DAYS360 YEARFRAC NETWORKDAYS.INTL WORKDAY.INTL NUMBERVALUE DOLLAR FIXED UNICHAR UNICODE ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
+            "MIDB FINDB SEARCHB TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL TAKE DROP EXPAND CHOOSECOLS CHOOSEROWS WRAPROWS WRAPCOLS " +
+            "DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML " +
+            "ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR " +
+            "BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN"
+        ).split(' ').toHashSet()
+
+    fun call(name: String, args: List<Formula.Node>, at: FormulaPlace): Any? {
+        if (name in SINGLE) {
+            return Values.each(args.map { it.eval(at) }, at) { values ->
+                values.forEach { Values.checked(it) }
+                Single(values, at).call(name)
+            }
+        }
+        return when (name) {
+            "IFERROR", "IFNA" -> Values.each(listOf(args[0].eval(at)), at) { (v) ->
+                val bad = if (name == "IFNA") v == NA else v is FormulaError
+                if (bad) Values.scalar(args[1].eval(at), at) else v
+            }
+            in TESTS -> Values.each(listOf(args[0].eval(at)), at) { (v) ->
+                when (name) {
+                    "ISBLANK" -> v == null
+                    "ISNUMBER" -> v is Double
+                    "ISTEXT" -> v is String
+                    "ISNONTEXT" -> v !is String
+                    "ISLOGICAL" -> v is Boolean
+                    "ISERR" -> v is FormulaError && v != NA
+                    "ISNA" -> v == NA
+                    else -> v is FormulaError
+                }
+            }
+            else -> Other(args, at).call(name)
+        }
+    }
+
+    // ------------------------------------------------------------------ functions of single values
+
+    private class Single(private val v: List<Any?>, private val at: FormulaPlace) {
+        private fun n(i: Int) = Values.number(v[i])
+        private fun n(i: Int, default: Double) = if (i < v.size) n(i) else default
+        private fun s(i: Int) = Values.text(v[i])
+        private fun whole(i: Int) = truncate(n(i))
+        private fun count(i: Int, default: Double = 1.0): Int = truncate(n(i, default)).also { if (it < 0) throw Fail(VALUE) }.coerceAtMost(40_000.0).toInt()
+        private val dates = FormulaDates(at.run.date1904)
+
+        fun call(name: String): Any? = when (name) {
+            "ABS" -> abs(n(0))
+            "INT" -> floor(n(0))
+            "SIGN" -> Math.signum(n(0))
+            "SQRT" -> if (n(0) < 0) throw Fail(NUM) else sqrt(n(0))
+            "EXP" -> Math.exp(n(0))
+            "LN" -> log(n(0))
+            "LOG10" -> if (n(0) <= 0) throw Fail(NUM) else Math.log10(n(0))
+            "LOG" -> {
+                val base = n(1, 10.0)
+                if (base == 10.0) (if (n(0) <= 0) throw Fail(NUM) else Math.log10(n(0))) else log(n(0)) / log(base).also { if (it == 0.0) throw Fail(DIV0) }
+            }
+            "POWER" -> Values.power(n(0), n(1))
+            "MOD" -> n(1).let { d -> if (d == 0.0) throw Fail(DIV0) else n(0) - d * floor(n(0) / d) }
+            "QUOTIENT" -> if (n(1) == 0.0) throw Fail(DIV0) else truncate(n(0) / n(1))
+            "ROUND" -> round(n(0), n(1), RoundingMode.HALF_UP)
+            "ROUNDUP" -> round(n(0), n(1), RoundingMode.UP)
+            "ROUNDDOWN" -> round(n(0), n(1), RoundingMode.DOWN)
+            "TRUNC" -> round(n(0), n(1, 0.0), RoundingMode.DOWN)
+            "CEILING", "FLOOR" -> {
+                val x = n(0)
+                val step = n(1)
+                if (x == 0.0) 0.0
+                else if (step == 0.0) (if (name == "FLOOR") throw Fail(DIV0) else 0.0)
+                else if (x > 0 && step < 0) throw Fail(NUM)
+                else steps(x / step).let { if ((name == "CEILING")) ceil(it) else floor(it) } * step
+            }
+            "MROUND" -> {
+                val step = n(1)
+                if (step == 0.0 || n(0) == 0.0) 0.0 else if (n(0) * step < 0) throw Fail(NUM) else floor(steps(n(0) / step) + 0.5) * step
+            }
+            "EVEN" -> Math.signum(n(0)) * ceil(abs(n(0)) / 2) * 2
+            "ODD" -> if (n(0) == 0.0) 1.0 else Math.signum(n(0)) * (ceil((abs(n(0)) + 1) / 2) * 2 - 1)
+            "FACT" -> if (n(0) < 0 || n(0) >= 171) throw Fail(NUM) else (1..whole(0).toInt()).fold(1.0) { a, b -> a * b }
+            "PI" -> Math.PI
+            "SIN" -> Math.sin(n(0))
+            "COS" -> Math.cos(n(0))
+            "TAN" -> Math.tan(n(0))
+            "ASIN" -> Math.asin(n(0))
+            "ACOS" -> Math.acos(n(0))
+            "ATAN" -> Math.atan(n(0))
+            "RADIANS" -> n(0) / 180 * Math.PI
+            "DEGREES" -> n(0) / Math.PI * 180
+            "RAND" -> Random.nextDouble()
+            "RANDBETWEEN" -> {
+                val lo = ceil(n(0))
+                val hi = floor(n(1))
+                if (lo > hi) throw Fail(NUM) else lo + floor(Random.nextDouble() * (hi - lo + 1))
+            }
+
+            "LEN" -> s(0).length.toDouble()
+            "TRIM" -> s(0).trim(' ').replace(SPACES, " ")
+            "LOWER" -> s(0).lowercase()
+            "UPPER" -> s(0).uppercase()
+            "PROPER" -> {
+                var inWord = false
+                buildString { for (c in s(0)) { append(if (inWord) c.lowercaseChar() else c.uppercaseChar()); inWord = c.isLetter() } }
+            }
+            "LEFT" -> s(0).take(count(1))
+            "RIGHT" -> s(0).takeLast(count(1))
+            "MID" -> if (n(1) < 1) throw Fail(VALUE) else s(0).drop(count(1) - 1).take(count(2))
+            "SEARCH", "FIND" -> {
+                val within = s(1)
+                val from = count(2)
+                if (from < 1 || from > within.length + 1) throw Fail(VALUE)
+                val i = if (name == "FIND") within.indexOf(s(0), from - 1) else Criteria.search(s(0), within, from - 1)
+                if (i < 0) throw Fail(VALUE) else i + 1.0
+            }
+            "SUBSTITUTE" -> substitute()
+            "REPLACE" -> {
+                val t = s(0)
+                val from = (count(1) - 1).also { if (it < 0) throw Fail(VALUE) }.coerceAtMost(t.length)
+                t.substring(0, from) + s(3) + t.drop(from + count(2))
+            }
+            "REPT" -> if (s(0).length.toLong() * count(1) > 32_767) throw Fail(VALUE) else s(0).repeat(count(1))
+            "EXACT" -> s(0) == s(1)
+            "TEXT" -> {
+                val x = v[0]
+                val number = if (x is String) Values.parse(x) else if (x is Boolean) null else Values.number(x)
+                when {
+                    s(1).isEmpty() -> ""
+                    number == null -> if (x is String) NumberFormatter.formatText(x, s(1)) else s(0)
+                    else -> NumberFormatter.format(number, s(1), at.run.date1904).text
+                }
+            }
+            "VALUE" -> if (v[0] is Boolean) throw Fail(VALUE) else n(0)
+            "CHAR" -> if (whole(0) !in 1.0..255.0) throw Fail(VALUE) else String(byteArrayOf(whole(0).toInt().toByte()), WINDOWS)
+            "CODE" -> if (s(0).isEmpty()) throw Fail(VALUE) else (s(0).take(1).toByteArray(WINDOWS)[0].toInt() and 0xFF).toDouble()
+            "CLEAN" -> s(0).filter { it >= ' ' }
+            "T" -> v[0] as? String ?: ""
+            "N" -> if (v[0] is String) 0.0 else n(0)
+
+            "TODAY" -> floor(at.run.now)
+            "NOW" -> at.run.now
+            "DATE" -> dates.serial(whole(0).let { if (it in 0.0..1899.0) it + 1900 else it }, whole(1), whole(2))
+            "TIME" -> ((whole(0) * 3600 + whole(1) * 60 + whole(2)) / 86_400).let { if (it < 0) throw Fail(NUM) else it - floor(it) }
+            "YEAR" -> dates.civil(n(0))[0].toDouble()
+            "MONTH" -> dates.civil(n(0))[1].toDouble()
+            "DAY" -> dates.civil(n(0))[2].toDouble()
+            "HOUR" -> floor(seconds() / 3600)
+            "MINUTE" -> floor(seconds() / 60) % 60
+            "SECOND" -> seconds() % 60
+            "WEEKDAY" -> {
+                val day = dates.weekday(n(0)) // 0 for Sunday
+                when (val type = truncate(n(1, 1.0)).toInt()) {
+                    1 -> day + 1.0
+                    2 -> (day + 6) % 7 + 1.0
+                    3 -> (day + 6) % 7 + 0.0
+                    in 11..17 -> (day + 17 - type) % 7 + 1.0
+                    else -> throw Fail(NUM)
+                }
+            }
+            "EDATE", "EOMONTH" -> {
+                val (y, m, d) = dates.civil(n(0))
+                val month = m + whole(1)
+                if (name == "EOMONTH") dates.serial(y.toDouble(), month + 1, 0.0)
+                else min(dates.serial(y.toDouble(), month, d.toDouble()), dates.serial(y.toDouble(), month + 1, 0.0))
+            }
+            "DAYS" -> whole(0) - whole(1)
+            "DATEDIF" -> dates.between(n(0), n(1), s(2))
+
+            "ISEVEN" -> whole(0) % 2 == 0.0
+            "ISODD" -> whole(0) % 2 != 0.0
+            "NOT" -> !Values.truth(v[0])
+            "TRUE" -> true
+            "FALSE" -> false
+            "NA" -> NA
+
+            "PMT", "PV", "FV" -> {
+                val rate = n(0)
+                val periods = n(1)
+                val a = n(2)
+                val b = n(3, 0.0)
+                val early = if (n(4, 0.0) != 0.0) 1 + rate else 1.0
+                val growth = (1 + rate).pow(periods)
+                // What one unit paid each period comes to.
+                val each = if (rate == 0.0) periods else early * (growth - 1) / rate
+                when (name) {
+                    "PMT" -> if (each == 0.0) throw Fail(NUM) else -(a * growth + b) / each
+                    "PV" -> -(b + a * each) / growth
+                    else -> -(b * growth + a * each)
+                }
+            }
+            else -> throw NoValue()
+        }
+
+        private fun log(x: Double) = if (x <= 0) throw Fail(NUM) else Math.log(x)
+
+        /** Seconds into the day. */
+        private fun seconds(): Double {
+            if (n(0) < 0) throw Fail(NUM)
+            return Math.rint((n(0) - floor(n(0))) * 86_400) % 86_400
+        }
+
+        /** A number of steps, whole when it is so but for rounding. */
+        private fun steps(x: Double) = Math.rint(x).let { if (abs(x - it) < 1e-9) it else x }
+
+        private fun round(x: Double, digits: Double, mode: RoundingMode): Double {
+            if (x == 0.0 || x.isNaN() || x.isInfinite()) return x
+            val d = truncate(digits).coerceIn(-400.0, 400.0).toInt()
+            return BigDecimal(x).round(MathContext(15)).setScale(d, mode).toDouble()
+        }
+
+        private fun substitute(): String {
+            val t = s(0)
+            val old = s(1)
+            if (old.isEmpty()) return t
+            if (v.size < 4) return t.replace(old, s(2))
+            val nth = count(3).also { if (it < 1) throw Fail(VALUE) }
+            var i = -1
+            repeat(nth) {
+                i = t.indexOf(old, if (i < 0) 0 else i + old.length)
+                if (i < 0) return t
+            }
+            return t.substring(0, i) + s(2) + t.substring(i + old.length)
+        }
+    }
+
+    // ------------------------------------------------------------------ functions of ranges, and those that choose
+
+    private class Other(private val args: List<Formula.Node>, private val at: FormulaPlace) {
+        private fun raw(i: Int): Any? = args[i].eval(at)
+        private fun v(i: Int): Any? = Values.checked(Values.scalar(raw(i), at))
+        private fun n(i: Int) = Values.number(v(i))
+        private fun grid(i: Int): Grid = when (val x = Values.checked(raw(i))) {
+            is Grid -> x
+            else -> ArrayGrid(1, 1, 1, 1, arrayOf(x))
+        }
+        private fun cells(i: Int): AreaGrid = Values.checked(raw(i)) as? AreaGrid ?: throw Fail(VALUE)
+
+        /** Works with whole ranges in the arguments, as few functions do. */
+        private inline fun <T> arrays(block: () -> T): T {
+            val before = at.arrays
+            at.arrays = true
+            try {
+                return block()
+            } finally {
+                at.arrays = before
+            }
+        }
+
+        fun call(name: String): Any? = when (name) {
+            "IF" -> {
+                val test = raw(0)
+                if (at.arrays && test is Grid && (test.rows > 1 || test.cols > 1)) {
+                    Values.each(listOf(test, if (args.size > 1) raw(1) else true, if (args.size > 2) raw(2) else false), at) { (c, a, b) -> if (Values.truth(c)) a else b }
+                } else if (Values.truth(Values.scalar(test, at))) {
+                    if (args.size > 1) raw(1) else true
+                } else {
+                    if (args.size > 2) raw(2) else false
+                }
+            }
+            "IFS" -> {
+                val hit = (0 until args.size - 1 step 2).firstOrNull { Values.truth(v(it)) }
+                if (hit == null) NA else raw(hit + 1)
+            }
+            "SWITCH" -> {
+                val x = v(0)
+                val hit = (1 until args.size - 1 step 2).firstOrNull { i -> v(i).let { (it == null || x == null || it.javaClass == x.javaClass) && Values.compare(x, it) == 0 } }
+                if (hit != null) raw(hit + 1) else if (args.size % 2 == 0) raw(args.size - 1) else NA
+            }
+            "CHOOSE" -> n(0).let { if (it < 1 || it >= args.size) VALUE else raw(it.toInt()) }
+            "AND", "OR", "XOR" -> {
+                var trues = 0
+                var count = 0
+                values { x, inRange ->
+                    if (x is FormulaError) throw Fail(x)
+                    if (!(inRange && (x == null || x is String))) {
+                        count++
+                        if (Values.truth(x)) trues++
+                    }
+                }
+                if (count == 0) VALUE else when (name) {
+                    "AND" -> trues == count
+                    "OR" -> trues > 0
+                    else -> trues % 2 == 1
+                }
+            }
+
+            "COUNT", "COUNTA" -> {
+                var k = 0
+                values { x, inRange -> if (if (name == "COUNTA") x != null || !inRange else x is Double || (!inRange && (x is Boolean || x is String && Values.parse(x) != null))) k++ }
+                k.toDouble()
+            }
+            "COUNTBLANK" -> {
+                val g = cells(0)
+                var k = 0L
+                visit(g) { if (it == null || it == "") k++ }
+                (k + g.rows.toLong() * g.cols - g.usedRows.toLong() * g.usedCols).toDouble()
+            }
+            "SUBTOTAL" -> subtotal()
+            "SUMPRODUCT" -> arrays {
+                val grids = args.indices.map { grid(it) }
+                if (grids.any { it.rows != grids[0].rows || it.cols != grids[0].cols }) throw Fail(VALUE)
+                var sum = 0.0
+                for (r in 0 until grids.minOf { it.usedRows }) for (c in 0 until grids.minOf { it.usedCols }) {
+                    var p = 1.0
+                    for (g in grids) p *= Values.checked(g.get(r, c)) as? Double ?: 0.0
+                    sum += p
+                }
+                sum
+            }
+            "LARGE", "SMALL" -> {
+                val list = numbers(0..0).sorted()
+                val k = ceil(n(1)).toInt()
+                if (k !in 1..list.size) NUM else list[if (name == "SMALL") k - 1 else list.size - k]
+            }
+            "RANK", "RANK.EQ" -> {
+                val x = n(0)
+                val list = numbers(1..1)
+                val up = args.size > 2 && n(2) != 0.0
+                if (x !in list) NA else list.count { if (up) it < x else it > x } + 1.0
+            }
+
+            "COUNTIF", "COUNTIFS" -> {
+                var k = 0L
+                matching(0) { _, _, times -> k += times }
+                k.toDouble()
+            }
+            "SUMIF", "AVERAGEIF" -> summed(if (args.size > 2) cells(2) else cells(0), 0, 2, name)
+            "SUMIFS", "AVERAGEIFS", "MAXIFS", "MINIFS" -> summed(cells(0), 1, args.size, name)
+
+            "VLOOKUP", "HLOOKUP" -> {
+                val down = name == "VLOOKUP"
+                val x = v(0)
+                val g = grid(1)
+                val k = truncate(n(2)).toInt()
+                if (k < 1) throw Fail(VALUE)
+                if (k > (if (down) g.cols else g.rows)) throw Fail(REF)
+                val exact = args.size > 3 && !Values.truth(v(3))
+                val line = Line(g, down, 0)
+                val i = if (exact) exactly(x, line, wild = true) else upTo(x, line)
+                if (i < 0) NA else if (down) g.get(i, k - 1) else g.get(k - 1, i)
+            }
+            "MATCH" -> {
+                val x = v(0)
+                val g = arrays { grid(1) }
+                if (g.rows > 1 && g.cols > 1) throw Fail(NA)
+                val line = Line(g, g.cols == 1, 0)
+                val type = if (args.size > 2) n(2) else 1.0
+                val i = if (type == 0.0) exactly(x, line, wild = true) else if (type > 0) upTo(x, line) else downTo(x, line)
+                if (i < 0) NA else i + 1.0
+            }
+            "LOOKUP" -> {
+                val x = v(0)
+                val g = arrays { grid(1) }
+                val down = g.rows >= g.cols
+                val i = upTo(x, Line(g, down, 0))
+                if (i < 0) NA else if (args.size > 2) arrays { grid(2) }.let { r -> if (r.cols == 1) r.get(i, 0) else r.get(0, i) }
+                else if (down) g.get(i, g.cols - 1) else g.get(g.rows - 1, i)
+            }
+            "XLOOKUP" -> xlookup()
+            "INDEX" -> index()
+            "ROW", "COLUMN" -> {
+                val a = if (args.isEmpty()) null else cells(0).area
+                if (a != null && !a.single && at.arrays) throw NoValue()
+                if (name == "ROW") (a?.r0 ?: at.row) + 1.0 else (a?.c0 ?: at.col) + 1.0
+            }
+            "ROWS" -> grid(0).rows.toDouble()
+            "COLUMNS" -> grid(0).cols.toDouble()
+
+            "CONCATENATE" -> args.indices.joinToString("") { Values.text(v(it)) }
+            "CONCAT" -> buildString { values { x, _ -> append(Values.text(x)) } }.also { if (it.length > 32_767) throw Fail(VALUE) }
+            "TEXTJOIN" -> {
+                val by = Values.text(v(0))
+                val skip = Values.truth(v(1))
+                val parts = ArrayList<String>()
+                values(2) { x, _ -> Values.text(x).let { if (!skip || it.isNotEmpty()) parts.add(it) } }
+                parts.joinToString(by).also { if (it.length > 32_767) throw Fail(VALUE) }
+            }
+            "NETWORKDAYS", "WORKDAY" -> {
+                val dates = FormulaDates(at.run.date1904)
+                val off = if (args.size > 2) numbers(2..2).map { floor(it) }.toHashSet() else emptySet()
+                fun works(day: Double) = dates.weekday(day) in 1..5 && day !in off
+                val from = floor(n(0))
+                val to = truncate(n(1))
+                if (from < 0 || abs(if (name == "WORKDAY") to else to - from) > 200_000) throw Fail(NUM)
+                if (name == "NETWORKDAYS") {
+                    var k = 0
+                    var d = min(from, to)
+                    while (d <= max(from, to)) if (works(d++)) k++
+                    if (to < from) -k.toDouble() else k.toDouble()
+                } else {
+                    var d = from
+                    var left = abs(to)
+                    while (left > 0) {
+                        d += Math.signum(to)
+                        if (d < 0) throw Fail(NUM)
+                        if (works(d)) left--
+                    }
+                    d
+                }
+            }
+            else -> aggregate(name, numbers(args.indices))
+        }
+
+        private fun aggregate(name: String, x: List<Double>): Any = when (name) {
+            "SUM" -> x.sum()
+            "PRODUCT" -> if (x.isEmpty()) 0.0 else x.fold(1.0) { a, b -> a * b }
+            "SUMSQ" -> x.sumOf { it * it }
+            "AVERAGE" -> if (x.isEmpty()) DIV0 else x.sum() / x.size
+            "MIN" -> x.minOrNull() ?: 0.0
+            "MAX" -> x.maxOrNull() ?: 0.0
+            "MEDIAN" -> if (x.isEmpty()) NUM else x.sorted().let { (it[(it.size - 1) / 2] + it[it.size / 2]) / 2 }
+            else -> {
+                val whole = name.endsWith("P")
+                if (x.size < (if (whole) 1 else 2)) DIV0 else {
+                    val mean = x.average()
+                    val v = x.sumOf { (it - mean) * (it - mean) } / (if (whole) x.size else x.size - 1)
+                    if (name.startsWith("VAR")) v else sqrt(v)
+                }
+            }
+        }
+
+        /** Hands over all values in the arguments from [first] on, and whether each is from a range. */
+        private inline fun values(first: Int = 0, each: (Any?, Boolean) -> Unit) {
+            for (i in first until args.size) {
+                val x = raw(i)
+                if (x is Grid) visit(x) { each(it, true) } else each(x, false)
+            }
+        }
+
+        private inline fun visit(g: Grid, each: (Any?) -> Unit) {
+            for (r in 0 until g.usedRows) for (c in 0 until g.usedCols) each(g.get(r, c))
+        }
+
+        /** The numbers in some arguments: of a range only what is a number, of a value given also what can be taken for one. */
+        private fun numbers(which: IntRange): List<Double> {
+            val out = ArrayList<Double>()
+            for (i in which) {
+                val x = raw(i)
+                if (x is Grid) visit(x) { if (it is Double) out.add(it) else if (it is FormulaError) throw Fail(it) } else out.add(Values.number(x))
+            }
+            return out
+        }
+
+        private fun subtotal(): Any {
+            val code = truncate(n(0)).toInt()
+            val name = SUBTOTALS.getOrNull((if (code > 100) code - 100 else code) - 1) ?: throw Fail(VALUE)
+            val found = ArrayList<Any?>()
+            for (i in 1 until args.size) {
+                val g = cells(i)
+                for (r in 0 until g.usedRows) {
+                    val row = g.area.r0 + r
+                    // A row hidden by a filter never counts, but one hidden by hand may, and which it is cannot be told.
+                    if (at.run.cells.isHidden(g.area.sheet, row)) if (code > 100) continue else throw NoValue()
+                    for (c in 0 until g.usedCols) {
+                        if (at.run.cells.formula(g.area.sheet, row, g.area.c0 + c)?.isSubtotal != true) found.add(g.get(r, c))
+                    }
+                }
+            }
+            if (name == "COUNTA") return found.count { it != null }.toDouble()
+            if (name == "COUNT") return found.count { it is Double }.toDouble()
+            (found.firstOrNull { it is FormulaError } as FormulaError?)?.let { throw Fail(it) }
+            return aggregate(name, found.filterIsInstance<Double>())
+        }
+
+        /** Finds the cells that meet all pairs of a range and a criterion from argument [first] on, up to [end]; blank ones past those in use come together. */
+        private inline fun matching(first: Int, end: Int = args.size, extra: Grid? = null, each: (Int, Int, Long) -> Unit) {
+            if ((end - first) % 2 != 0) throw Fail(VALUE)
+            val ranges = (first until end step 2).map { cells(it) }
+            val tests = (first until end step 2).map { Criteria(Values.scalar(raw(it + 1), at)) }
+            if (ranges.any { it.rows != ranges[0].rows || it.cols != ranges[0].cols }) throw Fail(VALUE)
+            val all = if (extra == null) ranges else ranges + extra
+            val usedRows = min(ranges[0].rows, all.maxOf { it.usedRows })
+            val usedCols = min(ranges[0].cols, all.maxOf { it.usedCols })
+            for (r in 0 until usedRows) for (c in 0 until usedCols) {
+                if (ranges.indices.all { tests[it].meets(ranges[it].get(r, c)) }) each(r, c, 1)
+            }
+            val rest = ranges[0].rows.toLong() * ranges[0].cols - usedRows.toLong() * usedCols
+            if (rest > 0 && tests.all { it.meets(null) }) each(-1, -1, rest)
+        }
+
+        private fun summed(from: AreaGrid, first: Int, end: Int, name: String): Any {
+            if (name.endsWith("IFS")) cells(first).let { if (it.rows != from.rows || it.cols != from.cols) throw Fail(VALUE) }
+            val found = ArrayList<Double>()
+            matching(first, end, from) { r, c, _ ->
+                if (r >= 0) from.get(r, c).let { if (it is Double) found.add(it) else if (it is FormulaError) throw Fail(it) }
+            }
+            return aggregate(name.removeSuffix("S").removeSuffix("IF"), found)
+        }
+
+        // -------------------------------------------------------------- lookups
+
+        /** A column, going [down], or a row of a grid. */
+        private class Line(val g: Grid, val down: Boolean, val k: Int) {
+            val used = if (down) g.usedRows else g.usedCols
+            fun get(i: Int): Any? = if (down) g.get(i, k) else g.get(k, i)
+        }
+
+        private fun same(a: Any?, b: Any?) = a != null && b != null && a.javaClass == b.javaClass
+
+        private fun exactly(x: Any?, line: Line, wild: Boolean): Int {
+            val key = key(x ?: 0.0)
+            if (wild && x is String && x.any { it == '*' || it == '?' || it == '~' }) {
+                val c = Criteria("=$x")
+                return (0 until line.used).firstOrNull { i -> line.get(i).let { it is String && c.meets(it) } } ?: -1
+            }
+            val g = line.g
+            if (g !is AreaGrid || !line.down || line.used < 16) return (0 until line.used).firstOrNull { i -> line.get(i)?.let { key(it) } == key } ?: -1
+            // Many formulas look things up in the same column.
+            val column = g.area.copy(c0 = g.area.c0 + line.k, c1 = g.area.c0 + line.k)
+            val map = at.run.lookups.getOrPut(column) {
+                HashMap<Any, Int>(line.used * 2).also { m -> for (i in 0 until line.used) line.get(i)?.let { key(it) }?.let { if (it !in m) m[it] = i } }
+            }
+            return map[key] ?: -1
+        }
+
+        private fun key(v: Any): Any = if (v is String) v.lowercase() else if (v == 0.0) 0.0 else v
+
+        /** In values going up, the last that is not above [x]. */
+        private fun upTo(x: Any?, line: Line): Int {
+            val key = x ?: 0.0
+            var found = -1
+            for (i in 0 until line.used) {
+                val y = line.get(i)
+                if (!same(y, key)) continue
+                if (Values.compare(y, key) > 0) break
+                found = i
+            }
+            return found
+        }
+
+        /** In values going down, the last that is not below [x]. */
+        private fun downTo(x: Any?, line: Line): Int {
+            val key = x ?: 0.0
+            var found = -1
+            for (i in 0 until line.used) {
+                val y = line.get(i)
+                if (!same(y, key)) continue
+                if (Values.compare(y, key) < 0) break
+                found = i
+            }
+            return found
+        }
+
+        private fun xlookup(): Any? {
+            val x = v(0)
+            val g = arrays { grid(1) }
+            if (g.rows > 1 && g.cols > 1) throw Fail(VALUE)
+            val down = g.cols == 1
+            val line = Line(g, down, 0)
+            val mode = if (args.size > 4) n(4).toInt() else 0
+            val back = args.size > 5 && n(5).toInt() in listOf(-1, -2)
+            var i = if (mode != 2 && !back) exactly(x, line, wild = false) else {
+                val c = if (mode == 2 && x is String) Criteria("=$x") else null
+                val order = if (back) (line.used - 1 downTo 0) else (0 until line.used)
+                order.firstOrNull { k -> line.get(k).let { y -> if (c != null) y is String && c.meets(y) else same(y, x ?: 0.0) && Values.compare(y, x) == 0 } } ?: -1
+            }
+            if (i < 0 && (mode == 1 || mode == -1)) {
+                // The nearest value on one side, in any order.
+                for (k in 0 until line.used) {
+                    val y = line.get(k)
+                    if (!same(y, x ?: 0.0) || Values.compare(y, x) * mode < 0) continue
+                    if (i < 0 || Values.compare(y, line.get(i)) * mode < 0) i = k
+                }
+            }
+            if (i < 0) return if (args.size > 3) raw(3) else NA
+            val r = arrays { grid(2) }
+            if ((if (down) r.rows else r.cols) != (if (down) g.rows else g.cols)) throw Fail(VALUE)
+            if (down && r.cols == 1) return r.get(i, 0)
+            if (!down && r.rows == 1) return r.get(0, i)
+            if (r !is AreaGrid) throw NoValue()
+            return if (down) r.part(i, 0, i, r.cols - 1) else r.part(0, i, r.rows - 1, i)
+        }
+
+        private fun index(): Any? {
+            val g = arrays { grid(0) }
+            var r = truncate(n(1)).toInt()
+            var c = if (args.size > 2) truncate(n(2)).toInt() else 0
+            if (args.size == 2 && g.rows == 1) {
+                c = r
+                r = 0
+            }
+            if (r < 0 || c < 0) throw Fail(VALUE)
+            if (r > g.rows || c > g.cols) throw Fail(REF)
+            if (g is AreaGrid) return g.part(max(r - 1, 0), max(c - 1, 0), if (r == 0) g.rows - 1 else r - 1, if (c == 0) g.cols - 1 else c - 1)
+            if ((r == 0 && g.rows > 1) || (c == 0 && g.cols > 1)) throw NoValue()
+            return g.get(max(r - 1, 0), max(c - 1, 0))
+        }
+    }
+
+    private val SUBTOTALS = listOf("AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV", "STDEVP", "SUM", "VAR", "VARP")
+    private val SPACES = Regex(" +")
+    private val WINDOWS = charset("windows-1252")
+}
+
+/** What COUNTIF and the like ask of a cell: a value, or text such as ">5", "<>x" or "a*". */
+internal class Criteria(criterion: Any?) {
+    private val op: String
+    private val target: Any?
+    private val pattern: Regex?
+
+    init {
+        val c = criterion ?: 0.0
+        if (c is String) {
+            op = OPS.firstOrNull { c.startsWith(it) } ?: ""
+            val rest = c.substring(op.length)
+            target = Values.parse(rest) ?: when (rest.uppercase()) {
+                "TRUE" -> true
+                "FALSE" -> false
+                else -> FormulaError.entries.firstOrNull { it.code == rest.uppercase() } ?: rest
+            }
+        } else {
+            op = ""
+            target = c
+        }
+        pattern = if (target is String && op in EQUALS && target.any { it == '*' || it == '?' || it == '~' }) pattern(target) else null
+    }
+
+    fun meets(v: Any?): Boolean = when (op) {
+        "", "=" -> equal(v)
+        "<>" -> !equal(v)
+        else -> {
+            val t = target
+            if (v == null || t == null || v is FormulaError || t is FormulaError || v.javaClass != t.javaClass) false else {
+                val c = Values.compare(v, t)
+                when (op) {
+                    "<" -> c < 0
+                    ">" -> c > 0
+                    "<=" -> c <= 0
+                    else -> c >= 0
+                }
+            }
+        }
+    }
+
+    private fun equal(v: Any?): Boolean {
+        val t = target
+        if (t == "") return if (op.isEmpty()) v == null || v == "" else v == null
+        return when {
+            v == null -> false
+            v is FormulaError || t is FormulaError -> v == t
+            pattern != null -> v is String && pattern.matches(v)
+            t is Double && v is String -> Values.parse(v)?.let { Values.compare(it, t) == 0 } ?: false
+            v.javaClass != t!!.javaClass -> false
+            else -> Values.compare(v, t) == 0
+        }
+    }
+
+    companion object {
+        private val OPS = listOf("<=", ">=", "<>", "<", ">", "=")
+        private val EQUALS = listOf("", "=", "<>")
+
+        /** `*` stands for any text, `?` for any character; `~` takes the next one as it is. */
+        private fun pattern(s: String): Regex {
+            val sb = StringBuilder()
+            var i = 0
+            while (i < s.length) {
+                val c = s[i]
+                when {
+                    c == '~' && i + 1 < s.length -> sb.append(Regex.escape(s[++i].toString()))
+                    c == '*' -> sb.append(".*")
+                    c == '?' -> sb.append('.')
+                    else -> sb.append(Regex.escape(c.toString()))
+                }
+                i++
+            }
+            return Regex(sb.toString(), setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        }
+
+        /** Where [what], which may have wildcards, is first found in [within], from [from] on; -1 if it is not. */
+        fun search(what: String, within: String, from: Int): Int =
+            if (what.none { it == '*' || it == '?' || it == '~' }) within.indexOf(what, from, ignoreCase = true)
+            else pattern(what).find(within, from)?.range?.first ?: -1
+    }
+}
+
+/** Dates as Excel counts them: day 1 is 1 January 1900, and there is a 29 February 1900; or day 0 is 1 January 1904. */
+internal class FormulaDates(private val date1904: Boolean) {
+    private fun checked(serial: Double): Double = floor(serial).also { if (it < 0 || it > LAST) throw Fail(NUM) }
+
+    /** Year, month and day. */
+    fun civil(serial: Double): IntArray {
+        val n = checked(serial).toLong()
+        if (date1904) return civilOf(n + DAYS_1904)
+        if (n == 0L) return intArrayOf(1900, 1, 0)
+        if (n == 60L) return intArrayOf(1900, 2, 29)
+        return civilOf(n - DAYS_1900 + if (n < 60) 1 else 0)
+    }
+
+    /** The day of a date, whose month and day may be out of their bounds. */
+    fun serial(year: Double, month: Double, day: Double): Double {
+        if (abs(month) > 1e6 || abs(day) > 1e8) throw Fail(NUM)
+        val months = year * 12 + month - 1
+        val y = floor(months / 12)
+        if (y !in 1899.0..9999.0) throw Fail(NUM)
+        val days = daysOf(y.toLong(), (months - y * 12).toInt() + 1) + day.toLong() - 1
+        val n = if (date1904) days - DAYS_1904 else (days + DAYS_1900).let { if (it <= 60) it - 1 else it }
+        if (n < 0 || n > LAST) throw Fail(NUM)
+        return n.toDouble()
+    }
+
+    /** 0 for Sunday. */
+    fun weekday(serial: Double): Int = ((checked(serial).toLong() + (if (date1904) 1462 else 0) + 6) % 7).toInt()
+
+    fun between(from: Double, to: Double, unit: String): Double {
+        if (floor(from) > floor(to)) throw Fail(NUM)
+        val (y0, m0, d0) = civil(from)
+        val (y1, m1, d1) = civil(to)
+        val months = (y1 - y0) * 12 + m1 - m0 - (if (d1 < d0) 1 else 0)
+        return when (unit.uppercase()) {
+            "D" -> floor(to) - floor(from)
+            "M" -> months.toDouble()
+            "Y" -> (months / 12).toDouble()
+            "YM" -> (months % 12).toDouble()
+            "MD" -> floor(to) - serial(y1.toDouble(), m1 - (if (d1 < d0) 1.0 else 0.0), d0.toDouble())
+            "YD" -> floor(to) - serial(y1 - (if (m1 < m0 || (m1 == m0 && d1 < d0)) 1.0 else 0.0), m0.toDouble(), d0.toDouble())
+            else -> throw Fail(NUM)
+        }
+    }
+
+    private companion object {
+        val NUM = FormulaError.NUM
+        const val LAST = 2_958_465.0 // 31 December 9999
+
+        /** Days from 1 January 1970 back to day 0, and on to it. */
+        const val DAYS_1900 = 25_569L
+        const val DAYS_1904 = -24_107L
+
+        /** Days from 1 January 1970 to the first of a month. */
+        fun daysOf(year: Long, month: Int): Long {
+            val y = if (month <= 2) year - 1 else year
+            val era = Math.floorDiv(y, 400L)
+            val yoe = y - era * 400
+            val doy = (153 * (month + (if (month > 2) -3 else 9)) + 2) / 5
+            return era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+        }
+
+        fun civilOf(days: Long): IntArray {
+            val z = days + 719_468
+            val era = Math.floorDiv(z, 146_097L)
+            val doe = z - era * 146_097
+            val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+            val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+            val mp = (5 * doy + 2) / 153
+            val m = (if (mp < 10) mp + 3 else mp - 9).toInt()
+            return intArrayOf((yoe + era * 400 + if (m <= 2) 1 else 0).toInt(), m, (doy - (153 * mp + 2) / 5 + 1).toInt())
+        }
+    }
+}

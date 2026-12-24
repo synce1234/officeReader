@@ -1,0 +1,416 @@
+package com.officeviewer
+
+import com.officeviewer.internal.OpcPackage
+import com.officeviewer.internal.edit.FormulaShifter
+import com.officeviewer.internal.formula.FormulaText
+import com.officeviewer.internal.xlsx.XlsxEditSession
+import com.officeviewer.internal.xlsx.XlsxParser
+import com.officeviewer.model.CellKind
+import com.officeviewer.model.Workbook
+import com.officeviewer.ui.OfficeEditState
+import com.officeviewer.ui.SaveResult
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+/** Working out formulas while an XLSX file is edited. A file with all functions is kept in build/formula. */
+class FormulaTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private class TestSheet(val name: String, val hidden: Boolean = false, vararg val cells: Pair<String, String>)
+
+    /** Cells are given as XML after `<c r=".."`, such as `><v>1</v>`, or as a number, a text, or a formula with `=` and maybe its value after `|`. */
+    private fun book(vararg sheets: TestSheet, names: String = "", calc: String = ""): File {
+        val file = tmp.newFile("b${System.nanoTime()}.xlsx")
+        ZipOutputStream(file.outputStream()).use { z ->
+            fun put(name: String, text: String) {
+                z.putNextEntry(ZipEntry(name))
+                z.write(text.toByteArray())
+                z.closeEntry()
+            }
+            val ct = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+            val rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            val ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            put(
+                "[Content_Types].xml",
+                """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="$ct.sheet.main+xml"/>""" +
+                    sheets.indices.joinToString("") { """<Override PartName="/xl/worksheets/sheet$it.xml" ContentType="$ct.worksheet+xml"/>""" } + "</Types>",
+            )
+            put("_rels/.rels", """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="$rel/officeDocument" Target="xl/workbook.xml"/></Relationships>""")
+            put(
+                "xl/_rels/workbook.xml.rels",
+                """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""" +
+                    sheets.indices.joinToString("") { """<Relationship Id="s$it" Type="$rel/worksheet" Target="worksheets/sheet$it.xml"/>""" } + "</Relationships>",
+            )
+            put(
+                "xl/workbook.xml",
+                """<workbook xmlns="$ns" xmlns:r="$rel"><sheets>""" +
+                    sheets.withIndex().joinToString("") { (i, s) -> """<sheet name="${esc(s.name)}" sheetId="${i + 1}"${if (s.hidden) " state=\"hidden\"" else ""} r:id="s$i"/>""" } +
+                    "</sheets>${if (names.isEmpty()) "" else "<definedNames>$names</definedNames>"}$calc</workbook>",
+            )
+            for ((i, s) in sheets.withIndex()) {
+                val rows = s.cells.groupBy { it.first.trimStart { c -> c.isLetter() }.toInt() }.toSortedMap()
+                put(
+                    "xl/worksheets/sheet$i.xml",
+                    """<worksheet xmlns="$ns"><sheetData>""" + rows.entries.joinToString("") { (r, cells) ->
+                        """<row r="$r">""" + cells.joinToString("") { (ref, x) -> "<c r=\"$ref\"" + content(x) + "</c>" } + "</row>"
+                    } + "</sheetData></worksheet>",
+                )
+            }
+        }
+        return file
+    }
+
+    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+    private fun content(x: String): String = when {
+        x.startsWith(">") || x.startsWith(" ") -> x
+        x.startsWith("=") -> x.substring(1).split('|').let { p -> "><f>${esc(p[0])}</f>" + (p.getOrNull(1)?.let { "<v>$it</v>" } ?: "") }
+        x.toDoubleOrNull() != null -> "><v>$x</v>"
+        x == "TRUE" || x == "FALSE" -> " t=\"b\"><v>${if (x == "TRUE") 1 else 0}</v>"
+        else -> " t=\"inlineStr\"><is><t>${esc(x)}</t></is>"
+    }
+
+    private fun open(file: File, streamFrom: Long = Long.MAX_VALUE): OfficeEditState {
+        val base = tmp.newFile().also { file.copyTo(it, overwrite = true) }
+        val parsed = OpcPackage(file).use { XlsxParser(it, it.mainPart()!!).parseEditable() }
+        return OfficeEditState().apply { attach(XlsxEditSession(parsed, base, streamFrom), file, null, file.name, true, tmp.root) }
+    }
+
+    private fun at(ref: String): Pair<Int, Int> = FormulaText.part(ref)!!.let { it.row to it.col }
+    private fun OfficeEditState.set(ref: String, raw: String, sheet: Int = 0) = at(ref).let { (r, c) -> setCell(sheet, r, c, raw) }
+    private fun OfficeEditState.show(ref: String, sheet: Int = 0) = at(ref).let { (r, c) -> (document as Workbook).sheets[sheet].cell(r, c)?.text ?: "" }
+    private fun OfficeEditState.raw(ref: String, sheet: Int = 0) = at(ref).let { (r, c) -> rawCell(sheet, r, c) }
+    private fun save(s: OfficeEditState, file: File = tmp.newFile()): File = file.also { runBlocking { assertEquals(SaveResult.Saved, s.saveTo(it)) } }
+    private fun part(file: File, name: String) = ZipFile(file).use { z -> z.getInputStream(z.getEntry(name)).readBytes().decodeToString() }
+    private fun cellXml(file: File, sheet: Int, ref: String) = Regex("""<c r="$ref"[^>]*?(/>|>.*?</c>)""").find(part(file, "xl/worksheets/sheet$sheet.xml"))?.value ?: ""
+
+    // ------------------------------------------------------------------ functions
+
+    private val data = arrayOf(
+        "A1" to "Táo", "B1" to "10", "C1" to "1.5", "D1" to "45292", // 1 January 2024
+        "A2" to "Cam", "B2" to "20", "C2" to "2.5", "D2" to "45322", // 31 January 2024
+        "A3" to "Táo đỏ", "B3" to "30", "C3" to "3.5", "D3" to "45351", // 29 February 2024
+        "A4" to "Bưởi", "B4" to "40", "C4" to "4.5", "D4" to "45657", // 31 December 2024
+        "A5" to "táo", "B5" to "50", "C5" to "5.5",
+        "E1" to "TRUE", "E2" to "12", "E3" to "FALSE",
+        "F1" to " t=\"e\"><v>#N/A</v>",
+        "G1" to "50", "G2" to "40", "G3" to "30",
+    )
+
+    /** Formulas and what Excel shows for them. */
+    private val expected = listOf(
+        // Operators
+        "1+2*3^2" to "19", "-2^2" to "4", "50%*8" to "4", "\"a\"&1/3" to "a0.333333333333333", "0.1+0.2=0.3" to "TRUE", "\"A\"=\"a\"" to "TRUE",
+        "1/0" to "#DIV/0!", "\"a\"+1" to "#VALUE!", "\"3\"+1" to "4", "TRUE+1" to "2", "F1+1" to "#N/A", "(-1)^0.5" to "#NUM!", "2<\"a\"" to "TRUE", "1=1=TRUE" to "TRUE",
+        "0.3-0.2-0.1" to "0", "Z99" to "0", "Z99=\"\"" to "TRUE", "{1,2;3,4}" to "1",
+        // Numbers
+        "ROUND(2.345,2)" to "2.35", "ROUND(-2.5,0)" to "-3", "ROUND(1234,-2)" to "1200", "ROUNDUP(2.001,1)" to "2.1", "ROUNDUP(-2.1,0)" to "-3", "ROUNDDOWN(2.99,1)" to "2.9",
+        "ROUNDDOWN(-2.9,0)" to "-2", "TRUNC(8.9)" to "8", "INT(-8.9)" to "-9", "MOD(-3,2)" to "1", "MOD(3,-2)" to "-1", "MOD(1,0)" to "#DIV/0!", "ABS(-4)" to "4", "SQRT(-1)" to "#NUM!",
+        "SQRT(16)" to "4", "POWER(2,10)" to "1024", "CEILING(2.1,0.5)" to "2.5", "FLOOR(2.9,0.5)" to "2.5", "MROUND(10,3)" to "9", "EVEN(3)" to "4", "ODD(2)" to "3",
+        "FACT(5)" to "120", "SIGN(-3)" to "-1", "QUOTIENT(7,2)" to "3", "LOG(8,2)" to "3", "LOG10(1000)" to "3", "LN(1)" to "0", "EXP(0)" to "1",
+        "ROUND(SIN(PI()/2),6)" to "1", "ROUND(DEGREES(PI()),6)" to "180",
+        // Totals
+        "SUM(B1:B5)" to "150", "SUM(B:B)" to "150", "SUM(1:1)" to "#N/A", "SUM(E1:E3)" to "12", "SUM(TRUE,\"2\",3)" to "6", "AVERAGE(B1:B5)" to "30", "AVERAGE(Z1:Z9)" to "#DIV/0!",
+        "MIN(B1:C5)" to "1.5", "MAX(B1:C5)" to "50", "COUNT(A1:E5)" to "15", "COUNTA(A1:E5)" to "22", "COUNTBLANK(A1:E5)" to "3", "PRODUCT(C1:C2)" to "3.75", "MEDIAN(B1:B4)" to "25",
+        "LARGE(B1:B5,2)" to "40", "SMALL(B1:B5,9)" to "#NUM!", "RANK(20,B1:B5)" to "4", "RANK(20,B1:B5,1)" to "2", "STDEV(B1:B5)" to "15.8113883", "VARP(B1:B5)" to "200",
+        "SUBTOTAL(9,B1:B5)" to "150", "SUBTOTAL(103,A1:A5)" to "5", "SUMSQ(3,4)" to "25",
+        "SUMPRODUCT(B1:B3,C1:C3)" to "170", "SUMPRODUCT((A1:A5=\"táo\")*(B1:B5>5)*C1:C5)" to "7", "SUMPRODUCT(--(MONTH(D1:D4)=1))" to "2",
+        // Conditions
+        "SUMIF(A1:A5,\"táo\",B1:B5)" to "60", "SUMIF(A1:A5,\"Táo*\",B1)" to "90", "SUMIF(B1:B5,\">=30\")" to "120", "SUMIFS(B1:B5,A1:A5,\"táo*\",C1:C5,\">2\")" to "80",
+        "COUNTIF(A:A,\"*o*\")" to "3", "COUNTIF(B1:B5,\"<>10\")" to "4", "COUNTIF(B1:B5,20)" to "1", "COUNTIFS(B1:B5,\">10\",B1:B5,\"<50\")" to "3", "COUNTIF(A1:A9,\"\")" to "4",
+        "AVERAGEIF(A1:A5,\"Táo\",B1:B5)" to "30", "AVERAGEIFS(B1:B5,A1:A5,\"x\")" to "#DIV/0!", "MAXIFS(B1:B5,A1:A5,\"táo\")" to "50", "MINIFS(B1:B5,A1:A5,\"táo*\")" to "10",
+        // Lookups
+        "VLOOKUP(\"cam\",A1:C5,3,FALSE)" to "2.5", "VLOOKUP(\"xoài\",A1:C5,2,0)" to "#N/A", "VLOOKUP(\"Bư*\",A1:C5,2,0)" to "40", "VLOOKUP(35,B1:C5,2)" to "3.5", "VLOOKUP(5,B1:C5,2)" to "#N/A",
+        "VLOOKUP(\"cam\",A1:C5,4,0)" to "#REF!", "HLOOKUP(10,B1:C5,3,FALSE)" to "30", "MATCH(30,B1:B5,0)" to "3", "MATCH(35,B1:B5)" to "3", "MATCH(35,G1:G3,-1)" to "2",
+        "INDEX(A1:C5,2,3)" to "2.5", "INDEX(A1:A5,9)" to "#REF!", "SUM(INDEX(A1:C5,0,2))" to "150", "INDEX(B1:B5,MATCH(\"Cam\",A1:A5,0))" to "20",
+        "LOOKUP(25,B1:B5,C1:C5)" to "2.5", "LOOKUP(2,1/(A1:A5=\"táo\"),B1:B5)" to "50", "XLOOKUP(\"Cam\",A1:A5,C1:C5)" to "2.5", "XLOOKUP(\"x\",A1:A5,C1:C5,\"không có\")" to "không có",
+        "XLOOKUP(35,B1:B5,C1:C5,,-1)" to "3.5", "XLOOKUP(\"táo\",A1:A5,B1:B5,,0,-1)" to "50", "CHOOSE(2,\"a\",\"b\")" to "b", "ROWS(A1:C5)" to "5", "COLUMNS(A1:C5)" to "3", "COLUMN(C1)" to "3", "ROW(A7)" to "7",
+        // Logic
+        "IF(B1>5,\"có\",\"không\")" to "có", "IF(B1>50,1)" to "FALSE", "IF(FALSE,1/0,2)" to "2", "IF(\"x\",1,2)" to "#VALUE!", "IFERROR(1/0,\"lỗi\")" to "lỗi", "IFNA(F1,0)" to "0", "IFNA(1/0,0)" to "#DIV/0!",
+        "IFS(B1>50,\"a\",B1>5,\"b\")" to "b", "IFS(FALSE,1)" to "#N/A", "SWITCH(2,1,\"a\",2,\"b\",\"c\")" to "b", "SWITCH(9,1,\"a\",\"c\")" to "c", "AND(B1>5,C1>5)" to "FALSE", "OR(B1>5,C1>5)" to "TRUE",
+        "XOR(TRUE,TRUE)" to "FALSE", "NOT(0)" to "TRUE", "ISERROR(F1)" to "TRUE", "ISERR(F1)" to "FALSE", "ISNA(F1)" to "TRUE", "ISBLANK(Z1)" to "TRUE", "ISNUMBER(A1)" to "FALSE", "ISTEXT(A1)" to "TRUE",
+        // Text
+        "LEN(A3)" to "6", "LEFT(A3,3)" to "Táo", "RIGHT(A3,2)" to "đỏ", "MID(A3,2,2)" to "áo", "UPPER(A3)" to "TÁO ĐỎ", "PROPER(\"nguyễn văn a\")" to "Nguyễn Văn A", "TRIM(\"  a   b \")" to "a b",
+        "SUBSTITUTE(\"a-b-c\",\"-\",\"+\")" to "a+b+c", "SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)" to "a-b+c", "REPLACE(\"abcdef\",2,3,\"X\")" to "aXef", "REPT(\"ab\",3)" to "ababab",
+        "FIND(\"o\",A3)" to "3", "FIND(\"O\",A3)" to "#VALUE!", "SEARCH(\"O\",A3)" to "3", "SEARCH(\"đ?\",A3)" to "5", "EXACT(\"a\",\"A\")" to "FALSE", "CONCATENATE(A1,\"-\",B1)" to "Táo-10",
+        "CONCAT(A1:B2)" to "Táo10Cam20", "TEXTJOIN(\", \",TRUE,A1:A2,\"\",\"x\")" to "Táo, Cam, x", "VALUE(\"12.5\")" to "12.5", "VALUE(\"x\")" to "#VALUE!", "CODE(\"A\")" to "65", "CHAR(66)" to "B",
+        "TEXT(1234.5,\"#,##0.00\")" to "1,234.50", "TEXT(0.256,\"0.0%\")" to "25.6%", "TEXT(D1,\"dd/mm/yyyy\")" to "01/01/2024", "TEXT(\"abc\",\"0\")" to "abc",
+        // Dates
+        "DATE(2024,2,29)" to "45351", "DATE(2024,13,1)" to "45658", "DATE(2024,3,0)" to "45351", "DATE(1900,1,1)" to "1", "DATE(1900,3,1)" to "61", "YEAR(D3)" to "2024", "MONTH(D3)" to "2", "DAY(D3)" to "29",
+        "DAY(60)" to "29", "WEEKDAY(D1)" to "2", "WEEKDAY(D1,2)" to "1", "EDATE(D2,1)" to "45351", "EOMONTH(D1,1)" to "45351", "DAYS(D2,D1)" to "30", "DATEDIF(D1,D4,\"M\")" to "11", "DATEDIF(D2,D3,\"MD\")" to "29",
+        "HOUR(0.75)" to "18", "MINUTE(0.51)" to "14", "SECOND(TIME(1,2,3))" to "3", "NETWORKDAYS(D1,D2)" to "23", "WORKDAY(D1,5)" to "45299", "YEAR(-1)" to "#NUM!",
+        // Money
+        "ROUND(PMT(0.01,12,1000),4)" to "-88.8488", "ROUND(FV(0.01,12,-100),2)" to "1268.25", "ROUND(PV(0.01,12,-100),2)" to "1125.51", "PMT(0,10,1000)" to "-100",
+        // Not known
+        "KHONGCO(1)" to "#NAME?", "tenla+1" to "#NAME?", "Sheet9!A1" to "#REF!", "#REF!+1" to "#REF!", "NA()" to "#N/A",
+    )
+
+    @Test
+    fun functionsGiveWhatExcelDoes() {
+        val state = open(book(TestSheet("Dữ liệu", false, *data)))
+        val wrong = ArrayList<String>()
+        expected.forEachIndexed { i, (formula, text) ->
+            state.setCell(0, i, 30, "=$formula")
+            // Row 1 as a whole has the error in F1, and this column.
+            val shown = (state.document as Workbook).sheets[0].cell(i, 30)?.text
+            if (shown != text) wrong.add("$formula: $shown, not $text")
+        }
+        assertEquals("", wrong.joinToString("\n"))
+        val out = File("build/formula").apply { mkdirs() }
+        save(state, File(out, "functions.xlsx"))
+    }
+
+    @Test
+    fun newerFunctionsAreSavedWithTheirPrefix() {
+        val state = open(book(TestSheet("S", false, "A1" to "5", "A2" to "=_xlfn.CONCAT(A1,\"_xlfn.IFS(\")|x")))
+        assertEquals("=CONCAT(A1,\"_xlfn.IFS(\")", state.raw("A2"))
+        state.set("B1", "=ifs(A1>1,\"IFS(\",TRUE,SUM(A1))")
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "B1"), "<f>_xlfn.IFS(A1&gt;1,\"IFS(\",TRUE,SUM(A1))</f>" in cellXml(saved, 0, "B1").replace("&quot;", "\""))
+        assertEquals("=IFS(A1>1,\"IFS(\",TRUE,SUM(A1))", open(saved).raw("B1"))
+    }
+
+    // ------------------------------------------------------------------ what is worked out again
+
+    @Test
+    fun onlyDependentsAreWorkedOut() {
+        // The file's values are deliberately wrong, to see which are replaced.
+        val state = open(
+            book(TestSheet("S", false, "A1" to "1", "B1" to "2", "C1" to "=A1+1|100", "D1" to "=C1*2|200", "E1" to "=D1+B1|300", "C2" to "=B1*2|400", "D2" to "=SUM(C1:C2)|500", "D3" to "=C2+1|600")),
+        )
+        state.set("A1", "5")
+        assertEquals(listOf("6", "12", "14", "400", "406", "600"), listOf("C1", "D1", "E1", "C2", "D2", "D3").map { state.show(it) })
+        val saved = save(state)
+        assertTrue("<v>6</v>" in cellXml(saved, 0, "C1"))
+        assertTrue("<v>406</v>" in cellXml(saved, 0, "D2"))
+        assertTrue("<v>600</v>" in cellXml(saved, 0, "D3"))
+        assertTrue("fullCalcOnLoad=\"1\"" in part(saved, "xl/workbook.xml"))
+        state.undo()
+        assertEquals(listOf("100", "200", "300", "500"), listOf("C1", "D1", "E1", "D2").map { state.show(it) })
+        state.redo()
+        assertEquals("14", state.show("E1"))
+        // A formula becomes a value, and another one takes its place.
+        state.set("C1", "50")
+        assertEquals(listOf("100", "102", "450"), listOf("D1", "E1", "D2").map { state.show(it) })
+        state.set("C1", "=B1")
+        state.set("B1", "7")
+        assertEquals(listOf("7", "14", "21", "14", "21", "15"), listOf("C1", "D1", "E1", "C2", "D2", "D3").map { state.show(it) })
+    }
+
+    @Test
+    fun longChainsAndManyFormulas() {
+        val n = 20_000
+        val cells = arrayOf("A1" to "1") + (2..n).map { "A$it" to "=A${it - 1}+1|0" } + (1..n).map { "B$it" to "=VLOOKUP(A$it,A\$1:A\$$n,1,FALSE)|0" } + ("C1" to "=SUM(B:B)|0")
+        val state = open(book(TestSheet("S", false, *cells.sortedBy { it.first.drop(1).toInt() }.toTypedArray())))
+        val start = System.nanoTime()
+        state.set("A1", "2")
+        val ms = (System.nanoTime() - start) / 1_000_000
+        val times = (3..6).map { v -> System.nanoTime().let { t -> state.set("A1", "$v"); (System.nanoTime() - t) / 1_000_000 } }
+        val alone = System.nanoTime().let { t -> state.set("E1", "7"); (System.nanoTime() - t) / 1_000_000 }
+        state.set("A1", "2")
+        println("chain of $n and as many lookups: $ms ms, again $times, a cell nothing uses $alone ms")
+        assertEquals("${n + 1}", state.show("A$n"))
+        assertEquals("${n + 1}", state.show("B$n"))
+        assertEquals("${(2L..n + 1L).sum()}", state.show("C1"))
+        assertTrue("$ms ms", ms < 20_000)
+    }
+
+    @Test
+    fun bigCirclesAndRunningTotals() {
+        val n = 5_000
+        val cells = (1..n).flatMap { listOf("A$it" to "1", "B$it" to "=SUM(A\$1:A$it)|0", "C$it" to "=SUM(D:D)+A$it|0", "D$it" to "=C$it|0") }
+        val state = open(book(TestSheet("S", false, *cells.toTypedArray())))
+        val start = System.nanoTime()
+        state.set("A1", "2")
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertEquals("${n + 1}", state.show("B$n"))
+        assertEquals(listOf("#REF!", "#REF!"), listOf("C7", "D$n").map { state.show(it) })
+        assertTrue("$ms ms", ms < 10_000)
+    }
+
+    @Test
+    fun circlesAreFound() {
+        val state = open(book(TestSheet("S", false, "A1" to "1", "B1" to "=A1+1|2", "C1" to "=B1|2", "D1" to "=C1+1|3", "E1" to "=IFERROR(D1,\"vòng\")|3", "F1" to "=A1|1")))
+        state.set("A1", "=C1")
+        assertEquals(listOf("#REF!", "#REF!", "#REF!", "#REF!", "vòng", "#REF!"), listOf("A1", "B1", "C1", "D1", "E1", "F1").map { state.show(it) })
+        state.set("H1", "=H1+1")
+        state.set("I1", "=SUM(I:I)")
+        assertEquals("#REF!", state.show("H1"))
+        assertEquals("#REF!", state.show("I1"))
+        state.set("A1", "10")
+        assertEquals(listOf("11", "11", "12", "12", "10"), listOf("B1", "C1", "D1", "E1", "F1").map { state.show(it) })
+        // Where the file asks for rounds, its values are left alone.
+        val rounds = open(book(TestSheet("S", false, "A1" to "=B1/2|8", "B1" to "=A1+C1|16", "C1" to "8"), calc = "<calcPr iterate=\"1\"/>"))
+        rounds.set("C1", "9")
+        assertEquals("16", rounds.show("B1"))
+        assertFalse("<v>" in cellXml(save(rounds), 0, "B1"))
+    }
+
+    @Test
+    fun otherSheetsAndNames() {
+        val names = """<definedName name="ThuếSuất">'Tháng 1'!${'$'}A${'$'}2</definedName><definedName name="Vùng" localSheetId="0">Tổng!${'$'}B${'$'}1:${'$'}B${'$'}2</definedName>""" +
+            """<definedName name="Vùng">'Tháng 1'!${'$'}A${'$'}1:${'$'}A${'$'}3</definedName><definedName name="HaiLần">ThuếSuất*2</definedName><definedName name="Trái">Tổng!A1</definedName>"""
+        val state = open(
+            book(
+                TestSheet(
+                    "Tổng", false, "A1" to "='Tháng 1'!A1*2|0", "B1" to "=SUM(Vùng)|0", "B2" to "3", "C1" to "=ThuếSuất+HaiLần|0", "D1" to "=Ẩn!B1|0", "D2" to "=Ẩn!A1|0",
+                ),
+                TestSheet("Ẩn", true, "A1" to "4", "B1" to "='Tháng 1'!A1+Tổng!B2|0"),
+                TestSheet("Tháng 1", false, "A1" to "10", "A2" to "0.1", "A3" to "7", "B1" to "=SUM(Vùng)|0", "B5" to "=Trái|0"),
+                names = names,
+            ),
+        )
+        state.set("A1", "20", sheet = 1)
+        assertEquals("40", state.show("A1"))
+        assertEquals("by way of a hidden sheet", "23", state.show("D1"))
+        assertEquals("not touched", "0", state.show("D2"))
+        assertEquals("27.1", state.show("B1", sheet = 1))
+        state.set("A2", "0.2", sheet = 1)
+        assertEquals("0.6", state.show("C1"))
+        // The sheet's own name comes first, here in a circle.
+        state.set("B2", "5")
+        assertEquals("#REF!", state.show("B1"))
+        state.set("E1", "=SUM(Vùng)")
+        state.set("B1", "1")
+        assertEquals("6", state.show("E1"))
+        state.set("B9", "=Ẩn!A1*2")
+        assertEquals("8", state.show("B9"))
+        val saved = save(state)
+        assertTrue(cellXml(saved, 1, "B1"), "<v>25</v>" in cellXml(saved, 1, "B1"))
+        // A relative name is as seen from the cell that uses it.
+        state.set("B5", "77")
+        assertEquals("77", state.show("B5", sheet = 1))
+    }
+
+    @Test
+    fun movedRowsMoveReferencesEverywhere() {
+        val file = book(
+            TestSheet("Dữ liệu", false, "A1" to "1", "A2" to "2", "A3" to "3", "B3" to "=SUM('Dữ liệu'!A1:A3)|6", "C3" to "=Kho!A2:A2|9", "D3" to "=ROW()|3"),
+            TestSheet(
+                "Kho", false, "A1" to "='Dữ liệu'!A3|3", "A2" to "9", "A3" to "=SUM('Dữ liệu'!A1:A3,A1:A2)|18", "A4" to "=SUM(Số)|6", "A5" to "=COUNT('Dữ liệu'!A:A)|3",
+                "B1" to "><f t=\"shared\" ref=\"B1:B2\" si=\"0\">'Dữ liệu'!A2</f><v>2</v>", "B2" to "><f t=\"shared\" si=\"0\"/><v>3</v>",
+                "C1" to "><f t=\"array\" ref=\"C1\">SUM('Dữ liệu'!A1:A3*2)</f><v>12</v>",
+            ),
+            names = """<definedName name="Số">'Dữ liệu'!${'$'}A${'$'}1:${'$'}A${'$'}3</definedName>""",
+        )
+        val state = open(file)
+        assertEquals("='Dữ liệu'!A3", state.raw("B2", 1))
+        state.insertRow(0, 1)
+        assertEquals("=SUM('Dữ liệu'!A1:A4)", state.raw("B4"))
+        assertEquals("=Kho!A2:A2", state.raw("C4"))
+        assertEquals("4", state.show("D4"))
+        assertEquals("='Dữ liệu'!A4", state.raw("A1", 1))
+        state.set("A2", "100")
+        assertEquals(listOf("3", "118", "106", "4"), listOf("A1", "A3", "A4", "A5").map { state.show(it, 1) })
+        assertEquals("212", state.show("C1", 1))
+        val saved = save(state)
+        assertTrue("'Dữ liệu'!\$A\$1:\$A\$4" in part(saved, "xl/workbook.xml"))
+        assertTrue(cellXml(saved, 1, "C1"), "t=\"array\"" in cellXml(saved, 1, "C1") && "A1:A4*2" in cellXml(saved, 1, "C1"))
+        assertTrue(cellXml(saved, 1, "B2"), "<f>'Dữ liệu'!A4</f><v>3</v>" in cellXml(saved, 1, "B2"))
+        val again = open(saved)
+        again.set("A2", "0")
+        assertEquals("18", again.show("A3", 1))
+
+        state.undo()
+        state.undo()
+        assertEquals(listOf("3", "18", "6", "3"), listOf("A1", "A3", "A4", "A5").map { state.show(it, 1) })
+        assertEquals("=SUM('Dữ liệu'!A1:A3,A1:A2)", state.raw("A3", 1))
+        state.deleteRow(0, 2)
+        assertEquals("='Dữ liệu'!#REF!", state.raw("A1", 1))
+        assertEquals(listOf("#REF!", "#REF!", "3", "2"), listOf("A1", "A3", "A4", "A5").map { state.show(it, 1) })
+        state.undo()
+        assertEquals("3", state.show("A1", 1))
+    }
+
+    @Test
+    fun whatIsNotSupportedKeepsItsValueUntilItMayBeWrong() {
+        val state = open(
+            book(TestSheet("S", false, "A1" to "1", "B1" to "2", "C1" to "=GCD(A1,4)|77", "D1" to "=C1+1|78", "E1" to "=IF(A1>0,\"ok\",C1)|x", "F1" to "=GCD(B1,4)|88", "G1" to "=MyMacro(B1)|99", "H1" to "=[1]Khác!A1|5")),
+        )
+        state.set("A1", "2")
+        assertEquals(listOf("77", "78", "ok", "88", "99", "5"), listOf("C1", "D1", "E1", "F1", "G1", "H1").map { state.show(it) })
+        val saved = save(state)
+        for (ref in listOf("C1", "D1")) assertFalse(ref, "<v>" in cellXml(saved, 0, ref))
+        for (ref in listOf("F1", "G1", "H1")) assertTrue(ref, "<v>" in cellXml(saved, 0, ref))
+    }
+
+    @Test
+    fun formulasWithoutValuesAndTheTime() {
+        // As written by programs that do not work formulas out: the last row has nothing to show.
+        val state = open(book(TestSheet("S", false, "A1" to "1", "A2" to "2", "A5" to "=SUM(A1:A2)", "C5" to "=A5*2", "D1" to "=TODAY()|1", "D2" to "=YEAR(D1)|1900", "D3" to "=RAND()|2")))
+        assertEquals("", state.show("A5"))
+        state.set("B1", "x")
+        assertEquals("3", state.show("A5"))
+        assertEquals("6", state.show("C5"))
+        assertEquals(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString(), state.show("D2"))
+        val before = state.show("D3")
+        assertTrue(before.toDouble() < 1)
+        state.set("B1", "y")
+        assertNotEquals(before, state.show("D3"))
+    }
+
+    @Test
+    fun streamedSheetsKeepSharedAndArrayFormulas() {
+        val cells = arrayOf(
+            "A1" to "1", "B1" to "><f t=\"shared\" ref=\"B1:B2\" si=\"0\">A1*2</f><v>2</v>", "C1" to " t=\"str\"><f t=\"array\" ref=\"C1\">SUM(A1:A2*A1:A2)</f><v>5</v>",
+            "A2" to "2", "B2" to "><f t=\"shared\" si=\"0\"/><v>4</v>",
+        )
+        for (streamFrom in listOf(0L, Long.MAX_VALUE)) {
+            val state = open(book(TestSheet("S", false, *cells)), streamFrom)
+            state.set("A2", "10")
+            assertEquals("101", state.show("C1"))
+            val saved = open(save(state))
+            assertEquals("=A2*2", saved.raw("B2"))
+            assertEquals(listOf("2", "20", "101"), listOf("B1", "B2", "C1").map { saved.show(it) })
+            saved.set("A1", "3")
+            assertEquals("109", saved.show("C1"))
+        }
+    }
+
+    @Test
+    fun typedNonsenseDoesNoHarm() {
+        val state = open(book(TestSheet("S", false, "A1" to "1", "B1" to "=A1|1")))
+        for (raw in listOf("=1+", "=SUM(", "=)", "=\"a", "='x", "=[", "=A1:", "=" + "(".repeat(3000), "=" + "-".repeat(3000) + "1", "={1,2;3}", "=A1 B1", "=S!", "=#", "=IF(,,)", "=S1:S2!A1", "=1E")) {
+            state.set("C1", raw)
+            assertEquals(raw, state.raw("C1"))
+            state.set("A1", "${raw.length}")
+            assertEquals("${raw.length}", state.show("B1"))
+        }
+        assertEquals("1", state.also { it.set("C1", "=1" + "+0".repeat(1000)) }.show("C1"))
+        assertEquals(CellKind.NUMBER, (state.document as Workbook).sheets[0].cell(0, 2)!!.kind)
+    }
+
+    @Test
+    fun unfinishedFormulasAreSavedAsText() {
+        for (whole in listOf("=SUM(A1:A2)", "=\"(\"&A1", "='Tháng (1'!A1", "={1,2}", "=50%", "=T[Cột 'a]", "=\"a\"\"b\"", "=#REF!+1")) assertTrue(whole, FormulaText.isWhole(whole))
+        val bad = listOf("=SUM(A1", "=A1)", "=\"a", "=1+", "=(1]", "=")
+        val state = open(book(TestSheet("S", false, "A1" to "1")))
+        bad.forEachIndexed { i, raw -> state.set("B${i + 1}", raw) }
+        val saved = save(state)
+        assertFalse("<f" in part(saved, "xl/worksheets/sheet0.xml"))
+        val again = open(saved)
+        bad.forEachIndexed { i, raw -> assertEquals(raw, again.raw("B${i + 1}")) }
+    }
+
+    @Test
+    fun referencesAreMovedByTheirSheet() {
+        fun row(f: String, own: Boolean = true) = FormulaShifter.shift(f, isRow = true, at = 1, delta = 1, target = "Tháng 1", own = own)
+        assertEquals("=A3+'tháng 1'!B3:C5+Khác!A2:B4", row("=A2+'tháng 1'!B2:C4+Khác!A2:B4"))
+        assertEquals("=A2+'tháng 1'!B3:C5", row("=A2+'tháng 1'!B2:C4", own = false))
+        assertEquals("=SUM(A:A,\$3:\$6)+LOG10(A3)+Bảng[A2]+\"A2\"+[1]Khác!A2+A2B", row("=SUM(A:A,\$2:\$5)+LOG10(A2)+Bảng[A2]+\"A2\"+[1]Khác!A2+A2B"))
+        assertEquals("=SUM(\$2:\$4)", FormulaShifter.shift("=SUM(\$2:\$5)", isRow = true, at = 2, delta = -1))
+        assertEquals("=SUM(A:C)", FormulaShifter.shift("=SUM(A:D)", isRow = false, at = 1, delta = -1))
+        assertEquals("=Kho!B3+\$A\$1+B:B+#REF!", FormulaShifter.offsetRelative("=Kho!A2+\$A\$1+A:A+#REF!", 1, 1))
+    }
+}
