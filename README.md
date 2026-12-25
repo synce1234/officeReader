@@ -119,3 +119,7 @@ The `sample` module opens files from the device, includes example documents and 
 - Some Excel functions, such as `OFFSET`, `INDIRECT` and `IRR`, are not recalculated.
 
 The [Vietnamese documentation](README.vi.md) has the full list.
+
+## License
+
+[MIT](LICENSE)

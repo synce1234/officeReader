@@ -361,3 +361,7 @@ chú (chỉ lấy chữ), liên kết trong ghi chú của tệp PPT cũ.
 ```bash
 ./gradlew :officeviewer:testDebugUnitTest
 ```
+
+## Giấy phép
+
+[MIT](LICENSE)
