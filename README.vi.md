@@ -36,8 +36,27 @@ OfficeDocumentView(doc)
 | `EMPTY` | Tệp trống |
 | `CANNOT_OPEN` | Tệp đã bị xoá hoặc di chuyển, hoặc không có quyền đọc |
 
-Giao diện lỗi mặc định hiện thông báo tiếng Việt theo từng lý do. Muốn tự làm giao diện lỗi mà vẫn dùng câu chữ này,
+Giao diện lỗi mặc định hiện thông báo theo từng lý do, bằng ngôn ngữ của máy. Muốn tự làm giao diện lỗi mà vẫn dùng câu chữ này,
 gọi `OfficeErrorText.describe(error)` để lấy `title` và `detail`.
+
+### Ngôn ngữ giao diện
+
+Giao diện phần xem (lỗi, mật khẩu, tìm chữ, bình luận, ghi chú, hộp chuyển đổi tệp cũ) dùng tiếng Việt khi máy hoặc ứng dụng
+đặt tiếng Việt, còn lại dùng tiếng Anh. Muốn đổi câu chữ hoặc thêm ngôn ngữ khác thì kế thừa `OfficeStrings` (tiếng Anh)
+hoặc `VietnameseOfficeStrings`, ghi đè phần cần đổi, rồi đưa vào bằng `LocalOfficeStrings`:
+
+```kotlin
+object MyStrings : VietnameseOfficeStrings() {
+    override val findHint get() = "Tìm trong hợp đồng"
+}
+
+CompositionLocalProvider(LocalOfficeStrings provides MyStrings) {
+    OfficeViewer(uri)
+}
+```
+
+`OfficeErrorText.describe(error)` không nằm trong giao diện nên không thấy `LocalOfficeStrings`: truyền thẳng
+`OfficeErrorText.describe(error, MyStrings)`.
 
 ### Tệp có mật khẩu
 
@@ -345,6 +364,8 @@ trị lưu sẵn trong tệp, nên biểu đồ giống lần lưu cuối. Màu,
 nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 
 ## Chưa hỗ trợ
+
+Thanh công cụ, thẻ và thông báo của phần chỉnh sửa mới chỉ có tiếng Việt.
 
 Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,

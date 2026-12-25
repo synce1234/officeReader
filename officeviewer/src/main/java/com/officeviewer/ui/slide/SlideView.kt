@@ -10,6 +10,7 @@ import com.officeviewer.model.source
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import com.officeviewer.ui.officeStrings
 import com.officeviewer.ui.rememberImagePicker
 import com.officeviewer.ui.CommentEditorPanel
 import com.officeviewer.ui.OfficeEditState
@@ -296,8 +297,9 @@ internal fun PresentationView(
     val zoomed by remember { derivedStateOf { zoom.scale > 1.05f } }
     val places = remember { ItemPlaces() }
     val resolver = LocalFontFamilyResolver.current
-    val sharedCharts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
-    val scenes = remember(p) {
+    val strings = officeStrings()
+    val sharedCharts = remember(resolver, strings) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U, strings) }
+    val scenes = remember(p, sharedCharts) {
         object : LinkedHashMap<Int, SlideScene>(24, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, SlideScene>?) = size > 32
         }

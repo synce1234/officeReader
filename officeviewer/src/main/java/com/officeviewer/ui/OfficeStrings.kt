@@ -1,0 +1,289 @@
+package com.officeviewer.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalConfiguration
+import com.officeviewer.OfficeReadException.Reason
+import com.officeviewer.model.OfficeFormat
+import java.util.Locale
+
+/**
+ * The words of the built-in interface, in English. [VietnameseOfficeStrings] has them in Vietnamese.
+ *
+ * The device's language picks one of the two. To change a sentence or add a language, extend either
+ * class, override what differs, and provide it around the viewer with [LocalOfficeStrings]. A text
+ * added in a later version of the library is in English until it is overridden.
+ */
+open class OfficeStrings {
+
+    // ---- Common buttons
+    open val cancel: String get() = "Cancel"
+    open val close: String get() = "Close"
+    open val save: String get() = "Save"
+    open val edit: String get() = "Edit"
+    open val delete: String get() = "Delete"
+
+    // ---- Opening a file
+    open val openingFile: String get() = "Opening file…"
+
+    /** The name, without extension, suggested for a document made in the app. */
+    open val newDocumentName: String get() = "New document"
+
+    /** What to show for a file that cannot be read; [reason] is null for an unexpected error. */
+    open fun error(reason: Reason?, actualFormat: String?): OfficeErrorText.Text = when (reason) {
+        null -> OfficeErrorText.Text("Can't open the file", "Something went wrong while reading this file. Try opening it again.")
+        Reason.PASSWORD_PROTECTED -> OfficeErrorText.Text(
+            "Password-protected file",
+            "This file is protected by a password, so it can't be opened here yet.",
+        )
+        Reason.WRONG_PASSWORD -> OfficeErrorText.Text(
+            "Wrong password",
+            "The password is not correct. Check upper and lower case, then try again.",
+        )
+        Reason.ENCRYPTION_UNSUPPORTED -> OfficeErrorText.Text(
+            "Password-protected file",
+            "This file is locked in an older way that the app can't open. Open it on a computer and save it " +
+                "again with a newer version of Office, or remove the password.",
+        )
+        Reason.DAMAGED -> OfficeErrorText.Text(
+            "Damaged file",
+            "The file is damaged or was not fully downloaded. Try downloading it again.",
+        )
+        Reason.NOT_OFFICE -> OfficeErrorText.Text("Not an Office file", notOffice(actualFormat))
+        Reason.OLD_VERSION -> OfficeErrorText.Text(
+            "Office version too old",
+            "The file was saved by Office 95 or older. Open it on a computer and save it again with a newer version of Office.",
+        )
+        Reason.TOO_LARGE -> OfficeErrorText.Text("File too large", "The file is too large to open on this device.")
+        Reason.EMPTY -> OfficeErrorText.Text("Empty file", "The file has no content, or was not fully downloaded.")
+        Reason.CANNOT_OPEN -> OfficeErrorText.Text(
+            "Can't read the file",
+            "The file was deleted or moved, or the app is not allowed to read it.",
+        )
+    }
+
+    private fun notOffice(format: String?): String {
+        val what = when (format) {
+            null -> return "This file is not a Word, Excel or PowerPoint document."
+            "PDF" -> "a PDF file"
+            "RTF" -> "an RTF document"
+            "ODT" -> "an OpenDocument text document (ODT)"
+            "ODS" -> "an OpenDocument spreadsheet (ODS)"
+            "ODP" -> "an OpenDocument presentation (ODP)"
+            "EPUB" -> "an EPUB e-book"
+            "TXT" -> "a plain text file"
+            "HTML" -> "an HTML web page"
+            "XML", "JSON" -> "a data file ($format)"
+            "ZIP", "GZIP", "RAR", "7Z" -> "a compressed file ($format)"
+            "PNG", "JPEG", "GIF", "WebP", "HEIC", "BMP", "TIFF" -> "an image ($format)"
+            else -> "another kind of file ($format)"
+        }
+        return "This is $what, not a Word, Excel or PowerPoint document. Open it with a suitable app."
+    }
+
+    // ---- Passwords
+    open val passwordTitle: String get() = "Password-protected file"
+    open val passwordHint: String get() = "Enter the password to open the file."
+    open val password: String get() = "Password"
+    open val passwordWrong: String get() = "Wrong password. Try again."
+    open val passwordShow: String get() = "Show"
+    open val passwordHide: String get() = "Hide"
+    open val passwordOpen: String get() = "Open"
+    open val passwordSetTitle: String get() = "Set a password"
+    open val passwordChangeTitle: String get() = "Change the password"
+    open val passwordNotice: String get() = "The password applies from the next save. If you forget it, the file can't be opened again."
+    open val passwordNew: String get() = "New password"
+    open val passwordRepeat: String get() = "Repeat the password"
+    open val passwordsDiffer: String get() = "The two passwords are not the same."
+    open val passwordRemove: String get() = "Remove the password"
+    open val passwordSet: String get() = "Set"
+    open val passwordChange: String get() = "Change"
+
+    // ---- Converting an old file; [to] and [from] are extensions such as ".docx"
+    open fun convertTitle(to: String): String = "Edit a $to copy"
+    open fun convertMessage(from: String, to: String): String =
+        "This older $from file will be saved as a $to copy for editing. The original file is kept as it is."
+
+    /** What a copy of a [from] file leaves out. */
+    open fun convertLosses(from: OfficeFormat): String = when (from) {
+        OfficeFormat.XLS -> "Charts, drawings on sheets and macros are not carried over to the copy."
+        else -> "Charts, SmartArt and macros are not carried over to the copy."
+    }
+    open val convertKeepsPassword: String get() = "The copy keeps the original file's password."
+    open fun convertFailed(detail: String): String = "Can't convert the file: $detail"
+    open val converting: String get() = "Converting…"
+    open val convert: String get() = "Create copy"
+
+    // ---- Finding and copying text
+    open val findHint: String get() = "Find in document"
+    open val findNothing: String get() = "Not found"
+    open val copied: String get() = "Copied"
+
+    // ---- Comments
+    /** Title of the card with [count] comments; [cell] is the cell they are on, such as "B4", in a sheet. */
+    open fun comments(count: Int, cell: String?): String {
+        val what = if (count == 1) "Comment" else "$count comments"
+        return if (cell == null) what else "$what · $cell"
+    }
+
+    /** Stands in for the name of a comment or change without an author. */
+    open val anonymous: String get() = "Anonymous"
+    open val commentResolved: String get() = "Resolved"
+    open val commentResolve: String get() = "Resolve"
+    open val commentReopen: String get() = "Reopen"
+    open val commentHint: String get() = "Write a comment…"
+    open val commentDelete: String get() = "Delete comment"
+
+    /** The date of a comment or change; [month] is 1 to 12 and [time], such as "09:30", may be missing. */
+    open fun date(year: Int, month: Int, day: Int, time: String?): String =
+        "$day ${MONTHS[month - 1]} $year" + if (time == null) "" else ", $time"
+
+    // ---- Slides
+    open val notes: String get() = "Notes"
+    open val notesEdit: String get() = "Edit notes"
+
+    // ---- Charts
+    /** In place of a chart that is not drawn; [type] is its name in the file, such as "radar", or empty. */
+    open fun chartUnsupported(type: String): String =
+        if (type.isEmpty()) "This chart can't be shown" else "This chart can't be shown ($type)"
+
+    companion object {
+        private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        private val ENGLISH = OfficeStrings()
+        private val VIETNAMESE by lazy { VietnameseOfficeStrings() }
+
+        /** The built-in words for [locale]: Vietnamese for Vietnamese, English for every other language. */
+        fun forLocale(locale: Locale = Locale.getDefault()): OfficeStrings = if (locale.language == "vi") VIETNAMESE else ENGLISH
+    }
+}
+
+/** The words of the built-in interface in Vietnamese. */
+open class VietnameseOfficeStrings : OfficeStrings() {
+    override val cancel get() = "Huỷ"
+    override val close get() = "Đóng"
+    override val save get() = "Lưu"
+    override val edit get() = "Sửa"
+    override val delete get() = "Xoá"
+
+    override val openingFile get() = "Đang mở tệp…"
+    override val newDocumentName get() = "Tài liệu mới"
+
+    override fun error(reason: Reason?, actualFormat: String?): OfficeErrorText.Text = when (reason) {
+        null -> OfficeErrorText.Text("Không mở được tệp", "Đã có lỗi khi đọc tệp này. Hãy thử mở lại.")
+        Reason.PASSWORD_PROTECTED -> OfficeErrorText.Text(
+            "Tệp có mật khẩu",
+            "Tệp này được bảo vệ bằng mật khẩu nên chưa mở được ở đây.",
+        )
+        Reason.WRONG_PASSWORD -> OfficeErrorText.Text(
+            "Sai mật khẩu",
+            "Mật khẩu không đúng. Hãy kiểm tra chữ hoa, chữ thường rồi thử lại.",
+        )
+        Reason.ENCRYPTION_UNSUPPORTED -> OfficeErrorText.Text(
+            "Tệp có mật khẩu",
+            "Tệp này được đặt mật khẩu theo kiểu cũ mà ứng dụng chưa mở được. Hãy mở trên máy tính, " +
+                "lưu lại bằng Office mới hơn, hoặc bỏ mật khẩu rồi gửi lại.",
+        )
+        Reason.DAMAGED -> OfficeErrorText.Text(
+            "Tệp bị hỏng",
+            "Nội dung tệp bị hỏng hoặc chưa tải về hết. Hãy thử tải lại tệp.",
+        )
+        Reason.NOT_OFFICE -> OfficeErrorText.Text("Không phải tệp Office", notOffice(actualFormat))
+        Reason.OLD_VERSION -> OfficeErrorText.Text(
+            "Phiên bản Office quá cũ",
+            "Tệp được lưu bằng Office 95 hoặc cũ hơn. Hãy mở trên máy tính và lưu lại bằng Office mới hơn.",
+        )
+        Reason.TOO_LARGE -> OfficeErrorText.Text("Tệp quá lớn", "Tệp quá lớn để mở trên thiết bị này.")
+        Reason.EMPTY -> OfficeErrorText.Text("Tệp trống", "Tệp không có nội dung, hoặc chưa tải về hết.")
+        Reason.CANNOT_OPEN -> OfficeErrorText.Text(
+            "Không đọc được tệp",
+            "Tệp đã bị xoá hoặc di chuyển, hoặc ứng dụng không có quyền đọc tệp.",
+        )
+    }
+
+    private fun notOffice(format: String?): String {
+        val what = when (format) {
+            null -> return "Tệp này không phải tài liệu Word, Excel hay PowerPoint."
+            "PDF" -> "tệp PDF"
+            "RTF" -> "tài liệu RTF"
+            "ODT" -> "tài liệu OpenDocument (ODT)"
+            "ODS" -> "bảng tính OpenDocument (ODS)"
+            "ODP" -> "bản trình chiếu OpenDocument (ODP)"
+            "EPUB" -> "sách điện tử EPUB"
+            "TXT" -> "tệp văn bản thường"
+            "HTML" -> "trang web HTML"
+            "XML", "JSON" -> "tệp dữ liệu $format"
+            "ZIP", "GZIP", "RAR", "7Z" -> "tệp nén $format"
+            "PNG", "JPEG", "GIF", "WebP", "HEIC", "BMP", "TIFF" -> "ảnh $format"
+            else -> "tệp $format"
+        }
+        return "Đây là $what, không phải tài liệu Word, Excel hay PowerPoint. Hãy mở bằng ứng dụng phù hợp."
+    }
+
+    override val passwordTitle get() = "Tệp có mật khẩu"
+    override val passwordHint get() = "Nhập mật khẩu để mở tệp."
+    override val password get() = "Mật khẩu"
+    override val passwordWrong get() = "Sai mật khẩu. Hãy thử lại."
+    override val passwordShow get() = "Hiện"
+    override val passwordHide get() = "Ẩn"
+    override val passwordOpen get() = "Mở"
+    override val passwordSetTitle get() = "Đặt mật khẩu"
+    override val passwordChangeTitle get() = "Đổi mật khẩu"
+    override val passwordNotice get() = "Mật khẩu có hiệu lực từ lần lưu tới. Nếu quên mật khẩu thì không có cách nào mở lại tệp."
+    override val passwordNew get() = "Mật khẩu mới"
+    override val passwordRepeat get() = "Nhập lại mật khẩu"
+    override val passwordsDiffer get() = "Hai mật khẩu không giống nhau."
+    override val passwordRemove get() = "Gỡ mật khẩu"
+    override val passwordSet get() = "Đặt"
+    override val passwordChange get() = "Đổi"
+
+    override fun convertTitle(to: String) = "Chỉnh sửa bản sao $to"
+    override fun convertMessage(from: String, to: String) =
+        "Tệp định dạng cũ $from sẽ được lưu thành bản sao $to để chỉnh sửa. Tệp gốc được giữ nguyên."
+
+    override fun convertLosses(from: OfficeFormat) = when (from) {
+        OfficeFormat.XLS -> "Biểu đồ, hình vẽ trên trang tính và macro không được chuyển sang bản sao."
+        else -> "Biểu đồ, SmartArt và macro không được chuyển sang bản sao."
+    }
+    override val convertKeepsPassword get() = "Bản sao giữ mật khẩu của tệp gốc."
+    override fun convertFailed(detail: String) = "Không chuyển đổi được: $detail"
+    override val converting get() = "Đang chuyển đổi…"
+    override val convert get() = "Tạo bản sao"
+
+    override val findHint get() = "Tìm trong tài liệu"
+    override val findNothing get() = "Không thấy"
+    override val copied get() = "Đã chép"
+
+    override fun comments(count: Int, cell: String?) =
+        "Bình luận" + (if (cell == null) "" else " · $cell") + if (count == 1) "" else " ($count)"
+
+    override val anonymous get() = "Ẩn danh"
+    override val commentResolved get() = "Đã giải quyết"
+    override val commentResolve get() = "Giải quyết"
+    override val commentReopen get() = "Mở lại"
+    override val commentHint get() = "Nhập bình luận…"
+    override val commentDelete get() = "Xoá bình luận"
+
+    override fun date(year: Int, month: Int, day: Int, time: String?): String {
+        fun two(n: Int) = n.toString().padStart(2, '0')
+        return "${two(day)}/${two(month)}/$year" + if (time == null) "" else " $time"
+    }
+
+    override val notes get() = "Ghi chú"
+    override val notesEdit get() = "Sửa ghi chú"
+
+    override fun chartUnsupported(type: String) = "Chưa hiển thị được biểu đồ $type".trim()
+}
+
+/**
+ * The words the viewers inside use. By default null: the built-in ones for the device's language,
+ * or the app's own language where Android or the app sets one.
+ */
+val LocalOfficeStrings: ProvidableCompositionLocal<OfficeStrings?> = staticCompositionLocalOf { null }
+
+/** The words to use here. */
+@Composable
+@ReadOnlyComposable
+internal fun officeStrings(): OfficeStrings =
+    LocalOfficeStrings.current ?: OfficeStrings.forLocale(LocalConfiguration.current.locales[0] ?: Locale.getDefault())

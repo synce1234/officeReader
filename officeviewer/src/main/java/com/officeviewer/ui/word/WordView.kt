@@ -14,6 +14,7 @@ import com.officeviewer.ui.SELECTION
 import com.officeviewer.ui.SelectionToolbar
 import com.officeviewer.ui.ZoomState
 import com.officeviewer.ui.drawSelectionHandle
+import com.officeviewer.ui.officeStrings
 import com.officeviewer.ui.rememberCopyText
 import com.officeviewer.ui.selectionGestures
 import androidx.compose.runtime.rememberCoroutineScope
@@ -127,7 +128,8 @@ internal fun WordView(doc: WordDocument, modifier: Modifier = Modifier, find: Of
 @Composable
 private fun WordPages(doc: WordDocument, engine: WordLayoutEngine, modifier: Modifier, find: OfficeFindState?, state: LazyListState, editor: WordEditor?) {
     val resolver = LocalFontFamilyResolver.current
-    val charts = remember(resolver) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U) }
+    val strings = officeStrings()
+    val charts = remember(resolver, strings) { ChartPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), U, strings) }
     val diagrams = remember(resolver, charts) { DiagramPainter(TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0), charts) }
     val pages by produceState<List<Page>?>(null, doc, engine) {
         value = withContext(Dispatchers.Default) { engine.layout(doc) }
@@ -308,7 +310,7 @@ private fun WordPages(doc: WordDocument, engine: WordLayoutEngine, modifier: Mod
         val items = openComments?.mapNotNull { doc.comments.getOrNull(it) }.orEmpty()
         if (items.isNotEmpty()) {
             CommentPanel(
-                title = if (items.size == 1) "Bình luận" else "Bình luận (${items.size})",
+                title = officeStrings().comments(items.size, null),
                 comments = items.map { CommentItem(it.author, it.date, it.text, it.resolved) },
                 accent = COMMENT_LINE,
                 onDismiss = { openComments = null },

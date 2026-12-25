@@ -6,6 +6,7 @@ import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.Workbook
+import com.officeviewer.ui.VietnameseOfficeStrings
 import com.officeviewer.ui.formatCommentDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -114,9 +115,10 @@ class CommentsTest {
 
     @Test
     fun dateFormatting() {
-        assertEquals("18/12/2026 09:30", formatCommentDate("2026-12-18T09:30:00Z"))
-        assertEquals("18/12/2026", formatCommentDate("2026-12-18"))
-        assertNull(formatCommentDate(null))
-        assertNull(formatCommentDate("bad"))
+        val strings = VietnameseOfficeStrings()
+        assertEquals("18/12/2026 09:30", formatCommentDate("2026-12-18T09:30:00Z", strings))
+        assertEquals("18/12/2026", formatCommentDate("2026-12-18", strings))
+        assertNull(formatCommentDate(null, strings))
+        assertNull(formatCommentDate("bad", strings))
     }
 }

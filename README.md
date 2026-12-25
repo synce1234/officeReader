@@ -95,6 +95,20 @@ val document = OfficeReader.read(file)
 OfficeWriter.convert(oldDocFile, newDocxFile, password = null)
 ```
 
+### Language
+
+The viewing interface is in Vietnamese on Vietnamese devices and in English everywhere else. To change a text or add a language, extend `OfficeStrings` (English) or `VietnameseOfficeStrings`:
+
+```kotlin
+object MyStrings : OfficeStrings() {
+    override val findHint get() = "Search this contract"
+}
+
+CompositionLocalProvider(LocalOfficeStrings provides MyStrings) {
+    OfficeViewer(uri = uri)
+}
+```
+
 ## Sample app
 
 The `sample` module opens files from the device, includes example documents and shows editing and saving. With a device or emulator connected:
@@ -111,7 +125,7 @@ The `sample` module opens files from the device, includes example documents and 
 
 ## Limitations
 
-- The built-in interface text is in Vietnamese.
+- The editing toolbars, cards and messages are in Vietnamese only.
 - Radar, bubble, surface and newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
 - Files encrypted with Office 2007's Standard encryption or the old XOR method cannot be opened.
 - Track changes covers text, paragraph breaks and inserted images. Formatting and table changes are applied directly.

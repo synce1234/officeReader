@@ -40,6 +40,7 @@ import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.TextBody
 import com.officeviewer.model.TextParagraph
 import com.officeviewer.model.TextRun
+import com.officeviewer.ui.officeStrings
 
 /**
  * The speaker's notes under a slide, as plain reading text: bold, italic, underline, colors and
@@ -75,9 +76,9 @@ internal fun SlideNotes(
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Ghi chú", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF707070))
+            Text(officeStrings().notes, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF707070))
             Spacer(Modifier.weight(1f))
-            if (onEdit != null) EditChip("✎ Sửa ghi chú", onEdit)
+            if (onEdit != null) EditChip("✎ " + officeStrings().notesEdit, onEdit)
         }
         val link by rememberUpdatedState(onLink)
         // A new [resetKey] clears the selection: one selection at a time in the whole presentation.

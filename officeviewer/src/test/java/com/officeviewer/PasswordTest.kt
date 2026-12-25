@@ -9,6 +9,7 @@ import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.ui.OfficeErrorText
+import com.officeviewer.ui.VietnameseOfficeStrings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -56,7 +57,7 @@ class PasswordTest {
     fun wrongPassword() {
         val e = readError(resource("password_protected.docx"), "sai-mat-khau")
         assertEquals(Reason.WRONG_PASSWORD, e.reason)
-        assertEquals("Sai mật khẩu", OfficeErrorText.describe(e).title)
+        assertEquals("Sai mật khẩu", OfficeErrorText.describe(e, VietnameseOfficeStrings()).title)
     }
 
     @Test

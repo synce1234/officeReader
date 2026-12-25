@@ -77,6 +77,7 @@ import com.officeviewer.ui.FormatChip
 import com.officeviewer.ui.TEXT_COLOR_SWATCHES
 import com.officeviewer.ui.OfficeEditState
 import com.officeviewer.ui.formatCommentDate
+import com.officeviewer.ui.officeStrings
 import com.officeviewer.ui.rememberImagePicker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -827,6 +828,7 @@ internal fun WordCommentCards(doc: WordDocument, editor: WordEditor, modifier: M
 internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
     val change = editor.change ?: return
     val count = editor.changes.size
+    val strings = officeStrings()
     Surface(
         modifier = modifier.padding(12.dp).widthIn(max = 520.dp).fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -846,7 +848,7 @@ internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
             HorizontalDivider(color = Color(0xFFEEEEEE))
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    listOfNotNull(change.author.ifBlank { "Ẩn danh" }, formatCommentDate(change.date)).joinToString(" · "),
+                    listOfNotNull(change.author.ifBlank { strings.anonymous }, formatCommentDate(change.date, strings)).joinToString(" · "),
                     fontSize = 12.sp,
                     color = Color(0xFF757575),
                     maxLines = 1,

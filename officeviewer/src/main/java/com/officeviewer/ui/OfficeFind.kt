@@ -125,13 +125,14 @@ fun rememberOfficeFindState(): OfficeFindState = remember { OfficeFindState() }
 fun OfficeFindBar(state: OfficeFindState, modifier: Modifier = Modifier) {
     val focus = remember { FocusRequester() }
     val green = Color(0xFF107C41)
+    val strings = officeStrings()
     Column(modifier.fillMaxWidth().background(Color.White)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextField(
                 value = state.query,
                 onValueChange = { state.query = it },
                 singleLine = true,
-                placeholder = { Text("Tìm trong tài liệu") },
+                placeholder = { Text(strings.findHint) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { state.next() }),
                 colors = TextFieldDefaults.colors(
@@ -143,7 +144,7 @@ fun OfficeFindBar(state: OfficeFindState, modifier: Modifier = Modifier) {
                 modifier = Modifier.weight(1f).focusRequester(focus),
             )
             Text(
-                text = findStatus(state),
+                text = findStatus(state, strings),
                 fontSize = 13.sp,
                 color = Color(0xFF606060),
                 maxLines = 1,
@@ -159,8 +160,8 @@ fun OfficeFindBar(state: OfficeFindState, modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
-private fun findStatus(state: OfficeFindState): String {
+private fun findStatus(state: OfficeFindState, strings: OfficeStrings): String {
     if (state.query.isBlank()) return ""
     val n = state.matchCount ?: return "…"
-    return if (n == 0) "Không thấy" else "${state.current + 1}/$n"
+    return if (n == 0) strings.findNothing else "${state.current + 1}/$n"
 }

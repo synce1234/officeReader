@@ -287,11 +287,12 @@ internal fun rememberCopyText(): (String) -> Unit {
     val clipboard = LocalClipboard.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    return remember(clipboard, context, scope) {
+    val copied = officeStrings().copied
+    return remember(clipboard, context, scope, copied) {
         { text ->
             scope.launch {
                 clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("text", text)))
-                if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Đã chép", Toast.LENGTH_SHORT).show()
+                if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, copied, Toast.LENGTH_SHORT).show()
             }
         }
     }

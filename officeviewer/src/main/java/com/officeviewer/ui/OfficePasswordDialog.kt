@@ -31,32 +31,33 @@ fun OfficePasswordDialog(editState: OfficeEditState, onDismiss: () -> Unit) {
     var first by remember { mutableStateOf("") }
     var second by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
+    val strings = officeStrings()
     val had = editState.hasPassword
     val differs = second.isNotEmpty() && !first.startsWith(second)
     val look = if (visible) VisualTransformation.None else PasswordVisualTransformation()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (had) "Đổi mật khẩu" else "Đặt mật khẩu") },
+        title = { Text(if (had) strings.passwordChangeTitle else strings.passwordSetTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Mật khẩu có hiệu lực từ lần lưu tới. Nếu quên mật khẩu thì không có cách nào mở lại tệp.")
+                Text(strings.passwordNotice)
                 OutlinedTextField(
                     value = first,
                     onValueChange = { first = it.take(OfficeEditState.MAX_PASSWORD_LENGTH) },
-                    label = { Text("Mật khẩu mới") },
+                    label = { Text(strings.passwordNew) },
                     singleLine = true,
                     visualTransformation = look,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
-                    trailingIcon = { TextButton(onClick = { visible = !visible }) { Text(if (visible) "Ẩn" else "Hiện") } },
+                    trailingIcon = { TextButton(onClick = { visible = !visible }) { Text(if (visible) strings.passwordHide else strings.passwordShow) } },
                     modifier = Modifier.padding(top = 12.dp).fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = second,
                     onValueChange = { second = it.take(OfficeEditState.MAX_PASSWORD_LENGTH) },
-                    label = { Text("Nhập lại mật khẩu") },
+                    label = { Text(strings.passwordRepeat) },
                     singleLine = true,
                     isError = differs,
-                    supportingText = if (differs) ({ Text("Hai mật khẩu không giống nhau.") }) else null,
+                    supportingText = if (differs) ({ Text(strings.passwordsDiffer) }) else null,
                     visualTransformation = look,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
@@ -65,7 +66,7 @@ fun OfficePasswordDialog(editState: OfficeEditState, onDismiss: () -> Unit) {
                     TextButton(onClick = {
                         editState.setPassword(null)
                         onDismiss()
-                    }) { Text("Gỡ mật khẩu") }
+                    }) { Text(strings.passwordRemove) }
                 }
             }
         },
@@ -76,8 +77,8 @@ fun OfficePasswordDialog(editState: OfficeEditState, onDismiss: () -> Unit) {
                     editState.setPassword(first)
                     onDismiss()
                 },
-            ) { Text(if (had) "Đổi" else "Đặt") }
+            ) { Text(if (had) strings.passwordChange else strings.passwordSet) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Huỷ") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } },
     )
 }

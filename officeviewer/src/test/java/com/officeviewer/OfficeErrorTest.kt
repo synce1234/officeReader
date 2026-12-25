@@ -2,6 +2,7 @@ package com.officeviewer
 
 import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.ui.OfficeErrorText
+import com.officeviewer.ui.VietnameseOfficeStrings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -43,11 +44,13 @@ class OfficeErrorTest {
         throw AssertionError()
     }
 
+    private val vietnamese = VietnameseOfficeStrings()
+
     @Test
     fun passwordProtected() {
         val e = readError(resource("password_protected.docx"))
         assertEquals(Reason.PASSWORD_PROTECTED, e.reason)
-        assertEquals("Tệp có mật khẩu", OfficeErrorText.describe(e).title)
+        assertEquals("Tệp có mật khẩu", OfficeErrorText.describe(e, vietnamese).title)
     }
 
     @Test
@@ -55,7 +58,7 @@ class OfficeErrorTest {
         val e = readError(file("report.docx", "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n".toByteArray()))
         assertEquals(Reason.NOT_OFFICE, e.reason)
         assertEquals("PDF", e.actualFormat)
-        val text = OfficeErrorText.describe(e)
+        val text = OfficeErrorText.describe(e, vietnamese)
         assertEquals("Không phải tệp Office", text.title)
         assertTrue(text.detail, "PDF" in text.detail)
     }
@@ -79,7 +82,7 @@ class OfficeErrorTest {
         val bytes = "PK\u0003\u0004".toByteArray() + ByteArray(200) { (it * 7).toByte() }
         val e = readError(file("broken.docx", bytes))
         assertEquals(Reason.DAMAGED, e.reason)
-        assertEquals("Tệp bị hỏng", OfficeErrorText.describe(e).title)
+        assertEquals("Tệp bị hỏng", OfficeErrorText.describe(e, vietnamese).title)
     }
 
     @Test
@@ -97,12 +100,12 @@ class OfficeErrorTest {
     @Test
     fun everyReasonHasVietnameseText() {
         for (r in Reason.entries) {
-            val text = OfficeErrorText.describe(OfficeReadException("x", reason = r))
+            val text = OfficeErrorText.describe(OfficeReadException("x", reason = r), vietnamese)
             assertTrue(r.name, text.title.isNotBlank() && text.detail.isNotBlank())
             assertTrue(r.name, "The " !in text.detail && "file" !in text.detail)
         }
-        val other = OfficeErrorText.describe(FileNotFoundException("/x"))
+        val other = OfficeErrorText.describe(FileNotFoundException("/x"), vietnamese)
         assertEquals("Không đọc được tệp", other.title)
-        assertEquals("Không mở được tệp", OfficeErrorText.describe(IllegalStateException("boom")).title)
+        assertEquals("Không mở được tệp", OfficeErrorText.describe(IllegalStateException("boom"), vietnamese).title)
     }
 }

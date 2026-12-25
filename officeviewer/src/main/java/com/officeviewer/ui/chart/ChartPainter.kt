@@ -35,6 +35,7 @@ import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.LegendPosition
+import com.officeviewer.ui.OfficeStrings
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -48,7 +49,7 @@ import kotlin.math.sin
  * in points; [measurer] measures text with 1pt = [unit] pixels (its density is [unit]).
  * Keep one instance per view: it caches text layouts.
  */
-internal class ChartPainter(private val measurer: TextMeasurer, private val unit: Float) {
+internal class ChartPainter(private val measurer: TextMeasurer, private val unit: Float, private val strings: OfficeStrings) {
 
     private data class TextKey(val text: String, val size: Float, val color: Int, val bold: Boolean, val maxW: Int, val lines: Int)
 
@@ -279,7 +280,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     private fun DrawScope.drawUnsupported(area: Rect, chart: Chart) {
         val name = chart.plots.firstOrNull()?.sourceName?.removeSuffix("Chart") ?: ""
-        val l = text("Chưa hiển thị được biểu đồ $name".trim(), chart.textSizePt + 1f, chart.textColor, false, area.width, 3)
+        val l = text(strings.chartUnsupported(name), chart.textSizePt + 1f, chart.textColor, false, area.width, 3)
         drawLayout(l, area.center.x - width(l) / 2, area.center.y - height(l) / 2)
     }
 

@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import com.officeviewer.ui.Handle
 import com.officeviewer.ui.SelectionTarget
 import com.officeviewer.ui.SelectionToolbar
+import com.officeviewer.ui.officeStrings
 import com.officeviewer.ui.rememberCopyText
 import com.officeviewer.ui.selectionGestures
 import com.officeviewer.ui.visibleInRoot
@@ -483,7 +484,7 @@ internal fun WorkbookView(
                     val (r, c) = commentCell!!
                     val ref = "${columnName(c)}${r + 1}"
                     CommentPanel(
-                        title = if (openComments.size == 1) "Bình luận · $ref" else "Bình luận · $ref (${openComments.size})",
+                        title = officeStrings().comments(openComments.size, ref),
                         comments = openComments.map { CommentItem(it.author, it.date, it.text) },
                         accent = COMMENT_TRIANGLE,
                         onDismiss = { commentCell = null },
@@ -998,7 +999,8 @@ private fun SheetCanvas(
     val measurer = remember(resolver) { TextMeasurer(resolver, Density(U, 1f), LayoutDirection.Ltr, 0) }
     val geo = remember(sheet) { SheetGeometry(sheet) }
     val dc = remember(sheet, resolver) { SheetDrawCache(resolver) }
-    val chartPainter = remember(measurer) { ChartPainter(measurer, U) }
+    val strings = officeStrings()
+    val chartPainter = remember(measurer, strings) { ChartPainter(measurer, U, strings) }
     val diagramPainter = remember(measurer, chartPainter) { DiagramPainter(measurer, chartPainter) }
     val images = rememberImages(
         remember(sheet) { (sheet.images.map { it.image } + sheet.diagrams.flatMap { it.diagram.images() }).distinct() },

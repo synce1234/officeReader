@@ -57,6 +57,7 @@ internal fun CommentPanel(
     modifier: Modifier = Modifier,
     actions: CommentActions? = null,
 ) {
+    val strings = officeStrings()
     Surface(
         modifier = modifier
             .padding(12.dp)
@@ -92,7 +93,7 @@ internal fun CommentPanel(
                         .padding(start = 8.dp),
                 )
                 TextButton(onClick = onDismiss) {
-                    Text("Đóng", fontSize = 13.sp, color = Color(0xFF555555))
+                    Text(strings.close, fontSize = 13.sp, color = Color(0xFF555555))
                 }
             }
             HorizontalDivider(color = Color(0xFFEEEEEE))
@@ -114,7 +115,7 @@ internal fun CommentPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = item.author.ifBlank { "Ẩn danh" },
+                                    text = item.author.ifBlank { strings.anonymous },
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color(0xFF202020),
@@ -122,7 +123,7 @@ internal fun CommentPanel(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
-                                formatCommentDate(item.date)?.let { d ->
+                                formatCommentDate(item.date, strings)?.let { d ->
                                     Text(
                                         text = d,
                                         fontSize = 11.sp,
@@ -133,7 +134,7 @@ internal fun CommentPanel(
                             }
                             if (item.resolved) {
                                 Text(
-                                    text = "✓ Đã giải quyết",
+                                    text = "✓ " + strings.commentResolved,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = Color(0xFF137333),
@@ -152,9 +153,9 @@ internal fun CommentPanel(
                             }
                             if (actions != null) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    CommentAction("Sửa", Color(0xFF185ABD)) { actions.onEdit(i) }
-                                    CommentAction(if (item.resolved) "Mở lại" else "Giải quyết", Color(0xFF137333)) { actions.onResolve(i) }
-                                    CommentAction("Xoá", Color(0xFFC5221F)) { actions.onDelete(i) }
+                                    CommentAction(strings.edit, Color(0xFF185ABD)) { actions.onEdit(i) }
+                                    CommentAction(if (item.resolved) strings.commentReopen else strings.commentResolve, Color(0xFF137333)) { actions.onResolve(i) }
+                                    CommentAction(strings.delete, Color(0xFFC5221F)) { actions.onDelete(i) }
                                 }
                             }
                         }
@@ -180,7 +181,7 @@ private fun CommentAction(label: String, color: Color, onClick: () -> Unit) {
 @Composable
 internal fun CommentEditorPanel(
     title: String,
-    /** Shown above the field ("Ẩn danh" when blank); null shows no author line. */
+    /** Shown above the field ([OfficeStrings.anonymous] when blank); null shows no author line. */
     author: String?,
     state: TextFieldState,
     accent: Color,
@@ -189,10 +190,11 @@ internal fun CommentEditorPanel(
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    placeholder: String = "Nhập bình luận…",
-    deleteLabel: String = "Xoá bình luận",
+    placeholder: String = officeStrings().commentHint,
+    deleteLabel: String = officeStrings().commentDelete,
     maxLines: Int = 6,
 ) {
+    val strings = officeStrings()
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Surface(
@@ -230,7 +232,7 @@ internal fun CommentEditorPanel(
                         .padding(start = 8.dp),
                 )
                 TextButton(onClick = onDismiss) {
-                    Text("Huỷ", fontSize = 13.sp, color = Color(0xFF555555))
+                    Text(strings.cancel, fontSize = 13.sp, color = Color(0xFF555555))
                 }
             }
             HorizontalDivider(color = Color(0xFFEEEEEE))
@@ -240,7 +242,7 @@ internal fun CommentEditorPanel(
             ) {
                 if (author != null) {
                     Text(
-                        text = author.ifBlank { "Ẩn danh" },
+                        text = author.ifBlank { strings.anonymous },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFF202020),
@@ -275,7 +277,7 @@ internal fun CommentEditorPanel(
                     }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onSave) {
-                        Text("Lưu", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF107C41))
+                        Text(strings.save, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF107C41))
                     }
                 }
             }
@@ -283,8 +285,8 @@ internal fun CommentEditorPanel(
     }
 }
 
-/** Formats an ISO-8601 date ("2026-12-18T09:30:00Z") to "18/12/2026 09:30" (or "18/12/2026"). */
-internal fun formatCommentDate(iso: String?): String? {
+/** Writes an ISO-8601 date ("2026-12-18T09:30:00Z", or without a time) as [strings] has it; null if it is not one. */
+internal fun formatCommentDate(iso: String?, strings: OfficeStrings): String? {
     val s = iso?.trim()?.takeIf { it.length >= 10 } ?: return null
     val y = s.substring(0, 4)
     val m = s.substring(5, 7)
@@ -293,9 +295,10 @@ internal fun formatCommentDate(iso: String?): String? {
     val time = if (s.length >= 16 && (s[10] == 'T' || s[10] == ' ') && s[13] == ':') {
         val hh = s.substring(11, 13)
         val mm = s.substring(14, 16)
-        if (hh.all(Char::isDigit) && mm.all(Char::isDigit)) " $hh:$mm" else ""
+        if (hh.all(Char::isDigit) && mm.all(Char::isDigit)) "$hh:$mm" else null
     } else {
-        ""
+        null
     }
-    return "$d/$m/$y$time"
+    if (m.toInt() !in 1..12) return null
+    return strings.date(y.toInt(), m.toInt(), d.toInt(), time)
 }

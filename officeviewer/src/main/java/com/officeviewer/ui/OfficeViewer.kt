@@ -164,7 +164,7 @@ fun OfficeViewer(
     newDocument: OfficeFormat,
     editState: OfficeEditState,
     modifier: Modifier = Modifier,
-    fileName: String = "Tài liệu mới.${newDocument.name.lowercase()}",
+    fileName: String = rememberNewFileName(newDocument),
     loading: @Composable (progress: Float?) -> Unit = { DefaultLoading(it) },
     error: @Composable (Throwable) -> Unit = { DefaultError(it) },
     findState: OfficeFindState? = null,
@@ -175,6 +175,13 @@ fun OfficeViewer(
     val context = LocalContext.current.applicationContext
     val source = remember(newDocument, fileName) { NewSource(context, newDocument, fileName) }
     SourceViewer(source, modifier, loading, error, {}, findState, findBar, onLinkClick, showSlideNotes, editState) {}
+}
+
+/** Kept when the language changes, since a new name would start a new document. */
+@Composable
+private fun rememberNewFileName(format: OfficeFormat): String {
+    val name = officeStrings().newDocumentName
+    return remember(format) { "$name.${format.name.lowercase()}" }
 }
 
 /** Where a viewer's document comes from. Reading is blocking. */
@@ -486,7 +493,7 @@ private fun DefaultLoading(progress: Float?) {
         return
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Đang mở tệp…", fontSize = 14.sp, color = Color(0xFF606060))
+        Text(officeStrings().openingFile, fontSize = 14.sp, color = Color(0xFF606060))
         LinearProgressIndicator(
             progress = { progress },
             modifier = Modifier.padding(top = 12.dp).width(220.dp),
@@ -510,7 +517,7 @@ private fun DefaultError(e: Throwable) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val text = OfficeErrorText.describe(e)
+        val text = OfficeErrorText.describe(e, officeStrings())
         Text(text.title, fontSize = 18.sp, color = Color(0xFF202020), textAlign = TextAlign.Center)
         Text(
             text.detail,
@@ -524,26 +531,23 @@ private fun DefaultError(e: Throwable) {
 
 @Composable
 private fun DefaultConvertPrompt(request: ConvertRequest) {
+    val strings = officeStrings()
     val from = ".${request.from.name.lowercase()}"
     val to = ".${request.to.name.lowercase()}"
     AlertDialog(
         // A tap outside does not stop a conversion; the back key and the button do.
         onDismissRequest = request.cancel,
         properties = DialogProperties(dismissOnClickOutside = !request.isConverting),
-        title = { Text("Chỉnh sửa bản sao $to") },
+        title = { Text(strings.convertTitle(to)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Tệp định dạng cũ $from sẽ được lưu thành bản sao $to để chỉnh sửa. Tệp gốc được giữ nguyên.")
-                val left = when (request.from) {
-                    OfficeFormat.XLS -> "Biểu đồ, hình vẽ trên trang tính và macro"
-                    else -> "Biểu đồ, SmartArt và macro"
-                }
-                Text("$left không được chuyển sang bản sao.", modifier = Modifier.padding(top = 8.dp))
-                if (request.hasPassword) Text("Bản sao giữ mật khẩu của tệp gốc.", modifier = Modifier.padding(top = 8.dp))
+                Text(strings.convertMessage(from, to))
+                Text(strings.convertLosses(request.from), modifier = Modifier.padding(top = 8.dp))
+                if (request.hasPassword) Text(strings.convertKeepsPassword, modifier = Modifier.padding(top = 8.dp))
                 if (request.isConverting) LinearProgressIndicator(Modifier.padding(top = 16.dp).fillMaxWidth())
                 request.error?.let {
                     Text(
-                        "Không chuyển đổi được: " + OfficeErrorText.describe(it).detail,
+                        strings.convertFailed(OfficeErrorText.describe(it, strings).detail),
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -552,10 +556,10 @@ private fun DefaultConvertPrompt(request: ConvertRequest) {
         },
         confirmButton = {
             TextButton(onClick = request.confirm, enabled = !request.isConverting) {
-                Text(if (request.isConverting) "Đang chuyển đổi…" else "Tạo bản sao")
+                Text(if (request.isConverting) strings.converting else strings.convert)
             }
         },
-        dismissButton = { TextButton(onClick = request.cancel) { Text("Huỷ") } },
+        dismissButton = { TextButton(onClick = request.cancel) { Text(strings.cancel) } },
     )
 }
 
@@ -564,6 +568,7 @@ private fun DefaultPasswordPrompt(request: PasswordRequest) {
     var text by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
+    val strings = officeStrings()
     fun submit() {
         if (text.isNotEmpty()) request.submit(text)
     }
@@ -575,9 +580,9 @@ private fun DefaultPasswordPrompt(request: PasswordRequest) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Tệp có mật khẩu", fontSize = 18.sp, color = Color(0xFF202020))
+        Text(strings.passwordTitle, fontSize = 18.sp, color = Color(0xFF202020))
         Text(
-            "Nhập mật khẩu để mở tệp.",
+            strings.passwordHint,
             fontSize = 14.sp,
             color = Color(0xFF606060),
             textAlign = TextAlign.Center,
@@ -587,10 +592,10 @@ private fun DefaultPasswordPrompt(request: PasswordRequest) {
             value = text,
             onValueChange = { text = it },
             singleLine = true,
-            label = { Text("Mật khẩu") },
+            label = { Text(strings.password) },
             isError = request.wrongPassword,
             supportingText = if (request.wrongPassword) {
-                { Text("Sai mật khẩu. Hãy thử lại.") }
+                { Text(strings.passwordWrong) }
             } else {
                 null
             },
@@ -598,7 +603,7 @@ private fun DefaultPasswordPrompt(request: PasswordRequest) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }),
             trailingIcon = {
-                TextButton(onClick = { visible = !visible }) { Text(if (visible) "Ẩn" else "Hiện") }
+                TextButton(onClick = { visible = !visible }) { Text(if (visible) strings.passwordHide else strings.passwordShow) }
             },
             modifier = Modifier
                 .padding(top = 16.dp)
@@ -607,7 +612,7 @@ private fun DefaultPasswordPrompt(request: PasswordRequest) {
                 .focusRequester(focus),
         )
         Button(onClick = { submit() }, enabled = text.isNotEmpty(), modifier = Modifier.padding(top = 12.dp)) {
-            Text("Mở")
+            Text(strings.passwordOpen)
         }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
