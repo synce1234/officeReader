@@ -22,7 +22,7 @@ It parses the files and draws them itself, aiming to look the way Word, Excel an
 - **Charts and graphics:** column, bar, line, area, pie, doughnut and scatter charts; SmartArt; EMF and WMF pictures.
 - **Find:** highlights every match and ignores case and accents, so "tieng viet" finds "Tiếng Việt".
 - **Links, text selection, copying and pinch to zoom.**
-- **Password-protected files:** Office 2010 and later (AES), and older RC4-encrypted DOC, XLS and PPT files.
+- **Password-protected files:** Office 2007 and later (AES), and older RC4-encrypted DOC, XLS and PPT files.
 
 ### Editing
 
@@ -126,7 +126,7 @@ The `sample` module opens files from the device, includes example documents and 
 ## Limitations
 
 - Radar, bubble, surface and newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
-- Files encrypted with Office 2007's Standard encryption or the old XOR method cannot be opened.
+- DOC and XLS files locked with the old XOR method cannot be opened.
 - Track changes covers text, paragraph breaks and inserted images. Formatting and table changes are applied directly.
 - Converting a DOC, XLS or PPT file drops charts, SmartArt and macros.
 - Some Excel functions, such as `OFFSET`, `INDIRECT` and `IRR`, are not recalculated.

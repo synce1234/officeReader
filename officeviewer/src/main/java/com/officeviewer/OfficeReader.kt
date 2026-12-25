@@ -22,6 +22,7 @@ import com.officeviewer.internal.xlsx.XlsxParser
 import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.internal.FormatSniffer
 import com.officeviewer.internal.crypto.AgileDecryptor
+import com.officeviewer.internal.crypto.StandardDecryptor
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
 import java.io.File
@@ -484,13 +485,14 @@ object OfficeReader {
 
     /** The ZIP in a password-protected DOCX, XLSX or PPTX. */
     private fun decryptPackage(cf: CompoundFile, password: String?): ByteArray {
-        if (password.isNullOrEmpty()) {
-            throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
-        }
         val info = cf.stream("EncryptionInfo")
             ?: throw OfficeReadException("Missing EncryptionInfo stream", reason = Reason.DAMAGED)
         val data = cf.stream("EncryptedPackage")
             ?: throw OfficeReadException("Missing EncryptedPackage stream", reason = Reason.DAMAGED)
+        if (StandardDecryptor.handles(info)) return StandardDecryptor.decrypt(info, data, password)
+        if (password.isNullOrEmpty()) {
+            throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
+        }
         return AgileDecryptor.decrypt(info, data, password)
     }
 
