@@ -105,22 +105,47 @@ class OfficeStringsTest {
         assertEquals("Đóng", own.close)
     }
 
-    /** Texts of the viewing interface belong in [OfficeStrings]; these files hold editing texts still to be moved there. */
+    /** Words shown to the user belong in [OfficeStrings], not in the code that shows them. */
     @Test
-    fun noVietnameseOutsideOfficeStrings() {
-        val editing = setOf("ImagePicker.kt", "SheetView.kt", "SlideEditing.kt", "SlideView.kt", "WordEditing.kt", "WordFlow.kt")
+    fun noWordsOutsideOfficeStrings() {
         val root = File("src/main/java")
         assertTrue(root.absolutePath, root.isDirectory)
-        val found = root.walk().filter { it.extension == "kt" && it.name != "OfficeStrings.kt" && it.name !in editing }.flatMap { f ->
+        val found = root.walk().filter { it.extension == "kt" && it.name != "OfficeStrings.kt" }.flatMap { f ->
             // Comments may quote Vietnamese examples.
-            f.readLines().filterNot { it.trim().startsWith("*") || it.trim().startsWith("/*") }.filter { line -> QUOTED.findAll(line.substringBefore(" // ")).any { hasVietnamese(it.value) } }.map { "${f.name}: ${it.trim()}" }
+            f.readLines().filterNot { it.trim().startsWith("*") || it.trim().startsWith("/*") }.filter { line ->
+                SHOWN.containsMatchIn(line) || QUOTED.findAll(line.substringBefore(" // ")).any { hasVietnamese(it.value) }
+            }.map { "${f.name}: ${it.trim()}" }
         }.toList()
         assertEquals(emptyList<String>(), found)
+    }
+
+    @Test
+    fun editingTextsWithValues() {
+        assertEquals("1 change is left in a locked area or automatic field.", english.changesLeft(1))
+        assertEquals("4 changes are left in locked areas or automatic fields.", english.changesLeft(4))
+        assertEquals("Slide 2 moved to position 1.", english.slideMoved(2, 1))
+        assertEquals("Đã chuyển slide 2 tới vị trí 1.", vietnamese.slideMoved(2, 1))
+        assertEquals("Ô bảng (hàng 3, cột 1)", vietnamese.slideTableCell(3, 1))
+    }
+
+    /** Each text that takes values gets them all into its words, and has no Vietnamese in English. */
+    @Test
+    fun valuesAreShown() {
+        for (t in texts.filter { m -> m.parameterCount > 0 && m.parameterTypes.all { it == Int::class.java || it == String::class.java } && m.name != "date" }) {
+            val values = t.parameterTypes.mapIndexed { i, type -> if (type == Int::class.java) 71 + i else "v${71 + i}" }.toTypedArray<Any>()
+            for (s in listOf(english, vietnamese)) {
+                val text = t.invoke(s, *values) as String
+                for (v in values) assertTrue("${t.name}: $text", "$v" in text)
+                if (s === english) assertFalse(text, hasVietnamese(text))
+            }
+        }
     }
 
     private fun hasVietnamese(s: String) = s.any { it.lowercaseChar() in LETTERS }
 
     private companion object {
+        /** Words, or words after a sign, written straight into what draws them. */
+        val SHOWN = Regex("""(\bText|Chip|Action)\(\s*"[^"$]*\p{L}{2,}|notice = "|(title|label|placeholder) = "[^"$]*\p{L}{2,}""")
         val QUOTED = Regex("\"[^\"]*\"")
         const val LETTERS = "ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ"
     }

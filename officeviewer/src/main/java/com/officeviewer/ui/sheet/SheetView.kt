@@ -189,6 +189,7 @@ internal fun WorkbookView(
     find: OfficeFindState? = null,
     edit: OfficeEditState? = null,
 ) {
+    val strings = officeStrings()
     // Keyed by the sheet names, so the sheet shown stays when a preview is replaced by the full workbook.
     var index by rememberSaveable(book.sheets.map { it.name }) { mutableIntStateOf(book.activeSheet.coerceIn(0, max(0, book.sheets.size - 1))) }
     val editing = edit != null && edit.enabled && edit.isEditable
@@ -364,13 +365,13 @@ internal fun WorkbookView(
                             }
                             when {
                                 selection.firstRow == selection.lastRow && selection.firstCol == selection.lastCol || selection in now.merges ->
-                                    notice = "Kéo chấm tròn ở góc ô để chọn vùng cần gộp."
+                                    notice = strings.mergeHint
                                 edit.mergeCells(index, selection) -> {
                                     editCell = selection.firstRow to selection.firstCol
                                     rangeEnd = null
-                                    if (values > 1) notice = "Chỉ giữ lại giá trị đầu tiên của vùng; hoàn tác để lấy lại các giá trị khác."
+                                    if (values > 1) notice = strings.mergeKeepsFirst
                                 }
-                                else -> notice = "Không gộp được ô nằm trong bảng (Table)."
+                                else -> notice = strings.mergeInTable
                             }
                         }
                     },
@@ -464,7 +465,7 @@ internal fun WorkbookView(
                         keyboard?.hide()
                     }
                     CommentEditorPanel(
-                        title = (if (existing != null) "Sửa bình luận · " else "Thêm bình luận · ") + "${columnName(c)}${r + 1}",
+                        title = (if (existing != null) strings.commentEdit else strings.commentAdd) + " · ${columnName(c)}${r + 1}",
                         author = existing?.author ?: edit!!.commentAuthor,
                         state = commentText,
                         accent = COMMENT_TRIANGLE,
@@ -484,7 +485,7 @@ internal fun WorkbookView(
                     val (r, c) = commentCell!!
                     val ref = "${columnName(c)}${r + 1}"
                     CommentPanel(
-                        title = officeStrings().comments(openComments.size, ref),
+                        title = strings.comments(openComments.size, ref),
                         comments = openComments.map { CommentItem(it.author, it.date, it.text) },
                         accent = COMMENT_TRIANGLE,
                         onDismiss = { commentCell = null },
@@ -552,6 +553,7 @@ private fun FormulaBar(
     onUnmerge: (() -> Unit)? = null,
 ) {
     val green = Color(0xFF107C41)
+    val strings = officeStrings()
     var colorPicker by remember(cellRef) { mutableIntStateOf(0) } // 0 = closed, 1 = text color, 2 = fill color
     Column(Modifier.fillMaxWidth().background(Color(0xFFF7F9F8))) {
         Row(
@@ -579,7 +581,7 @@ private fun FormulaBar(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (state.text.isEmpty()) {
-                    Text("Nhập giá trị hoặc =công thức", color = Color(0xFF9AA0A6), fontSize = 14.sp, maxLines = 1)
+                    Text(strings.cellHint, color = Color(0xFF9AA0A6), fontSize = 14.sp, maxLines = 1)
                 }
                 BasicTextField(
                     state = state,
@@ -610,31 +612,31 @@ private fun FormulaBar(
                 FormatChip("U", active = cellStyle.underline, underline = true) {
                     onStyleChange(CellStylePatch(underline = !cellStyle.underline))
                 }
-                ColorChip("Chữ", swatch = cellStyle.color, active = colorPicker == 1) {
+                ColorChip(strings.textColor, swatch = cellStyle.color, active = colorPicker == 1) {
                     colorPicker = if (colorPicker == 1) 0 else 1
                 }
-                ColorChip("Nền", swatch = cellStyle.fill, active = colorPicker == 2) {
+                ColorChip(strings.fillColor, swatch = cellStyle.fill, active = colorPicker == 2) {
                     colorPicker = if (colorPicker == 2) 0 else 2
                 }
-                FormatChip("Trái", active = cellStyle.hAlign == CellHAlign.LEFT) {
+                FormatChip(strings.alignLeft, active = cellStyle.hAlign == CellHAlign.LEFT) {
                     onStyleChange(CellStylePatch(hAlign = if (cellStyle.hAlign == CellHAlign.LEFT) CellHAlign.GENERAL else CellHAlign.LEFT))
                 }
-                FormatChip("Giữa", active = cellStyle.hAlign == CellHAlign.CENTER) {
+                FormatChip(strings.alignCenter, active = cellStyle.hAlign == CellHAlign.CENTER) {
                     onStyleChange(CellStylePatch(hAlign = if (cellStyle.hAlign == CellHAlign.CENTER) CellHAlign.GENERAL else CellHAlign.CENTER))
                 }
-                FormatChip("Phải", active = cellStyle.hAlign == CellHAlign.RIGHT) {
+                FormatChip(strings.alignRight, active = cellStyle.hAlign == CellHAlign.RIGHT) {
                     onStyleChange(CellStylePatch(hAlign = if (cellStyle.hAlign == CellHAlign.RIGHT) CellHAlign.GENERAL else CellHAlign.RIGHT))
                 }
-                FormatChip("Trên", active = cellStyle.vAlign == VAlign.TOP) {
+                FormatChip(strings.alignTop, active = cellStyle.vAlign == VAlign.TOP) {
                     onStyleChange(CellStylePatch(vAlign = VAlign.TOP))
                 }
-                FormatChip("Giữa↕", active = cellStyle.vAlign == VAlign.CENTER) {
+                FormatChip(strings.alignMiddle, active = cellStyle.vAlign == VAlign.CENTER) {
                     onStyleChange(CellStylePatch(vAlign = VAlign.CENTER))
                 }
-                FormatChip("Dưới", active = cellStyle.vAlign == VAlign.BOTTOM) {
+                FormatChip(strings.alignBottom, active = cellStyle.vAlign == VAlign.BOTTOM) {
                     onStyleChange(CellStylePatch(vAlign = VAlign.BOTTOM))
                 }
-                FormatChip("Bọc chữ", active = cellStyle.wrap) {
+                FormatChip(strings.wrapText, active = cellStyle.wrap) {
                     onStyleChange(CellStylePatch(wrap = !cellStyle.wrap))
                 }
             }
@@ -650,7 +652,7 @@ private fun FormulaBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FormatChip(if (isText) "Mặc định" else "Không nền", active = activeColor == null) {
+                    FormatChip(if (isText) strings.colorAutomatic else strings.fillNone, active = activeColor == null) {
                         onStyleChange(if (isText) CellStylePatch(color = CellStylePatch.CLEAR_COLOR) else CellStylePatch(fill = CellStylePatch.CLEAR_COLOR))
                         colorPicker = 0
                     }
@@ -680,20 +682,20 @@ private fun FormulaBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showCommentAction) {
-                    StructureChip(if (hasComment) "💬 Sửa bình luận" else "💬 Thêm bình luận", onClick = onComment)
+                    StructureChip("💬 " + if (hasComment) strings.commentEdit else strings.commentAdd, onClick = onComment)
                 }
-                onImage?.let { StructureChip("🖼 Chèn ảnh", onClick = it) }
-                onMerge?.let { StructureChip("Gộp ô", onClick = it) }
-                onUnmerge?.let { StructureChip("Tách ô", onClick = it) }
+                onImage?.let { StructureChip("🖼 " + strings.insertImage, onClick = it) }
+                onMerge?.let { StructureChip(strings.mergeCells, onClick = it) }
+                onUnmerge?.let { StructureChip(strings.unmergeCells, onClick = it) }
                 if (showRowActions) {
-                    StructureChip("+ Hàng trên", onClick = onInsertRowAbove)
-                    StructureChip("+ Hàng dưới", onClick = onInsertRowBelow)
-                    StructureChip("− Hàng", enabled = canDeleteRow, danger = true, onClick = onDeleteRow)
+                    StructureChip("+ " + strings.rowAbove, onClick = onInsertRowAbove)
+                    StructureChip("+ " + strings.rowBelow, onClick = onInsertRowBelow)
+                    StructureChip("− " + strings.row, enabled = canDeleteRow, danger = true, onClick = onDeleteRow)
                 }
                 if (showColActions) {
-                    StructureChip("+ Cột trái", onClick = onInsertColLeft)
-                    StructureChip("+ Cột phải", onClick = onInsertColRight)
-                    StructureChip("− Cột", enabled = canDeleteCol, danger = true, onClick = onDeleteCol)
+                    StructureChip("+ " + strings.columnLeft, onClick = onInsertColLeft)
+                    StructureChip("+ " + strings.columnRight, onClick = onInsertColRight)
+                    StructureChip("− " + strings.column, enabled = canDeleteCol, danger = true, onClick = onDeleteCol)
                 }
             }
         }

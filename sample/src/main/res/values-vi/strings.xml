@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="new_document">Tài liệu mới</string>
+    <string name="document">Tài liệu</string>
+    <string name="user">Người dùng</string>
+    <string name="saved_copy">Đã lưu bản sao</string>
+    <string name="cannot_write">Không thể ghi vào vị trí đã chọn</string>
+    <string name="save_failed">Lỗi lưu: %1$s</string>
+    <string name="unknown">không rõ</string>
+    <string name="saved">Đã lưu</string>
+    <string name="conflict_title">Tệp đã bị thay đổi ở nơi khác</string>
+    <string name="conflict_text">Ứng dụng hoặc thiết bị khác đã sửa tệp này sau khi bạn mở. Ghi đè sẽ làm mất những thay đổi đó.</string>
+    <string name="copy_suffix">(bản sao)</string>
+    <string name="save_copy">Lưu thành bản sao</string>
+    <string name="cancel">Huỷ</string>
+    <string name="overwrite">Ghi đè</string>
+    <string name="unsaved_title">Có thay đổi chưa lưu</string>
+    <string name="unsaved_text">Bạn muốn lưu thay đổi trước khi rời khỏi tệp này không?</string>
+    <string name="save">Lưu</string>
+    <string name="discard">Bỏ thay đổi</string>
+    <string name="password">Mật khẩu</string>
+    <string name="done">Xong</string>
+    <string name="edit">Sửa</string>
+    <string name="find">Tìm</string>
+    <string name="open_file">Mở tệp</string>
+    <string name="choose_file">Chọn tệp Word, Excel hoặc PowerPoint</string>
+    <string name="create">Tạo tệp mới</string>
+    <string name="samples">Tệp mẫu</string>
+</resources>

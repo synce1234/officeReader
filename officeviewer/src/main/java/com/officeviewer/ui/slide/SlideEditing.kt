@@ -1,5 +1,7 @@
 package com.officeviewer.ui.slide
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextMeasurer
@@ -8,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,8 @@ import com.officeviewer.model.SlideSource
 import com.officeviewer.model.TableElement
 import com.officeviewer.model.Transform
 import com.officeviewer.model.source
+import com.officeviewer.ui.OfficeStrings
+import com.officeviewer.ui.officeStrings
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -301,6 +304,7 @@ internal fun SlideActionsBar(
     onImage: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val strings = officeStrings()
     Row(
         modifier
             .fillMaxWidth()
@@ -316,21 +320,27 @@ internal fun SlideActionsBar(
             color = Color(0xFF707070),
             modifier = grip.padding(horizontal = 8.dp, vertical = 2.dp),
         )
-        Text("Slide ${index + 1}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF505050))
-        Spacer(Modifier.weight(1f))
-        EditChip("↑", onUp, enabled = index > 0)
-        EditChip("↓", onDown, enabled = index < count - 1)
-        onImage?.let { EditChip("+ Ảnh", it) }
-        EditChip("Nhân bản", onDuplicate)
-        EditChip("Xoá", onDelete, enabled = count > 1)
+        Text(strings.slide(index + 1), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF505050))
+        // At the right end, or scrolled where they do not all fit.
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EditChip("↑", onUp, enabled = index > 0)
+            EditChip("↓", onDown, enabled = index < count - 1)
+            onImage?.let { EditChip("+ " + strings.image, it) }
+            EditChip(strings.duplicate, onDuplicate)
+            EditChip(strings.delete, onDelete, enabled = count > 1)
+        }
     }
 }
 
 /** Why text found by [slideEditHit] cannot be edited, for the user. */
-internal fun lockedMessage(origin: SlideOrigin): String = when (origin) {
-    SlideOrigin.SMARTART -> "Chữ trong SmartArt chưa sửa được."
-    SlideOrigin.LAYOUT, SlideOrigin.MASTER -> "Hình này thuộc bố cục / slide master nên không sửa được trên slide."
-    SlideOrigin.SLIDE -> "Hình này không sửa được."
+internal fun lockedMessage(origin: SlideOrigin, strings: OfficeStrings): String = when (origin) {
+    SlideOrigin.SMARTART -> strings.slideSmartArtLocked
+    SlideOrigin.LAYOUT, SlideOrigin.MASTER -> strings.slideMasterLocked
+    SlideOrigin.SLIDE -> strings.slideShapeLocked
 }
 
 /** The outline of the box being edited, drawn [s] pixels a slide point. */
@@ -357,8 +367,8 @@ internal fun emptyTextBoxes(slide: Slide): List<EditBox> = slide.elements.mapNot
     if (el.text?.paragraphs?.any { p -> p.runs.any { it.text.isNotBlank() } } == true) null else EditBox.of(el.xf)
 }
 
-/** A faint dashed frame saying how to write in [box], in words if they fit. */
-internal fun DrawScope.drawEmptyTextBox(box: EditBox, s: Float, measurer: TextMeasurer) {
+/** A faint dashed frame saying how to write in [box], with the words [hint] if they fit. */
+internal fun DrawScope.drawEmptyTextBox(box: EditBox, s: Float, measurer: TextMeasurer, hint: String) {
     val topLeft = Offset(box.x * s, box.y * s)
     val size = Size(box.w * s, box.h * s)
     rotate(box.turn, topLeft + Offset(size.width / 2, size.height / 2)) {
@@ -368,9 +378,9 @@ internal fun DrawScope.drawEmptyTextBox(box: EditBox, s: Float, measurer: TextMe
             size,
             style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))),
         )
-        val hint = measurer.measure("Chạm đúp để nhập chữ", TextStyle(color = EMPTY_BOX, fontSize = 12.sp))
-        if (hint.size.width <= size.width && hint.size.height <= size.height) {
-            drawText(hint, topLeft = topLeft + Offset((size.width - hint.size.width) / 2, (size.height - hint.size.height) / 2))
+        val words = measurer.measure(hint, TextStyle(color = EMPTY_BOX, fontSize = 12.sp))
+        if (words.size.width <= size.width && words.size.height <= size.height) {
+            drawText(words, topLeft = topLeft + Offset((size.width - words.size.width) / 2, (size.height - words.size.height) / 2))
         }
     }
 }
@@ -390,8 +400,8 @@ internal fun AddNotesCard(onClick: () -> Unit, modifier: Modifier = Modifier) {
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Ghi chú", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF707070))
-        Text("   ＋ Thêm ghi chú thuyết trình", fontSize = 13.sp, color = EDIT_ACCENT)
+        Text(officeStrings().notes, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF707070))
+        Text("   ＋ " + officeStrings().speakerNotesAdd, fontSize = 13.sp, color = EDIT_ACCENT)
     }
 }
 
@@ -402,6 +412,7 @@ internal fun EditChip(label: String, onClick: () -> Unit, modifier: Modifier = M
         label,
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
+        maxLines = 1,
         color = if (enabled) EDIT_ACCENT else Color(0xFFB0B0B0),
         modifier = modifier
             .background(if (enabled) Color(0xFFFBE9E4) else Color(0xFFF0F0F0), RoundedCornerShape(12.dp))

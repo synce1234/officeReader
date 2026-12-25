@@ -97,7 +97,7 @@ OfficeWriter.convert(oldDocFile, newDocxFile, password = null)
 
 ### Language
 
-The viewing interface is in Vietnamese on Vietnamese devices and in English everywhere else. To change a text or add a language, extend `OfficeStrings` (English) or `VietnameseOfficeStrings`:
+The built-in interface is in Vietnamese on Vietnamese devices and in English everywhere else. To change a text or add a language, extend `OfficeStrings` (English) or `VietnameseOfficeStrings`:
 
 ```kotlin
 object MyStrings : OfficeStrings() {
@@ -125,7 +125,6 @@ The `sample` module opens files from the device, includes example documents and 
 
 ## Limitations
 
-- The editing toolbars, cards and messages are in Vietnamese only.
 - Radar, bubble, surface and newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
 - Files encrypted with Office 2007's Standard encryption or the old XOR method cannot be opened.
 - Track changes covers text, paragraph breaks and inserted images. Formatting and table changes are applied directly.

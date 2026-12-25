@@ -74,6 +74,7 @@ import com.officeviewer.ui.CommentEditorPanel
 import com.officeviewer.ui.CommentItem
 import com.officeviewer.ui.CommentPanel
 import com.officeviewer.ui.FormatChip
+import com.officeviewer.ui.OfficeStrings
 import com.officeviewer.ui.TEXT_COLOR_SWATCHES
 import com.officeviewer.ui.OfficeEditState
 import com.officeviewer.ui.formatCommentDate
@@ -99,6 +100,9 @@ internal class WordEditor(private val edit: OfficeEditState) {
     /** The paragraph being edited (see [com.officeviewer.model.WordParagraph.source]), or null. */
     var active by mutableStateOf<Int?>(null)
         private set
+
+    /** The words of [notice]. */
+    var strings: OfficeStrings = OfficeStrings.forLocale()
 
     /** Something to tell the user, shown for a moment. */
     var notice by mutableStateOf<String?>(null)
@@ -143,7 +147,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
             // What was typed before is still as it was then.
             flush()
             edit.trackChanges = value
-            notice = if (value) "Chữ thêm và xoá từ đây được ghi thành thay đổi." else "Đã tắt ghi thay đổi."
+            notice = if (value) strings.trackingOn else strings.trackingOff
         }
 
     /** The active paragraph's text in the document, and all of [field] as last seen. */
@@ -157,7 +161,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
         flush()
         val t = id?.let { edit.paragraphText(it) }
         if (t == null) {
-            notice = LOCKED
+            notice = strings.paragraphLocked
             return false
         }
         active = id
@@ -208,12 +212,12 @@ internal class WordEditor(private val edit: OfficeEditState) {
         val at = position()
         val chosen = if (all) changes else listOfNotNull(change)
         if (!edit.resolveChanges(chosen, accept)) {
-            notice = "Không xử lý được thay đổi này (vùng bị khoá hoặc trường tự động)."
+            notice = strings.changeLocked
             return
         }
         reviewing = if (changes.isEmpty()) null else at.coerceIn(0, changes.size - 1)
-        if (changes.isEmpty()) notice = "Đã xử lý hết các thay đổi."
-        else if (all) notice = "Còn ${changes.size} thay đổi ở vùng bị khoá hoặc trường tự động."
+        if (changes.isEmpty()) notice = strings.changesDone
+        else if (all) notice = strings.changesLeft(changes.size)
     }
 
     fun close() {
@@ -226,7 +230,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
         flush()
         val id = active ?: return
         val done = edit.deleteParagraph(id)
-        if (done == null) notice = "Không xoá được đoạn này." else moveTo(done)
+        if (done == null) notice = strings.paragraphDeleteFailed else moveTo(done)
     }
 
     /** Applies text typed so far to the document. */
@@ -309,7 +313,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
         val id = active ?: return
         val range = target()
         if (range == null) {
-            notice = "Bôi đen chữ cần định dạng trước."
+            notice = strings.selectTextFirst
             return
         }
         if (edit.formatText(id, range.first, range.last + 1, format) != null) readSpans()
@@ -334,8 +338,8 @@ internal class WordEditor(private val edit: OfficeEditState) {
         flush()
         val id = active ?: return
         val done = edit.editWordTable(id, how)
-        if (done == null) notice = "Không sửa được bảng ở đây (có vùng bị khoá hoặc trường tự động)." else moveTo(done)
-        if (done != null && edit.trackChanges) notice = "Thêm, xoá hàng cột không được ghi thành thay đổi."
+        if (done == null) notice = strings.tableLocked else moveTo(done)
+        if (done != null && edit.trackChanges) notice = strings.trackingSkipsTables
     }
 
     /** Puts [image] where the caret is. */
@@ -343,7 +347,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
         flush()
         val id = active ?: return
         val done = edit.insertWordImage(id, field.selection.max - GUARD.length, image)
-        if (done == null) notice = "Không chèn được ảnh vào đoạn này." else moveTo(done)
+        if (done == null) notice = strings.paragraphImageFailed else moveTo(done)
     }
 
     // ------------------------------------------------------------------ comments
@@ -368,7 +372,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
         val d = draft ?: return
         val t = draftText.text.toString()
         if (t.isBlank()) {
-            notice = "Bình luận chưa có nội dung."
+            notice = strings.commentEmpty
             return
         }
         if (d.comment != null) edit.setWordComment(d.comment, t) else edit.addWordComment(d.paragraph, d.from, d.to, t)
@@ -451,7 +455,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
                 selection = TextRange((before.length - after).coerceIn(GUARD.length, before.length))
             }
             seen = before
-            notice = "Ảnh, chú thích và trường tự động (▣) được giữ lại, không xoá khi sửa chữ."
+            notice = strings.objectsKept
             return
         }
         if (now == GUARD + "\n" && base.isEmpty() && structure?.list != null) {
@@ -481,7 +485,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
             return
         }
         val done = edit.mergeWithPrevious(id)
-        if (done == null) notice = "Không gộp được với phần phía trước (bảng, mục lục, ngắt section hoặc đầu tài liệu)." else moveTo(done)
+        if (done == null) notice = strings.paragraphJoinFailed else moveTo(done)
     }
 
     /** After any change to the document: shows what an undo or redo did to the paragraph. */
@@ -503,7 +507,6 @@ internal class WordEditor(private val edit: OfficeEditState) {
     companion object {
         private const val GUARD = "\u200B"
         private const val COMMIT_DELAY = 700L
-        const val LOCKED = "Phần này chưa sửa được (đầu/chân trang, chú thích, khung chữ, mục lục hoặc vùng bị khoá)."
 
         /**
          * The place in paragraph text [text] of character [offset] of [shown], the paragraph as laid
@@ -565,9 +568,10 @@ internal class CommentDraft(val comment: String?, val paragraph: Int = -1, val f
 internal fun rememberWordEditor(edit: OfficeEditState): WordEditor {
     val session = edit.wordSession
     val editor = remember(edit, session) { WordEditor(edit) }
+    editor.strings = officeStrings()
     LaunchedEffect(editor, edit.enabled) {
         if (edit.enabled) {
-            editor.notice = "Chạm vào đoạn văn để sửa."
+            editor.notice = editor.strings.paragraphHint
             editor.follow()
         } else {
             editor.close()
@@ -620,6 +624,7 @@ internal fun WordTextField(
 @Composable
 internal fun WordEditorPanel(doc: WordDocument, editor: WordEditor, modifier: Modifier = Modifier) {
     if (editor.active == null || editor.draft != null || editor.viewing != null) return
+    val strings = officeStrings()
     Surface(
         modifier = modifier.padding(12.dp).widthIn(max = 640.dp).fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -628,11 +633,11 @@ internal fun WordEditorPanel(doc: WordDocument, editor: WordEditor, modifier: Mo
     ) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Sửa đoạn", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF202020))
+                Text(strings.paragraphEdit, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF202020))
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { editor.delete() }) { Text("Xoá đoạn", fontSize = 13.sp, color = Color(0xFFC5221F)) }
+                TextButton(onClick = { editor.delete() }) { Text(strings.paragraphDelete, fontSize = 13.sp, color = Color(0xFFC5221F)) }
                 TextButton(onClick = { editor.close() }) {
-                    Text("Đóng", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = WORD_ACCENT)
+                    Text(strings.close, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = WORD_ACCENT)
                 }
             }
             HorizontalDivider(color = Color(0xFFEEEEEE))
@@ -652,21 +657,22 @@ internal fun WordEditorPanel(doc: WordDocument, editor: WordEditor, modifier: Mo
 /** Above the document while editing: pages, or one flow of text, and there what to do with the open paragraph. */
 @Composable
 internal fun WordModeBar(doc: WordDocument, editor: WordEditor) {
+    val strings = officeStrings()
     Row(
         Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-            ModeChip("Trang in", !editor.flow) { editor.flow = false }
-            ModeChip("Soạn thảo", editor.flow) { editor.flow = true }
-            ModeChip("Ghi thay đổi", editor.tracking) { editor.tracking = !editor.tracking }
+            ModeChip(strings.pagesMode, !editor.flow) { editor.flow = false }
+            ModeChip(strings.draftMode, editor.flow) { editor.flow = true }
+            ModeChip(strings.trackChanges, editor.tracking) { editor.tracking = !editor.tracking }
             val count = editor.changes.size
             if (count > 0) ModeChip("± $count", editor.change != null) { if (editor.change == null) editor.startReview() else editor.stopReview() }
         }
         if (editor.flow && editor.active != null) {
-            BarAction("Xoá đoạn", Color(0xFFC5221F)) { editor.delete() }
-            BarAction("Đóng", WORD_ACCENT) { editor.close() }
+            BarAction(strings.paragraphDelete, Color(0xFFC5221F)) { editor.delete() }
+            BarAction(strings.close, WORD_ACCENT) { editor.close() }
         }
     }
     if (editor.flow && editor.active != null) WordFormatBar(doc, editor)
@@ -681,6 +687,7 @@ private fun sizeLabel(pt: Float) = if (pt == pt.toInt().toFloat()) pt.toInt().to
 /** Formatting for the selected text, and the comments of the open paragraph. */
 @Composable
 private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
+    val strings = officeStrings()
     val look = editor.look()
     val structure = editor.structure
     val pickImage = rememberImagePicker { editor.insertImage(it) }
@@ -701,11 +708,11 @@ private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
         FormatChip("B", look.bold == true, bold = true, accent = WORD_ACCENT) { editor.format(WordFormat(bold = look.bold != true)) }
         FormatChip("I", look.italic == true, italic = true, accent = WORD_ACCENT) { editor.format(WordFormat(italic = look.italic != true)) }
         FormatChip("U", look.underline == true, underline = true, accent = WORD_ACCENT) { editor.format(WordFormat(underline = look.underline != true)) }
-        ColorChip("Màu", swatch = look.color, active = picker == 1) { picker = if (picker == 1) 0 else 1 }
+        ColorChip(strings.textColor, swatch = look.color, active = picker == 1) { picker = if (picker == 1) 0 else 1 }
         FormatChip("A−", false) { editor.format(WordFormat(sizePt = SIZES.lastOrNull { it < (look.sizePt ?: 12f) } ?: SIZES.first())) }
         FormatChip(look.sizePt?.let { sizeLabel(it) } ?: "–", picker == 2, accent = WORD_ACCENT) { picker = if (picker == 2) 0 else 2 }
         FormatChip("A+", false) { editor.format(WordFormat(sizePt = SIZES.firstOrNull { it > (look.sizePt ?: 11f) } ?: SIZES.last())) }
-        if (editor.inTable) FormatChip("Bảng ▾", picker == 4, accent = WORD_ACCENT) { picker = if (picker == 4) 0 else 4 }
+        if (editor.inTable) FormatChip(strings.table + " ▾", picker == 4, accent = WORD_ACCENT) { picker = if (picker == 4) 0 else 4 }
         pickImage?.let { FormatChip("🖼 +", false) { it() } }
         FormatChip("💬 +", false) { editor.startComment() }
         val comments = remember(doc, editor.active) { editor.active?.let { commentsOf(doc, it) }.orEmpty() }
@@ -714,35 +721,35 @@ private fun WordFormatBar(doc: WordDocument, editor: WordEditor) {
     if (picker == 3) {
         Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             val list = structure?.list
-            FormatChip("• Danh sách", list == WordList.BULLET, accent = WORD_ACCENT) { editor.toggleList(WordList.BULLET) }
-            FormatChip("1. Đánh số", list == WordList.NUMBER, accent = WORD_ACCENT) { editor.toggleList(WordList.NUMBER) }
+            FormatChip("• " + strings.bulletList, list == WordList.BULLET, accent = WORD_ACCENT) { editor.toggleList(WordList.BULLET) }
+            FormatChip("1. " + strings.numberedList, list == WordList.NUMBER, accent = WORD_ACCENT) { editor.toggleList(WordList.NUMBER) }
             if (list != null) {
-                FormatChip("Lùi ra", false) { editor.moveListLevel(-1) }
-                FormatChip("Thụt vào", false) { editor.moveListLevel(1) }
+                FormatChip(strings.listOutdent, false) { editor.moveListLevel(-1) }
+                FormatChip(strings.listIndent, false) { editor.moveListLevel(1) }
             }
         }
         Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             for (level in 0..3) {
-                FormatChip(if (level == 0) "Thường" else "Tiêu đề $level", structure?.heading == level, accent = WORD_ACCENT) { editor.setHeading(level) }
+                FormatChip(if (level == 0) strings.headingNone else strings.heading(level), structure?.heading == level, accent = WORD_ACCENT) { editor.setHeading(level) }
             }
         }
     }
     if (picker == 4 && editor.inTable) {
         Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            FormatChip("+ Hàng trên", false) { editor.changeTable(WordTableEdit.ROW_ABOVE) }
-            FormatChip("+ Hàng dưới", false) { editor.changeTable(WordTableEdit.ROW_BELOW) }
-            FormatChip("+ Cột trái", false) { editor.changeTable(WordTableEdit.COLUMN_LEFT) }
-            FormatChip("+ Cột phải", false) { editor.changeTable(WordTableEdit.COLUMN_RIGHT) }
+            FormatChip("+ " + strings.rowAbove, false) { editor.changeTable(WordTableEdit.ROW_ABOVE) }
+            FormatChip("+ " + strings.rowBelow, false) { editor.changeTable(WordTableEdit.ROW_BELOW) }
+            FormatChip("+ " + strings.columnLeft, false) { editor.changeTable(WordTableEdit.COLUMN_LEFT) }
+            FormatChip("+ " + strings.columnRight, false) { editor.changeTable(WordTableEdit.COLUMN_RIGHT) }
         }
         Row(row, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            FormatChip("− Hàng", false) { editor.changeTable(WordTableEdit.DELETE_ROW) }
-            FormatChip("− Cột", false) { editor.changeTable(WordTableEdit.DELETE_COLUMN) }
-            FormatChip("Xoá bảng", false) { editor.changeTable(WordTableEdit.DELETE_TABLE) }
+            FormatChip("− " + strings.row, false) { editor.changeTable(WordTableEdit.DELETE_ROW) }
+            FormatChip("− " + strings.column, false) { editor.changeTable(WordTableEdit.DELETE_COLUMN) }
+            FormatChip(strings.tableDelete, false) { editor.changeTable(WordTableEdit.DELETE_TABLE) }
         }
     }
     if (picker == 1) {
         Row(row, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            FormatChip("Tự động", look.color == null, accent = WORD_ACCENT) {
+            FormatChip(strings.colorAutomatic, look.color == null, accent = WORD_ACCENT) {
                 editor.format(WordFormat(color = WordFormat.CLEAR_COLOR))
                 picker = 0
             }
@@ -789,11 +796,12 @@ internal fun commentsOf(doc: WordDocument, id: Int): List<String> {
 /** The card for writing a comment, or the one with the comments of the open paragraph. */
 @Composable
 internal fun WordCommentCards(doc: WordDocument, editor: WordEditor, modifier: Modifier = Modifier) {
+    val strings = officeStrings()
     val draft = editor.draft
     if (draft != null) {
         val old = draft.comment?.let { id -> doc.comments.firstOrNull { it.id == id } }
         CommentEditorPanel(
-            title = if (draft.comment == null) "Thêm bình luận" else "Sửa bình luận",
+            title = if (draft.comment == null) strings.commentAdd else strings.commentEdit,
             author = if (draft.comment == null) editor.commentAuthor else old?.author.orEmpty(),
             state = editor.draftText,
             accent = COMMENT_LINE,
@@ -810,7 +818,7 @@ internal fun WordCommentCards(doc: WordDocument, editor: WordEditor, modifier: M
     LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) editor.viewing = null }
     if (items.isEmpty()) return
     CommentPanel(
-        title = if (items.size == 1) "Bình luận" else "Bình luận (${items.size})",
+        title = strings.comments(items.size, null),
         comments = items.map { CommentItem(it.author, it.date, it.text, it.resolved) },
         accent = COMMENT_LINE,
         onDismiss = { editor.viewing = null },
@@ -837,13 +845,13 @@ internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
     ) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Thay đổi ${editor.position() + 1}/$count", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF202020))
+                Text(strings.changePosition(editor.position() + 1, count), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF202020))
                 Spacer(Modifier.weight(1f))
                 if (count > 1) {
-                    TextButton(onClick = { editor.stepReview(-1) }) { Text("Trước", fontSize = 13.sp, color = WORD_ACCENT) }
-                    TextButton(onClick = { editor.stepReview(1) }) { Text("Sau", fontSize = 13.sp, color = WORD_ACCENT) }
+                    TextButton(onClick = { editor.stepReview(-1) }) { Text(strings.changePrevious, fontSize = 13.sp, color = WORD_ACCENT) }
+                    TextButton(onClick = { editor.stepReview(1) }) { Text(strings.changeNext, fontSize = 13.sp, color = WORD_ACCENT) }
                 }
-                TextButton(onClick = { editor.stopReview() }) { Text("Đóng", fontSize = 13.sp, color = Color(0xFF555555)) }
+                TextButton(onClick = { editor.stopReview() }) { Text(strings.close, fontSize = 13.sp, color = Color(0xFF555555)) }
             }
             HorizontalDivider(color = Color(0xFFEEEEEE))
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -855,8 +863,9 @@ internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 val added = change.kind == ChangeKind.INSERTED
+                val what = if (change.isLineEnd) strings.changeParagraphMark else "“${change.text.replace(OBJECT, '▣')}”"
                 Text(
-                    (if (added) "Đã thêm: " else "Đã xoá: ") + if (change.isLineEnd) "dấu xuống đoạn (¶)" else "“${change.text.replace(OBJECT, '▣')}”",
+                    if (added) strings.changeAdded(what) else strings.changeDeleted(what),
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     color = changeColor(change.kind),
@@ -866,17 +875,17 @@ internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { editor.resolve(accept = true) }) {
-                    Text("Chấp nhận", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF137333))
+                    Text(strings.changeAccept, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF137333))
                 }
                 TextButton(onClick = { editor.resolve(accept = false) }) {
-                    Text("Từ chối", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC5221F))
+                    Text(strings.changeReject, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC5221F))
                 }
             }
             if (count > 1) {
                 HorizontalDivider(color = Color(0xFFEEEEEE))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { editor.resolve(accept = true, all = true) }) { Text("Chấp nhận tất cả", fontSize = 13.sp, color = Color(0xFF555555)) }
-                    TextButton(onClick = { editor.resolve(accept = false, all = true) }) { Text("Từ chối tất cả", fontSize = 13.sp, color = Color(0xFF555555)) }
+                    TextButton(onClick = { editor.resolve(accept = true, all = true) }) { Text(strings.changeAcceptAll, fontSize = 13.sp, color = Color(0xFF555555)) }
+                    TextButton(onClick = { editor.resolve(accept = false, all = true) }) { Text(strings.changeRejectAll, fontSize = 13.sp, color = Color(0xFF555555)) }
                 }
             }
         }

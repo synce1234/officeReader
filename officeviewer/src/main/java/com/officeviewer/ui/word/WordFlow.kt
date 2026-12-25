@@ -48,6 +48,8 @@ import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
+import com.officeviewer.ui.OfficeStrings
+import com.officeviewer.ui.officeStrings
 import com.officeviewer.ui.rememberImages
 
 /** A point of the page as sp on the phone: 11pt body text reads like the system's own. */
@@ -192,7 +194,8 @@ private fun FlowParagraph(p: WordParagraph, editor: WordEditor) {
             }
         } else {
             val reviewed = editor.change?.takeIf { it.paragraph == p.source }?.id
-            val text = remember(p, reviewed) { flowText(p, reviewed) }
+            val strings = officeStrings()
+            val text = remember(p, reviewed, strings) { flowText(p, reviewed, strings) }
             val layout = remember { arrayOfNulls<TextLayoutResult>(1) }
             val shown by rememberUpdatedState(p)
             Row(Modifier.fillMaxWidth()) {
@@ -242,14 +245,14 @@ private fun FlowObjects(p: WordParagraph) {
     }
     val charts = p.inlines.count { it is WordInline.ChartObject || (it is WordInline.Floating && it.chart != null) }
     val diagrams = p.inlines.count { it is WordInline.DiagramObject || (it is WordInline.Floating && it.diagram != null) }
-    if (charts > 0) Text("[Biểu đồ – xem ở Trang in]", fontSize = 13.sp, color = Color(0xFF707070))
-    if (diagrams > 0) Text("[Sơ đồ – xem ở Trang in]", fontSize = 13.sp, color = Color(0xFF707070))
+    if (charts > 0) Text(officeStrings().chartInPages, fontSize = 13.sp, color = Color(0xFF707070))
+    if (diagrams > 0) Text(officeStrings().diagramInPages, fontSize = 13.sp, color = Color(0xFF707070))
 }
 
 private fun RunProps.onScreen(): RunProps = copy(sizePt = sizePt.coerceAtMost(MAX_PT) * SP_PER_PT)
 
 /** The text of [p], with that of tracked change [reviewed] marked. */
-private fun flowText(p: WordParagraph, reviewed: Int?): AnnotatedString {
+private fun flowText(p: WordParagraph, reviewed: Int?, strings: OfficeStrings): AnnotatedString {
     val b = AnnotatedString.Builder()
     fun add(text: String, rp: RunProps) {
         if (rp.hidden || text.isEmpty()) return
@@ -261,7 +264,7 @@ private fun flowText(p: WordParagraph, reviewed: Int?): AnnotatedString {
     }
     for (i in p.inlines) when (i) {
         is WordInline.Text -> add(i.text, i.props)
-        is WordInline.Field -> add(if (i.type == FieldType.PAGE) "[Trang]" else "[Số trang]", i.props)
+        is WordInline.Field -> add(if (i.type == FieldType.PAGE) strings.pageNumberField else strings.pageCountField, i.props)
         is WordInline.NoteRef -> add(i.text, i.props)
         else -> Unit
     }

@@ -349,7 +349,7 @@ internal fun PresentationView(
     var dragY by remember { mutableStateOf(0f) }
     LaunchedEffect(editing) {
         if (editing) {
-            notice = "Chạm để chọn hình rồi kéo để di chuyển, kéo chấm tròn để đổi cỡ; chạm đúp để sửa chữ."
+            notice = strings.slideHint
         } else {
             editTarget = null
             chosen = null
@@ -385,7 +385,7 @@ internal fun PresentationView(
         chosen = item?.let { i to it }
         if (item == null) {
             val locked = p.slides.getOrNull(i)?.let { slideEditHit(it, synchronized(scenes) { scenes[i] }, x, y) } as? SlideEditHit.Locked
-            if (locked != null && locked.origin != com.officeviewer.model.SlideOrigin.SMARTART) notice = lockedMessage(locked.origin)
+            if (locked != null && locked.origin != com.officeviewer.model.SlideOrigin.SMARTART) notice = lockedMessage(locked.origin, strings)
         }
     }
     fun slideAction(done: Boolean, message: String) {
@@ -399,11 +399,11 @@ internal fun PresentationView(
     val pickImage = rememberImagePicker { image ->
         val item = edit?.insertSlideImage(imageSlide, image)
         if (item == null) {
-            notice = "Không chèn được ảnh vào slide này."
+            notice = strings.slideImageFailed
         } else {
             editTarget = null
             chosen = imageSlide to item
-            notice = "Đã chèn ảnh. Kéo để di chuyển, kéo chấm tròn để đổi cỡ."
+            notice = strings.slideImageAdded
         }
     }
     fun dropSlide(from: Int) {
@@ -414,7 +414,7 @@ internal fun PresentationView(
             val centre = me.offset + me.size / 2 + dragY
             val to = slides.firstOrNull { centre >= it.offset && centre < it.offset + it.size }?.index
                 ?: if (centre < slides.first().offset) slides.first().index else slides.last().index
-            if (to != from) slideAction(edit?.moveSlide(from, to) == true, "Đã chuyển slide ${from + 1} tới vị trí ${to + 1}.")
+            if (to != from) slideAction(edit?.moveSlide(from, to) == true, strings.slideMoved(from + 1, to + 1))
         }
         draggedSlide = null
         dragY = 0f
@@ -424,19 +424,19 @@ internal fun PresentationView(
             is SlideEditHit.Text -> {
                 val text = edit?.slideText(i, hit.source, hit.row, hit.col)
                 if (text == null) {
-                    notice = lockedMessage(com.officeviewer.model.SlideOrigin.SLIDE)
+                    notice = lockedMessage(com.officeviewer.model.SlideOrigin.SLIDE, strings)
                 } else {
-                    val what = if (hit.row >= 0) "Ô bảng (hàng ${hit.row + 1}, cột ${hit.col + 1})" else "Sửa chữ"
-                    openEditor(SlideEditTarget(i, hit, "Slide ${i + 1} · $what"), text)
+                    val what = if (hit.row >= 0) strings.slideTableCell(hit.row + 1, hit.col + 1) else strings.textEdit
+                    openEditor(SlideEditTarget(i, hit, strings.slide(i + 1) + " · " + what), text)
                 }
             }
-            is SlideEditHit.Locked -> notice = lockedMessage(hit.origin)
+            is SlideEditHit.Locked -> notice = lockedMessage(hit.origin, strings)
             null -> Unit
         }
     }
     fun editNotes(i: Int) {
         val text = edit?.slideNotes(i) ?: return
-        openEditor(SlideEditTarget(i, null, "Slide ${i + 1} · Ghi chú thuyết trình"), text)
+        openEditor(SlideEditTarget(i, null, strings.slide(i + 1) + " · " + strings.speakerNotes), text)
     }
     DisposableEffect(edit, editing) {
         val hook = { commitEditor() }
@@ -545,13 +545,13 @@ internal fun PresentationView(
                                 )
                             },
                             dragging = lifted,
-                            onUp = { slideAction(edit?.moveSlide(i, i - 1) == true, "Đã chuyển slide ${i + 1} lên.") },
-                            onDown = { slideAction(edit?.moveSlide(i, i + 1) == true, "Đã chuyển slide ${i + 1} xuống.") },
+                            onUp = { slideAction(edit?.moveSlide(i, i - 1) == true, strings.slideMoved(i + 1, i)) },
+                            onDown = { slideAction(edit?.moveSlide(i, i + 1) == true, strings.slideMoved(i + 1, i + 2)) },
                             onDuplicate = {
-                                slideAction(edit?.duplicateSlide(i) == true, "Đã nhân bản slide ${i + 1}.")
+                                slideAction(edit?.duplicateSlide(i) == true, strings.slideDuplicated(i + 1))
                             },
                             onDelete = {
-                                slideAction(edit?.deleteSlide(i) == true, "Đã xoá slide ${i + 1}. Bấm ↶ để hoàn tác.")
+                                slideAction(edit?.deleteSlide(i) == true, strings.slideDeleted(i + 1))
                             },
                             onImage = pickImage?.let { pick ->
                                 {
@@ -619,7 +619,7 @@ internal fun PresentationView(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .imePadding(),
-                placeholder = if (target.hit == null) "Nhập ghi chú thuyết trình…" else "Nhập chữ…",
+                placeholder = if (target.hit == null) strings.speakerNotesHint else strings.textHint,
                 maxLines = 8,
             )
         }
@@ -683,6 +683,7 @@ private fun SlideCard(
     /** Marks the text boxes with nothing in them, which are otherwise not to be seen. */
     showEmpty: Boolean = false,
 ) {
+    val emptyHint = officeStrings().slideEmptyBox
     val hints = rememberTextMeasurer()
     val follow by rememberUpdatedState(onLink)
     val editTap by rememberUpdatedState(onEditTap)
@@ -756,7 +757,7 @@ private fun SlideCard(
                         }
                     }
                     if (showEmpty && move == null) {
-                        for (box in emptyTextBoxes(slide)) if (box != outline) drawEmptyTextBox(box, s, hints)
+                        for (box in emptyTextBoxes(slide)) if (box != outline) drawEmptyTextBox(box, s, hints, emptyHint)
                     }
                     outline?.let { drawEditOutline(it, s, EDIT_ACCENT) }
                     chosenBox?.let { drawItemSelection(it, s, gripRadius(), EDIT_ACCENT) }

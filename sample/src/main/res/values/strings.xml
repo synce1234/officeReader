@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="new_document">New document</string>
+    <string name="document">Document</string>
+    <string name="user">User</string>
+    <string name="saved_copy">Copy saved</string>
+    <string name="cannot_write">Can\'t write to the chosen place</string>
+    <string name="save_failed">Save failed: %1$s</string>
+    <string name="unknown">unknown error</string>
+    <string name="saved">Saved</string>
+    <string name="conflict_title">The file was changed elsewhere</string>
+    <string name="conflict_text">Another app or device changed this file after you opened it. Overwriting it discards those changes.</string>
+    <string name="copy_suffix">(copy)</string>
+    <string name="save_copy">Save a copy</string>
+    <string name="cancel">Cancel</string>
+    <string name="overwrite">Overwrite</string>
+    <string name="unsaved_title">Unsaved changes</string>
+    <string name="unsaved_text">Save your changes before leaving this file?</string>
+    <string name="save">Save</string>
+    <string name="discard">Discard</string>
+    <string name="password">Password</string>
+    <string name="done">Done</string>
+    <string name="edit">Edit</string>
+    <string name="find">Find</string>
+    <string name="open_file">Open</string>
+    <string name="choose_file">Choose a Word, Excel or PowerPoint file</string>
+    <string name="create">Create a file</string>
+    <string name="samples">Samples</string>
+</resources>

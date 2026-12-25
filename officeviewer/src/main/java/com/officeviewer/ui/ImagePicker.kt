@@ -29,11 +29,12 @@ internal fun rememberImagePicker(onImage: (NewImage) -> Unit): (() -> Unit)? {
     if (LocalActivityResultRegistryOwner.current == null) return null
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val unreadable = officeStrings().imageUnreadable
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val image = withContext(Dispatchers.IO) { readImage(context.applicationContext, uri) }
-            if (image != null) onImage(image) else Toast.makeText(context, "Không đọc được ảnh này.", Toast.LENGTH_SHORT).show()
+            if (image != null) onImage(image) else Toast.makeText(context, unreadable, Toast.LENGTH_SHORT).show()
         }
     }
     return { launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }

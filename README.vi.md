@@ -41,8 +41,7 @@ gọi `OfficeErrorText.describe(error)` để lấy `title` và `detail`.
 
 ### Ngôn ngữ giao diện
 
-Giao diện phần xem (lỗi, mật khẩu, tìm chữ, bình luận, ghi chú, hộp chuyển đổi tệp cũ) dùng tiếng Việt khi máy hoặc ứng dụng
-đặt tiếng Việt, còn lại dùng tiếng Anh. Muốn đổi câu chữ hoặc thêm ngôn ngữ khác thì kế thừa `OfficeStrings` (tiếng Anh)
+Giao diện có sẵn, cả phần xem lẫn phần sửa, dùng tiếng Việt khi máy hoặc ứng dụng đặt tiếng Việt, còn lại dùng tiếng Anh. Muốn đổi câu chữ hoặc thêm ngôn ngữ khác thì kế thừa `OfficeStrings` (tiếng Anh)
 hoặc `VietnameseOfficeStrings`, ghi đè phần cần đổi, rồi đưa vào bằng `LocalOfficeStrings`:
 
 ```kotlin
@@ -364,8 +363,6 @@ trị lưu sẵn trong tệp, nên biểu đồ giống lần lưu cuối. Màu,
 nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 
 ## Chưa hỗ trợ
-
-Thanh công cụ, thẻ và thông báo của phần chỉnh sửa mới chỉ có tiếng Việt.
 
 Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,

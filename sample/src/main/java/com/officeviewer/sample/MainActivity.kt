@@ -43,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity() {
                     samples = remember { assets.list("samples")?.sorted().orEmpty() },
                     onOpenUri = { opened = Opened(displayName(it), uri = it) },
                     onOpenSample = { opened = Opened(it, file = copySample(it)) },
-                    onNew = { opened = Opened("Tài liệu mới.${it.name.lowercase()}", new = it) },
+                    onNew = { opened = Opened("${getString(R.string.new_document)}.${it.name.lowercase()}", new = it) },
                     onClose = { opened = null },
                 )
             }
@@ -122,7 +123,7 @@ class MainActivity : ComponentActivity() {
                 if (c.moveToFirst()) return c.getString(0)
             }
         }
-        return uri.lastPathSegment ?: "Tài liệu"
+        return uri.lastPathSegment ?: getString(R.string.document)
     }
 
     private fun copySample(name: String): File {
@@ -151,7 +152,8 @@ private fun App(
     }
     // A new find and edit session for each opened document.
     val find = remember(opened) { OfficeFindState() }
-    val edit = remember(opened) { OfficeEditState(enabled = false, commentAuthor = "Người dùng") }
+    val user = stringResource(R.string.user)
+    val edit = remember(opened) { OfficeEditState(enabled = false, commentAuthor = user) }
     var pendingLeave by remember(opened) { mutableStateOf<(() -> Unit)?>(null) }
     var askPassword by remember(opened) { mutableStateOf(false) }
     var afterSaveAs by remember(opened) { mutableStateOf<(() -> Unit)?>(null) }
@@ -164,11 +166,11 @@ private fun App(
         scope.launch {
             when (val r = edit.saveAs(context, uri)) {
                 SaveResult.Saved -> {
-                    snackbar.showSnackbar("Đã lưu bản sao")
+                    snackbar.showSnackbar(context.getString(R.string.saved_copy))
                     next?.invoke()
                 }
-                SaveResult.NeedsSaveAs, SaveResult.Conflict -> snackbar.showSnackbar("Không thể ghi vào vị trí đã chọn")
-                is SaveResult.Failed -> snackbar.showSnackbar("Lỗi lưu: ${r.error.message ?: "không rõ"}")
+                SaveResult.NeedsSaveAs, SaveResult.Conflict -> snackbar.showSnackbar(context.getString(R.string.cannot_write))
+                is SaveResult.Failed -> snackbar.showSnackbar(context.getString(R.string.save_failed, r.error.message ?: context.getString(R.string.unknown)))
             }
         }
     }
@@ -182,12 +184,12 @@ private fun App(
         scope.launch {
             when (val r = edit.save(context, overwrite)) {
                 SaveResult.Saved -> {
-                    snackbar.showSnackbar("Đã lưu")
+                    snackbar.showSnackbar(context.getString(R.string.saved))
                     then?.invoke()
                 }
                 SaveResult.NeedsSaveAs -> launchSaveAs(edit.suggestedFileName ?: opened?.name ?: "document.csv", then)
                 SaveResult.Conflict -> conflict = Conflict(then)
-                is SaveResult.Failed -> snackbar.showSnackbar("Lỗi lưu: ${r.error.message ?: "không rõ"}")
+                is SaveResult.Failed -> snackbar.showSnackbar(context.getString(R.string.save_failed, r.error.message ?: context.getString(R.string.unknown)))
             }
         }
     }
@@ -209,23 +211,23 @@ private fun App(
     conflict?.let { c ->
         AlertDialog(
             onDismissRequest = { conflict = null },
-            title = { Text("Tệp đã bị thay đổi ở nơi khác") },
-            text = { Text("Ứng dụng hoặc thiết bị khác đã sửa tệp này sau khi bạn mở. Ghi đè sẽ làm mất những thay đổi đó.") },
+            title = { Text(stringResource(R.string.conflict_title)) },
+            text = { Text(stringResource(R.string.conflict_text)) },
             confirmButton = {
                 TextButton(onClick = {
                     conflict = null
                     val name = edit.suggestedFileName ?: opened?.name ?: "document.csv"
                     val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
-                    launchSaveAs(name.substring(0, dot) + " (bản sao)" + name.substring(dot), c.then)
-                }) { Text("Lưu thành bản sao") }
+                    launchSaveAs(name.substring(0, dot) + " " + context.getString(R.string.copy_suffix) + name.substring(dot), c.then)
+                }) { Text(stringResource(R.string.save_copy)) }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { conflict = null }) { Text("Huỷ") }
+                    TextButton(onClick = { conflict = null }) { Text(stringResource(R.string.cancel)) }
                     TextButton(onClick = {
                         conflict = null
                         launchSave(c.then, overwrite = true)
-                    }) { Text("Ghi đè") }
+                    }) { Text(stringResource(R.string.overwrite)) }
                 }
             },
         )
@@ -235,21 +237,21 @@ private fun App(
         val action = pendingLeave!!
         AlertDialog(
             onDismissRequest = { pendingLeave = null },
-            title = { Text("Có thay đổi chưa lưu") },
-            text = { Text("Bạn muốn lưu thay đổi trước khi rời khỏi tệp này không?") },
+            title = { Text(stringResource(R.string.unsaved_title)) },
+            text = { Text(stringResource(R.string.unsaved_text)) },
             confirmButton = {
                 TextButton(onClick = {
                     pendingLeave = null
                     launchSave(then = action)
-                }) { Text("Lưu") }
+                }) { Text(stringResource(R.string.save)) }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { pendingLeave = null }) { Text("Huỷ") }
+                    TextButton(onClick = { pendingLeave = null }) { Text(stringResource(R.string.cancel)) }
                     TextButton(onClick = {
                         pendingLeave = null
                         action()
-                    }) { Text("Bỏ thay đổi") }
+                    }) { Text(stringResource(R.string.discard)) }
                 }
             },
         )
@@ -271,21 +273,22 @@ private fun App(
                         IconButton(onClick = { edit.undo() }, enabled = edit.canUndo) { Text("↶") }
                         IconButton(onClick = { edit.redo() }, enabled = edit.canRedo) { Text("↷") }
                         if (edit.canSetPassword) {
+                            val password = stringResource(R.string.password)
                             IconButton(onClick = { askPassword = true }) {
-                                Text(if (edit.hasPassword) "🔒" else "🔓", Modifier.semantics { contentDescription = "Mật khẩu" })
+                                Text(if (edit.hasPassword) "🔒" else "🔓", Modifier.semantics { contentDescription = password })
                             }
                         }
-                        TextButton(onClick = { launchSave() }, enabled = !edit.isSaving && (edit.isDirty || !edit.hasFile)) { Text("Lưu") }
-                        TextButton(onClick = { edit.enabled = false }) { Text("Xong") }
+                        TextButton(onClick = { launchSave() }, enabled = !edit.isSaving && (edit.isDirty || !edit.hasFile)) { Text(stringResource(R.string.save)) }
+                        TextButton(onClick = { edit.enabled = false }) { Text(stringResource(R.string.done)) }
                     } else {
                         if (opened != null && (edit.isEditable || edit.needsConversion)) {
                             TextButton(onClick = {
                                 find.close()
                                 edit.enabled = true
-                            }) { Text("Sửa") }
+                            }) { Text(stringResource(R.string.edit)) }
                         }
-                        if (opened != null) TextButton(onClick = { if (find.isOpen) find.close() else find.open() }) { Text("Tìm") }
-                        TextButton(onClick = { guardLeave { picker.launch(MIME_TYPES) } }) { Text("Mở tệp") }
+                        if (opened != null) TextButton(onClick = { if (find.isOpen) find.close() else find.open() }) { Text(stringResource(R.string.find)) }
+                        TextButton(onClick = { guardLeave { picker.launch(MIME_TYPES) } }) { Text(stringResource(R.string.open_file)) }
                     }
                 },
             )
@@ -313,9 +316,9 @@ private fun Home(
 ) {
     Column(modifier) {
         Button(onClick = onPick, modifier = Modifier.padding(16.dp).fillMaxWidth()) {
-            Text("Chọn tệp Word, Excel hoặc PowerPoint")
+            Text(stringResource(R.string.choose_file))
         }
-        Text("Tạo tệp mới", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp))
+        Text(stringResource(R.string.create), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp))
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((label, format) in listOf("Word" to OfficeFormat.DOCX, "Excel" to OfficeFormat.XLSX, "PowerPoint" to OfficeFormat.PPTX)) {
                 OutlinedButton(onClick = { onNew(format) }) { Text(label) }
@@ -323,7 +326,7 @@ private fun Home(
         }
         if (samples.isNotEmpty()) {
             Text(
-                "Tệp mẫu",
+                stringResource(R.string.samples),
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
