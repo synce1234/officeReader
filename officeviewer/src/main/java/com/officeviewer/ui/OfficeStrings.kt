@@ -44,7 +44,7 @@ open class OfficeStrings {
         )
         Reason.ENCRYPTION_UNSUPPORTED -> OfficeErrorText.Text(
             "Password-protected file",
-            "This file is locked in an older way that the app can't open. Open it on a computer and save it " +
+            "This file is locked in a way that the app can't open. Open it on a computer and save it " +
                 "again with a newer version of Office, or remove the password.",
         )
         Reason.DAMAGED -> OfficeErrorText.Text(
@@ -281,7 +281,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
         )
         Reason.ENCRYPTION_UNSUPPORTED -> OfficeErrorText.Text(
             "Tệp có mật khẩu",
-            "Tệp này được đặt mật khẩu theo kiểu cũ mà ứng dụng chưa mở được. Hãy mở trên máy tính, " +
+            "Tệp này được đặt mật khẩu theo kiểu mà ứng dụng chưa mở được. Hãy mở trên máy tính, " +
                 "lưu lại bằng Office mới hơn, hoặc bỏ mật khẩu rồi gửi lại.",
         )
         Reason.DAMAGED -> OfficeErrorText.Text(

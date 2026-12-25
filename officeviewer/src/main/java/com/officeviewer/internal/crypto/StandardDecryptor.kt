@@ -16,9 +16,6 @@ import javax.crypto.spec.SecretKeySpec
  */
 internal object StandardDecryptor {
 
-    /** Excel encrypts some files, such as workbooks with a protected structure, with this and opens them without asking. */
-    private const val DEFAULT_PASSWORD = "VelvetSweatshop"
-
     private const val SPIN = 50_000
     private const val FLAG_EXTERNAL = 0x10
     private const val FLAG_AES = 0x20
@@ -31,13 +28,10 @@ internal object StandardDecryptor {
 
     /** Returns the decrypted package (a ZIP). Without a [password], only a file with Excel's default one opens. */
     fun decrypt(info: ByteArray, pkg: ByteArray, password: String?): ByteArray {
-        val given = !password.isNullOrEmpty()
         try {
-            return decryptOrThrow(info, pkg, if (given) password!! else DEFAULT_PASSWORD)
+            return withExcelPassword(password) { decryptOrThrow(info, pkg, it) }
         } catch (e: OfficeReadException) {
-            // Without a password to try, the first thing to say is that one is needed.
-            if (given || e.reason != Reason.WRONG_PASSWORD) throw e
-            throw OfficeReadException("The file is password protected", reason = Reason.PASSWORD_PROTECTED)
+            throw e
         } catch (e: GeneralSecurityException) {
             throw unsupported("Cipher not available: ${e.message}", e)
         } catch (e: Exception) {

@@ -6,6 +6,8 @@ import com.officeviewer.internal.CondFormat
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.crypto.LegacyCipher
+import com.officeviewer.internal.crypto.XorObfuscation
+import com.officeviewer.internal.crypto.withExcelPassword
 import com.officeviewer.internal.export.XlsxCell
 import com.officeviewer.internal.export.XlsxColumns
 import com.officeviewer.internal.export.XlsxContent
@@ -216,11 +218,14 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
             val b = rec.body
             when (rec.type) {
                 0x002F -> {
-                    if (b.size < 6 || LE.u16(b, 0) != 1) {
-                        throw OfficeReadException("Legacy XOR encryption is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
+                    if (b.size < 6) throw OfficeReadException("Encryption header is too short", reason = OfficeReadException.Reason.DAMAGED)
+                    if (LE.u16(b, 0) == 0) {
+                        val xor = withExcelPassword(password) { XorObfuscation.open(key = LE.u16(b, 2), verifier = LE.u16(b, 4), it) }
+                        decryptWorkbook(pos, xor::decodeXls)
+                    } else {
+                        val cipher = withExcelPassword(password) { LegacyCipher.open(b, 2, b.size - 2, it) }
+                        decryptWorkbook(pos) { data, offset, length, _ -> cipher.decryptRecord(data, offset, length, 1024) }
                     }
-                    val cipher = LegacyCipher.open(b, 2, b.size - 2, password)
-                    decryptWorkbook(cipher, pos)
                 }
                 0x0022 -> date1904 = LE.u16(b, 0) == 1
                 0x003D -> activeTab = LE.u16(b, 10)
@@ -261,8 +266,8 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         return sheets
     }
 
-    /** Decrypts all encrypted BIFF8 record bodies after FILEPASS in-place (1024-byte blocks). */
-    private fun decryptWorkbook(cipher: LegacyCipher, startPos: Int) {
+    /** Decrypts all encrypted BIFF8 record bodies after FILEPASS in-place, with [decrypt]: data, offset, length, size of the record. */
+    private fun decryptWorkbook(startPos: Int, decrypt: (ByteArray, Int, Int, Int) -> Unit) {
         var p = startPos
         while (p + 4 <= data.size) {
             val type = LE.u16(data, p)
@@ -272,8 +277,8 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
             when (type) {
                 0x0809, 0x002F, 0x00E1, 0x0194, 0x0195, 0x0196, 0x0138 -> Unit // never encrypted
                 // BOUNDSHEET keeps its 4-byte sheet offset (lbPlyPos) in plaintext.
-                0x0085 -> if (bodyEnd > bodyStart + 4) cipher.decryptRecord(data, bodyStart + 4, bodyEnd - bodyStart - 4, 1024)
-                else -> cipher.decryptRecord(data, bodyStart, bodyEnd - bodyStart, 1024)
+                0x0085 -> if (bodyEnd > bodyStart + 4) decrypt(data, bodyStart + 4, bodyEnd - bodyStart - 4, len)
+                else -> decrypt(data, bodyStart, bodyEnd - bodyStart, len)
             }
             p = bodyStart + len
         }

@@ -28,7 +28,7 @@ OfficeDocumentView(doc)
 |---|---|
 | `PASSWORD_PROTECTED` | Tệp có mật khẩu mà chưa đưa mật khẩu |
 | `WRONG_PASSWORD` | Mật khẩu không đúng |
-| `ENCRYPTION_UNSUPPORTED` | Tệp có mật khẩu kiểu chưa hỗ trợ: mã hoá XOR của Office 95/97, hoặc khoá bằng chứng thư số |
+| `ENCRYPTION_UNSUPPORTED` | Tệp có mật khẩu kiểu chưa hỗ trợ, như khoá bằng chứng thư số hoặc bằng thuật toán mà Office không dùng mặc định |
 | `DAMAGED` | Tệp Office bị hỏng hoặc tải về chưa hết |
 | `NOT_OFFICE` | Tệp không phải Word, Excel hay PowerPoint dù đuôi tên giống. `actualFormat` cho biết tệp thực chất là gì, ví dụ `"PDF"`, `"ODT"`, `"TXT"`, `"PNG"` |
 | `OLD_VERSION` | Tệp lưu bằng Office 95 hoặc cũ hơn |
@@ -60,7 +60,8 @@ CompositionLocalProvider(LocalOfficeStrings provides MyStrings) {
 ### Tệp có mật khẩu
 
 `OfficeViewer` tự hiện ô nhập mật khẩu khi gặp tệp có mật khẩu: **DOCX, XLSX, PPTX** (mã hoá AES, cả kiểu
-Agile từ Office 2010 lẫn kiểu Standard của Office 2007) và **DOC, XLS, PPT** cũ (mã hoá RC4 và RC4 CryptoAPI), rồi mở tệp khi nhập đúng. Muốn tự làm giao diện thì truyền `passwordPrompt`:
+Agile từ Office 2010 lẫn kiểu Standard của Office 2007) và **DOC, XLS, PPT** cũ (mã hoá RC4, RC4 CryptoAPI và cách
+XOR của Office 95 với DOC, XLS), rồi mở tệp khi nhập đúng. XLS, và XLSX kiểu Standard, khoá bằng mật khẩu mặc định của Excel thì mở luôn, không hỏi. Muốn tự làm giao diện thì truyền `passwordPrompt`:
 
 ```kotlin
 OfficeViewer(uri, passwordPrompt = { request ->
@@ -367,7 +368,7 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 
 Biểu đồ radar/bong bóng/bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
-hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), mật khẩu kiểu XOR cũ của DOC/XLS, liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
+hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại
 từ đầu mỗi trang hoặc mỗi phần, endnote đặt cuối mỗi phần thay vì cuối tài liệu, kiểu số chú thích tự chọn trong tệp DOC

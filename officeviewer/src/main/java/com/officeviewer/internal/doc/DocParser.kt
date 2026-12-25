@@ -5,6 +5,7 @@ import com.officeviewer.model.LinkTarget
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.crypto.LegacyCipher
+import com.officeviewer.internal.crypto.XorObfuscation
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.Numbering
 import com.officeviewer.internal.metafile.MetafileUtil
@@ -60,13 +61,17 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
             ?: throw OfficeReadException("Missing table stream")
         if (flags and 0x0100 != 0) {
             if (flags and 0x8000 != 0) {
-                throw OfficeReadException("XOR obfuscation is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
+                val xor = XorObfuscation.open(key = LE.u16(wd, 0x10), verifier = LE.u16(wd, 0x0E), password)
+                xor.decodeDoc(wd, 68)
+                xor.decodeDoc(table, 0)
+                dataStream?.let { xor.decodeDoc(it, 0) }
+            } else {
+                val lKey = LE.i32(wd, 0x0E)
+                val cipher = LegacyCipher.open(table, 0, lKey, password)
+                cipher.decryptStream(wd, 68, 512)
+                cipher.decryptStream(table, lKey, 512)
+                dataStream?.let { cipher.decryptStream(it, 0, 512) }
             }
-            val lKey = LE.i32(wd, 0x0E)
-            val cipher = LegacyCipher.open(table, 0, lKey, password)
-            cipher.decryptStream(wd, 68, 512)
-            cipher.decryptStream(table, lKey, 512)
-            dataStream?.let { cipher.decryptStream(it, 0, 512) }
         }
 
         // Text of the main document, then of each subdocument: footnotes, headers, macros, comments, endnotes...

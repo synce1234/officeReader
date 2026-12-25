@@ -29,3 +29,8 @@ SOFTWARE.
 
 `standard_aes192.xlsx`, `standard_aes256.pptx` and `standard_default_password.xlsx` are `chart_column.xlsx` and
 `notes.pptx` of this folder, encrypted with Apache POI 5.4.1.
+
+`xor_abc.xls` is `test-data/spreadsheet/xor-encryption-abc.xls` of [Apache POI](https://github.com/apache/poi), under the
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). `xor_default_password.xls` is that file locked with
+Excel's default password instead. `xor_word97.doc` is `mau_word97.doc` of this
+folder, locked with the XOR array that Apache POI makes; `rc4_default_password.xls` was written by Apache POI.

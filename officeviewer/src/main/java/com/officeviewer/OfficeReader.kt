@@ -50,8 +50,8 @@ class OfficeReadException(
         WRONG_PASSWORD,
 
         /**
-         * Encrypted in a way this library cannot decrypt: Office 2007 "Standard" encryption,
-         * Word 95 XOR obfuscation, or a certificate instead of a password.
+         * Encrypted in a way this library cannot decrypt, such as with a certificate instead of a
+         * password or with a cipher that Office does not use by default.
          */
         ENCRYPTION_UNSUPPORTED,
 
