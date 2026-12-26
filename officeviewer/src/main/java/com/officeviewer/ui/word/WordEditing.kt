@@ -178,7 +178,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
         if (reviewing != null) {
             // While reviewing, a tap on another change goes to it.
             val tapped = shown.getStringAnnotations(CHANGE, offset, offset).lastOrNull()?.item?.toIntOrNull()
-            val index = changes.indexOfFirst { it.id == tapped }
+            val index = changes.indexOfFirst { it.id == tapped || tapped in it.more }
             if (tapped != null && index >= 0) {
                 reviewing = index
                 return
@@ -341,7 +341,6 @@ internal class WordEditor(private val edit: OfficeEditState) {
         val id = active ?: return
         val done = edit.editWordTable(id, how)
         if (done == null) notice = strings.tableLocked else moveTo(done)
-        if (done != null && edit.trackChanges) notice = strings.trackingSkipsTables
     }
 
     /** Puts [image] where the caret is. */
@@ -874,7 +873,9 @@ internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val what = if (change.isLineEnd) strings.changeParagraphMark else "“${change.text.replace(OBJECT, '▣')}”"
+                val quoted = "“${change.text.replace(OBJECT, '▣')}”"
+                val part = change.tablePart?.let { strings.changeTablePart(it, change.count) }
+                val what = if (change.isLineEnd) strings.changeParagraphMark else if (part == null) quoted else if (change.text.isBlank()) part else "$part $quoted"
                 Text(
                     when (change.kind) {
                         ChangeKind.INSERTED -> AnnotatedString(strings.changeAdded(what))

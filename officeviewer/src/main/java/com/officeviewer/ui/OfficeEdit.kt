@@ -75,8 +75,8 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     var commentAuthor by mutableStateOf(commentAuthor)
 
     /**
-     * While true, text added to or deleted from a DOCX file, and formatting given to it, is kept as
-     * tracked changes by [commentAuthor], for someone to accept or reject. Turned on by opening a file that asks for it.
+     * While true, text and table rows and columns added to or deleted from a DOCX file, and formatting
+     * given to text, are kept as tracked changes by [commentAuthor], for someone to accept or reject. Turned on by opening a file that asks for it.
      */
     var trackChanges by mutableStateOf(false)
 

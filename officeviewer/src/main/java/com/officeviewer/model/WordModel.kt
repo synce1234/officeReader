@@ -68,6 +68,8 @@ enum class FormatAspect {
     /** Its [FormatDetail.number] is the level, from 1. */
     LIST_LEVEL,
     ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT, JUSTIFY, INDENT, SPACING,
+    /** The properties of a table, its rows or its cells. */
+    TABLE,
     /** Something the viewer does not show. */
     OTHER,
 }
@@ -82,6 +84,9 @@ data class FormatDetail(
     val color: Int? = null,
 )
 
+/** What of a table was added or deleted as a whole. */
+enum class TablePart { TABLE, ROWS, COLUMNS, CELLS }
+
 /** A tracked change: text added, deleted or given another look, until someone accepts or rejects it. */
 data class WordChange(
     val kind: ChangeKind,
@@ -93,6 +98,9 @@ data class WordChange(
     val isLineEnd: Boolean = false,
     /** For [ChangeKind.FORMATTED]: how [text] looks now that it did not before. */
     val formats: List<FormatDetail> = emptyList(),
+    /** For rows, columns or cells added to a table or deleted from it: which of them, and how many; [text] is what they hold. */
+    val tablePart: TablePart? = null,
+    val count: Int = 0,
     /** In an editing session, names the change and the paragraph ([WordParagraph.source]) it is in. */
     internal val id: Int? = null,
     internal val paragraph: Int? = null,
@@ -158,6 +166,8 @@ class WordTableCell(
     val vAlign: VAlign = VAlign.TOP,
     val marginLeftPt: Float = 5.4f,
     val marginRightPt: Float = 5.4f,
+    /** The tracked changes that added or deleted the cell with its row or column, or changed the look of its table. */
+    val changes: List<WordChange> = emptyList(),
 )
 
 sealed interface WordInline {

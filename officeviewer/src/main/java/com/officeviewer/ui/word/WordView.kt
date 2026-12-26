@@ -425,9 +425,15 @@ internal fun findInPages(pages: List<Page>, folded: String): List<WordMatch> {
 }
 
 /** The boxes of tracked change [id] on [page], in points. */
-private fun changeBoxes(page: Page, id: Int): List<Rect> = page.ops.filterIsInstance<TextOp>().flatMap { op ->
-    val text = op.layout.layoutInput.text
-    text.getStringAnnotations(CHANGE, 0, text.length).filter { it.item == id.toString() }.flatMap { rangeBoxes(op, it.start until it.end) }
+private fun changeBoxes(page: Page, id: Int): List<Rect> = page.ops.flatMap { op ->
+    when (op) {
+        is TextOp -> {
+            val text = op.layout.layoutInput.text
+            text.getStringAnnotations(CHANGE, 0, text.length).filter { it.item == id.toString() }.flatMap { rangeBoxes(op, it.start until it.end) }
+        }
+        is RectOp -> if (id in op.changes) listOf(Rect(op.x, op.y, op.x + op.w, op.y + op.h)) else emptyList()
+        else -> emptyList()
+    }
 }
 
 /** Commented ranges on [page]: each pair holds the comment indices and their highlight boxes in points. */

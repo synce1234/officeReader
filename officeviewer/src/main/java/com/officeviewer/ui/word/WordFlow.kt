@@ -143,6 +143,7 @@ private fun FlowTable(table: WordTable, editor: WordEditor) {
                             .weight(if (width > 0f) width else 1f)
                             .fillMaxHeight()
                             .background(cell.shading?.let { Color(it) } ?: Color.Transparent)
+                            .background(if (editor.change?.let { c -> cell.changes.any { it.id == c.id } } == true) REVIEWED else cell.changeTint() ?: Color.Transparent)
                             .border(0.5.dp, Color(0xFFB0B0B0))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {

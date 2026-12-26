@@ -226,7 +226,7 @@ internal object DocxRevisions {
     fun distinctIds(paragraphs: List<Element>, newId: () -> String) {
         val seen = HashSet<String>()
         fun visit(e: Element) {
-            if (XmlDom.localNameOf(e).let { it in INSERTED || it in DELETED || it.endsWith("PrChange") }) {
+            if (XmlDom.localNameOf(e).let { it in INSERTED || it in DELETED || it == "cellIns" || it == "cellDel" || it.endsWith("PrChange") }) {
                 if (!seen.add(e.getAttributeNS(W_NS, "id"))) setId(e, newId())
             }
             for (c in XmlDom.childElements(e)) visit(c)

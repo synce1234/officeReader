@@ -17,6 +17,10 @@ internal object DocxFormatChanges {
     private val APART = mapOf(
         "rPrChange" to setOf("rPrChange", "ins", "del", "moveFrom", "moveTo"),
         "pPrChange" to setOf("pPrChange", "rPr", "sectPr"),
+        "tblPrChange" to setOf("tblPrChange"),
+        "tblPrExChange" to setOf("tblPrExChange"),
+        "trPrChange" to setOf("trPrChange", "ins", "del"),
+        "tcPrChange" to setOf("tcPrChange", "cellIns", "cellDel", "cellMerge"),
     )
 
     /** Keeps the look [run], in paragraph [p], had with properties [was]. What the author added themselves is new as a whole. */
@@ -117,13 +121,13 @@ internal object DocxFormatChanges {
     private fun restore(properties: Element, original: List<Element>, name: String) {
         for (e in content(properties, name)) properties.removeChild(e)
         // The marks of a line end come before its formatting; all else that is apart comes after it.
-        val next = XmlDom.childElements(properties).firstOrNull { name == "pPrChange" || XmlDom.localNameOf(it) == name }
+        val next = XmlDom.childElements(properties).firstOrNull { name != "rPrChange" || XmlDom.localNameOf(it) == name }
         for (e in original) properties.insertBefore(e.cloneNode(true), next)
     }
 
-    /** Removes [properties] when they say nothing. */
+    /** Removes [properties] when they say nothing; a table has to have them. */
     fun dropEmpty(properties: Element) {
-        if (XmlDom.childElements(properties).isEmpty()) properties.parentNode?.removeChild(properties)
+        if (XmlDom.localNameOf(properties) != "tblPr" && XmlDom.childElements(properties).isEmpty()) properties.parentNode?.removeChild(properties)
     }
 
     private fun runs(p: Element): List<Element> {

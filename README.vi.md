@@ -205,7 +205,7 @@ edit.saveAs(context, uri)              // lưu thành bản sao; các lần lưu
 
 ```kotlin
 edit.commentAuthor = "Lan"            // tên ghi trên thay đổi và bình luận
-edit.trackChanges = true              // từ đây: w:ins, w:del, w:rPrChange, w:pPrChange
+edit.trackChanges = true              // từ đây: w:ins, w:del, w:rPrChange, w:pPrChange, w:cellIns, w:cellDel
 edit.changes                          // các thay đổi chưa xử lý: kind, author, date, text
 edit.resolveChanges(edit.changes, accept = true)    // false để từ chối; hoàn tác được bằng một lần undo()
 ```
@@ -219,8 +219,12 @@ Tệp có bật sẵn `w:trackRevisions` thì chế độ này tự bật khi m�
 - Đổi đậm, nghiêng, gạch chân, màu, cỡ chữ, tiêu đề và danh sách được ghi kèm định dạng gốc, và mô tả khi duyệt (như "Đậm, cỡ 14").
   Sửa nhiều lần, kể cả bởi nhiều người, vẫn là một thay đổi giữ định dạng gốc đầu tiên và mang tên người sửa sau cùng; đổi lại như cũ thì
   thay đổi mất đi. Chữ do chính mình vừa thêm không ghi thay đổi định dạng.
-- Thêm, xoá hàng cột của bảng được sửa thẳng, không ghi thành thay đổi. Thay đổi của bảng và của khổ trang có sẵn trong tệp được giữ
-  nguyên nhưng không hiện.
+- Thêm, xoá hàng, cột và xoá bảng được ghi thành thay đổi: ô thêm có nền xanh, ô xoá có nền đỏ và còn đó cho tới khi được chấp nhận.
+  Cả hàng, cả cột hay cả bảng được duyệt như một thay đổi, kèm chữ bên trong. Xoá hàng, cột do chính mình vừa thêm thì mất hẳn.
+- Bản thân Word không ghi lại việc xoá cột. App ghi bằng `w:cellIns`, `w:cellDel` của chuẩn OOXML; chưa thử mở các tệp này bằng Word thật.
+  Mỗi ô chỉ giữ được một dấu: xoá cột do người khác vừa thêm thì dấu "đã xoá" thay cho dấu "đã thêm".
+- Thay đổi định dạng của bảng có sẵn trong tệp được liệt kê là "định dạng bảng" và duyệt được. Thay đổi của khổ trang được giữ nguyên
+  nhưng không hiện.
 - Thay đổi trong đầu/chân trang, chú thích, khung chữ và vùng bị khoá không xử lý được trong app.
 - Ô đang sửa không hiện chữ đã xoá; đóng ô sửa để thấy lại.
 

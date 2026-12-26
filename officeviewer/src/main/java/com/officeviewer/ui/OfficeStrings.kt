@@ -9,6 +9,7 @@ import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.model.FormatAspect
 import com.officeviewer.model.FormatDetail
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.TablePart
 import java.util.Locale
 
 /**
@@ -239,12 +240,21 @@ open class OfficeStrings {
     open val trackChanges: String get() = "Track changes"
     open val trackingOn: String get() = "Changes to text and formatting are tracked from here on."
     open val trackingOff: String get() = "Changes are no longer tracked."
-    open val trackingSkipsTables: String get() = "Adding and deleting rows and columns is not tracked."
     open fun changePosition(number: Int, count: Int): String = "Change $number/$count"
     open val changePrevious: String get() = "Previous"
     open val changeNext: String get() = "Next"
     open fun changeAdded(text: String): String = "Added: $text"
     open fun changeDeleted(text: String): String = "Deleted: $text"
+    /** What of a table was added or deleted. */
+    open fun changeTablePart(part: TablePart, count: Int): String {
+        fun counted(one: String) = if (count == 1) "1 $one" else "$count ${one}s"
+        return when (part) {
+            TablePart.TABLE -> "table"
+            TablePart.ROWS -> counted("row")
+            TablePart.COLUMNS -> counted("column")
+            TablePart.CELLS -> counted("cell")
+        }
+    }
     open val changeParagraphMark: String get() = "paragraph mark (¶)"
     /** One thing a change did to how text looks, as part of a list: "bold", "size 14". */
     open fun formatDetail(detail: FormatDetail): String {
@@ -274,6 +284,7 @@ open class OfficeStrings {
             FormatAspect.JUSTIFY -> "justified"
             FormatAspect.INDENT -> "indent"
             FormatAspect.SPACING -> "spacing"
+            FormatAspect.TABLE -> "table formatting"
             FormatAspect.OTHER -> "other formatting"
         }
     }
@@ -495,12 +506,17 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val trackChanges get() = "Ghi thay đổi"
     override val trackingOn get() = "Từ đây, sửa chữ và định dạng được ghi thành thay đổi."
     override val trackingOff get() = "Đã tắt ghi thay đổi."
-    override val trackingSkipsTables get() = "Thêm, xoá hàng cột không được ghi thành thay đổi."
     override fun changePosition(number: Int, count: Int) = "Thay đổi $number/$count"
     override val changePrevious get() = "Trước"
     override val changeNext get() = "Sau"
     override fun changeAdded(text: String) = "Đã thêm: $text"
     override fun changeDeleted(text: String) = "Đã xoá: $text"
+    override fun changeTablePart(part: TablePart, count: Int) = when (part) {
+        TablePart.TABLE -> "bảng"
+        TablePart.ROWS -> "$count hàng"
+        TablePart.COLUMNS -> "$count cột"
+        TablePart.CELLS -> "$count ô"
+    }
     override val changeParagraphMark get() = "dấu xuống đoạn (¶)"
     override fun formatDetail(detail: FormatDetail): String {
         fun toggled(name: String) = if (detail.on) name else "bỏ $name"
@@ -529,6 +545,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
             FormatAspect.JUSTIFY -> "căn đều hai bên"
             FormatAspect.INDENT -> "thụt lề"
             FormatAspect.SPACING -> "giãn cách"
+            FormatAspect.TABLE -> "định dạng bảng"
             FormatAspect.OTHER -> "định dạng khác"
         }
     }

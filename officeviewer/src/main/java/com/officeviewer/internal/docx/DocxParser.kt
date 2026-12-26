@@ -26,6 +26,7 @@ import com.officeviewer.model.ParagraphProps
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.TabAlign
 import com.officeviewer.model.TabStop
+import com.officeviewer.model.TablePart
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
@@ -553,12 +554,12 @@ internal class DocxParser(
         private fun change(e: XElement, lineEnd: Boolean = false): WordChange {
             val kind = if (e.name in DocxRevisions.INSERTED) ChangeKind.INSERTED else ChangeKind.DELETED
             val text = if (lineEnd) "" else textIn(e.children, withDeleted = kind == ChangeKind.DELETED)
-            return made(e, kind, text, lineEnd).also { if (trackComments) changes.add(it) }
+            return made(e, kind, text, lineEnd).also { if (trackComments && e !in folded) changes.add(it) }
         }
 
         private fun made(e: XElement, kind: ChangeKind, text: String, lineEnd: Boolean = false, formats: List<FormatDetail> = emptyList()) = WordChange(
             kind, e.attr("author").orEmpty(), e.attr("date")?.takeIf { it.isNotBlank() }, text, lineEnd, formats,
-            e.editId.takeIf { it >= 0 }, paragraphId.takeIf { it >= 0 },
+            id = e.editId.takeIf { it >= 0 }, paragraph = paragraphId.takeIf { it >= 0 },
         )
 
         private fun textIn(elements: List<XElement>, withDeleted: Boolean): String {
@@ -779,9 +780,9 @@ internal class DocxParser(
                 if (with != null) with.more.addAll(listOfNotNull(change.id)) else Formatting(change)
             }
             finishFormattings(parts)
-            // A line end that someone added and another deleted has both changes, and shows the last.
+            // A line end that someone added and another deleted has both changes, and shows the last. Those of whole rows show by the row.
             pPr?.child("rPr")?.children?.filter { it.name in DocxRevisions.INSERTED || it.name in DocxRevisions.DELETED }
-                ?.map { change(it, lineEnd = true) }?.lastOrNull()?.let { text(parts, "¶", markRun.copy(change = it)) }
+                ?.map { it to change(it, lineEnd = true) }?.lastOrNull()?.takeIf { it.first !in folded }?.let { (_, it) -> text(parts, "¶", markRun.copy(change = it)) }
             val marks = bookmarks
             bookmarks = outerBookmarks
 
@@ -1082,6 +1083,102 @@ internal class DocxParser(
             }
         }
 
+        /** Changes of text that are part of a change of the row or column it is in. */
+        private val folded: MutableSet<XElement> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+
+        private fun cellsOf(tr: XElement): List<XElement> = tr.children.flatMap { c ->
+            when (c.name) {
+                "tc" -> listOf(c)
+                "sdt" -> c.child("sdtContent")?.children("tc") ?: emptyList()
+                else -> emptyList()
+            }
+        }
+
+        /** The changes of a table: by the table, row or cell each is [of], and by the first one, where it is [listed]. */
+        private inner class TableChanges(t: XElement, rows: List<XElement>) {
+            private val of = java.util.IdentityHashMap<XElement, ArrayList<WordChange>>()
+            private val listed = java.util.IdentityHashMap<XElement, ArrayList<WordChange>>()
+
+            fun of(e: XElement): List<WordChange> = of[e].orEmpty()
+
+            /** Lists the changes that start with [e]. */
+            fun reach(e: XElement) {
+                if (trackComments) listed[e]?.let { changes.addAll(it) }
+            }
+
+            private fun sameHand(a: XElement, b: XElement) = a.attr("author") == b.attr("author") && a.attr("date") == b.attr("date")
+
+            init {
+                val formats = ArrayList<XElement>()
+                fun changesIn(pr: XElement?) = pr?.children?.filterTo(formats) { it.name in DocxTable.PROPERTY_CHANGES && it.name != "tblGridChange" }
+                changesIn(t.child("tblPr"))
+                for (tr in rows) {
+                    changesIn(tr.child("tblPrEx"))
+                    changesIn(tr.child("trPr"))
+                    for (tc in cellsOf(tr)) changesIn(tc.child("tcPr"))
+                }
+                formats.groupBy { it.attr("author") }.values.forEachIndexed { i, marks ->
+                    // The change of the grid does not say who made it.
+                    val all = if (i > 0) marks else marks + listOfNotNull(t.child("tblGrid")?.child("tblGridChange"))
+                    val change = made(marks[0], ChangeKind.FORMATTED, "", formats = listOf(FormatDetail(FormatAspect.TABLE)))
+                    put(change, all, listOf(t))
+                }
+                for (name in listOf("ins", "del")) {
+                    val groups = ArrayList<ArrayList<Pair<XElement, XElement>>>()
+                    var goesOn = false
+                    for (tr in rows) {
+                        val mark = tr.child("trPr")?.child(name)
+                        if (mark != null) {
+                            if (goesOn && sameHand(groups.last()[0].second, mark)) groups.last().add(tr to mark) else groups.add(arrayListOf(tr to mark))
+                        }
+                        goesOn = mark != null
+                    }
+                    for (g in groups) added(name == "ins", g, if (g.size == rows.size) TablePart.TABLE else TablePart.ROWS, g.size)
+                }
+                class Placed(val tc: XElement, val start: Int, val end: Int)
+                val cells = rows.flatMap { tr ->
+                    var at = tr.child("trPr")?.child("gridBefore")?.intAttr("val")?.coerceAtLeast(0) ?: 0
+                    cellsOf(tr).map { tc -> Placed(tc, at, at + (tc.child("tcPr")?.child("gridSpan")?.intAttr("val")?.coerceAtLeast(1) ?: 1)).also { at = it.end } }
+                }
+                for (name in listOf("cellIns", "cellDel")) {
+                    val marked = cells.mapNotNull { c -> c.tc.child("tcPr")?.child(name)?.let { c to it } }
+                    for (hand in marked.groupBy { it.second.attr("author") to it.second.attr("date") }.values) {
+                        for ((from, to) in DocxTable.overlapping(hand.map { it.first.start to it.first.end })) {
+                            val g = hand.filter { it.first.start >= from && it.first.end <= to }.map { it.first.tc to it.second }
+                            val whole = cells.count { it.start >= from && it.end <= to } == g.size
+                            added(name == "cellIns", g, if (whole) TablePart.COLUMNS else TablePart.CELLS, if (whole) to - from else g.size)
+                        }
+                    }
+                }
+            }
+
+            /** Puts rows or cells, with the mark of each, together as one change, with what its author did to the text in them. */
+            private fun added(inserted: Boolean, marked: List<Pair<XElement, XElement>>, part: TablePart, count: Int) {
+                val names = if (inserted) DocxRevisions.INSERTED + "cellIns" else DocxRevisions.DELETED + "cellDel"
+                val author = marked[0].second.attr("author")
+                val inner = ArrayList<XElement>()
+                fun visit(e: XElement) {
+                    if (e.name in names && e.attr("author") == author) inner.add(e)
+                    for (c in e.children) visit(c)
+                }
+                // A column that a row goes through is a change of its own.
+                for ((e, _) in marked) for (c in if (e.name == "tr") cellsOf(e) else listOf(e)) for (x in c.children) if (x.name != "tcPr") visit(x)
+                val text = marked.flatMap { (e, _) -> if (e.name == "tr") cellsOf(e) else listOf(e) }
+                    .map { textIn(it.children, withDeleted = !inserted) }.filter { it.isNotBlank() }.joinToString(" | ")
+                val change = made(marked[0].second, if (inserted) ChangeKind.INSERTED else ChangeKind.DELETED, text).copy(tablePart = part, count = count)
+                val outer = marked[0].second in folded
+                put(change, marked.map { it.second } + inner, marked.map { it.first }, list = !outer)
+                folded.addAll(inner)
+            }
+
+            private fun put(change: WordChange, marks: List<XElement>, places: List<XElement>, list: Boolean = true) {
+                val first = places[0].descendants("p").firstOrNull { it.editId >= 0 }?.editId
+                val whole = change.copy(paragraph = first, more = marks.drop(1).mapNotNull { m -> m.editId.takeIf { it >= 0 } })
+                for (e in places) of.getOrPut(e) { ArrayList() }.add(whole)
+                if (list) listed.getOrPut(places[0]) { ArrayList() }.add(whole)
+            }
+        }
+
         private fun table(t: XElement): WordTable {
             val tblPr = t.child("tblPr")
             val styleId = tblPr?.child("tblStyle")?.attr("val") ?: styles.defaultTable
@@ -1135,7 +1232,10 @@ internal class DocxParser(
 
             val rows = ArrayList<WordTableRow>()
             val nRows = rowEls.size
+            val marks = TableChanges(t, rowEls)
+            marks.reach(t)
             rowEls.forEachIndexed { ri, tr ->
+                marks.reach(tr)
                 val trPr = tr.child("trPr")
                 val isHeaderRow = ri == 0 && firstRow
                 val isLastRow = ri == nRows - 1 && lastRow && nRows > 1
@@ -1144,15 +1244,10 @@ internal class DocxParser(
                 trPr?.child("gridBefore")?.intAttr("val")?.takeIf { it > 0 }?.let {
                     cells.add(WordTableCell(emptyList(), gridSpan = it))
                 }
-                val tcs = tr.children.flatMap { c ->
-                    when (c.name) {
-                        "tc" -> listOf(c)
-                        "sdt" -> c.child("sdtContent")?.children("tc") ?: emptyList()
-                        else -> emptyList()
-                    }
-                }
+                val tcs = cellsOf(tr)
                 var gridCol = cells.sumOf { it.gridSpan }
                 tcs.forEachIndexed { ci, tc ->
+                    marks.reach(tc)
                     val tcPr = tc.child("tcPr")
                     val span = tcPr?.child("gridSpan")?.intAttr("val")?.coerceAtLeast(1) ?: 1
                     val types = ArrayList<String>()
@@ -1215,6 +1310,7 @@ internal class DocxParser(
                             vAlign = vAlign,
                             marginLeftPt = ml,
                             marginRightPt = mr,
+                            changes = marks.of(t) + marks.of(tr) + marks.of(tc),
                         ),
                     )
                     gridCol += span

@@ -37,6 +37,7 @@ private fun WordTableRow.sameAs(o: WordTableRow) =
 
 private fun WordTableCell.sameAs(o: WordTableCell) = gridSpan == o.gridSpan && vMerge == o.vMerge && shading == o.shading &&
     borders == o.borders && vAlign == o.vAlign && marginLeftPt == o.marginLeftPt && marginRightPt == o.marginRightPt &&
+    changes == o.changes &&
     sameBlocks(blocks, o.blocks)
 
 private fun WordInline.sameAs(o: WordInline): Boolean = this === o || when (this) {

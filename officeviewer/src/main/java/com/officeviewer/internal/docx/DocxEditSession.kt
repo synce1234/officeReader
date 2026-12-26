@@ -274,7 +274,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         for (rel in pkg.rels(main).values) {
             if (stories.none { rel.type.endsWith(it) }) continue
             val x = pkg.xml(rel.target) ?: continue
-            for (name in listOf("ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "comment", "bookmarkStart")) {
+            for (name in listOf("ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "cellIns", "cellDel", "comment", "bookmarkStart")) {
                 for (e in x.descendants(name)) e.attr("id")?.toIntOrNull()?.let { used.add(it) }
             }
         }
@@ -292,14 +292,36 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     override fun resolveChanges(ids: Collection<Int>, accept: Boolean): WordEdit? {
         val chosen = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
         val holders = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
+        val ofTables = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
         for (id in ids) {
             val e = changeOf[id] ?: continue
+            if (XmlDom.localNameOf(e.parentNode) in DocxTable.PROPERTIES) ofTables.add(e)
             val p = generateSequence(e.parentNode) { it.parentNode }.firstOrNull { it is Element && it in idOf } as Element? ?: continue
             if (editable(idOf.getValue(p)) !== p) continue
             chosen.add(e)
             holders.add(p)
         }
-        if (chosen.isEmpty()) return null
+        // What is in the cells first: that leaves the tables around it in place.
+        val inText = if (chosen.isEmpty()) null else resolveText(chosen, holders, accept)
+        val inTables = if (ofTables.isEmpty()) null else resolveTables(ofTables, accept)
+        if (inText == null || inTables == null) return inText ?: inTables
+        return WordEdit(
+            object : EditCommand {
+                override fun undo() {
+                    inTables.command.undo()
+                    inText.command.undo()
+                }
+
+                override fun redo() {
+                    inText.command.redo()
+                    inTables.command.redo()
+                }
+            },
+            (inText.paragraphs + inTables.paragraphs).filter { it in current }.distinct(),
+        )
+    }
+
+    private fun resolveText(chosen: Set<Element>, holders: Set<Element>, accept: Boolean): WordEdit {
         fun canJoin(p: Element?) = p != null && XmlDom.localNameOf(p) == "p" && idOf[p]?.let { editable(it) } === p
         val done = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
         val swaps = ArrayList<Swap>()
@@ -340,6 +362,52 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         }
         return change(swaps, parts, shown)
     }
+
+    /** Accepts or rejects [marks], changes of rows, cells and properties of tables. */
+    private fun resolveTables(marks: Set<Element>, accept: Boolean): WordEdit? {
+        fun around(e: Node) = generateSequence(e.parentNode) { it.parentNode }.filterIsInstance<Element>().filter { XmlDom.localNameOf(it) == "tbl" }
+        val tables = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
+        for (e in marks) around(e).firstOrNull()?.takeIf { dom.documentElement.contains(it) }?.let { tables.add(it) }
+        val swaps = ArrayList<Swap>()
+        val shown = ArrayList<Element>()
+        for (old in descendants(dom.documentElement).filter { t -> t in tables && around(t).none { it in tables } }.toList()) {
+            val new = old.cloneNode(true) as Element
+            copyIds(old, new, old)
+            val copies = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>())
+            val inside = ArrayList<Element>()
+            fun visit(a: Element, b: Element) {
+                if (a in marks) copies.add(b)
+                if (a in tables) inside.add(b)
+                val from = XmlDom.childElements(a)
+                val to = XmlDom.childElements(b)
+                for (i in from.indices) visit(from[i], to[i])
+            }
+            visit(old, new)
+            var done = false
+            // A table in a cell of another comes after it, and is done before it.
+            for (t in inside.asReversed()) {
+                val table = DocxTable(t)
+                if (!table.resolve(copies, accept)) continue
+                done = true
+                if (t === new || table.rows.isNotEmpty()) continue
+                val holder = t.parentNode as Element
+                if (next(t) == null && previous(t)?.let { XmlDom.localNameOf(it) } != "p") holder.appendChild(DocxTextPatcher.create(t, "p"))
+                holder.removeChild(t)
+            }
+            if (!done) continue
+            if (DocxTable(new).rows.isEmpty()) {
+                val (swap, beside) = withoutTable(old)
+                swaps.add(swap)
+                beside?.let { shown.add(it) }
+            } else {
+                swaps.add(Swap(listOf(old), listOf(new)))
+                descendants(new).firstOrNull { XmlDom.localNameOf(it) == "p" }?.let { shown.add(it) }
+            }
+        }
+        return if (swaps.isEmpty()) null else change(swaps, parts, shown)
+    }
+
+    private fun Element.contains(e: Node): Boolean = generateSequence(e) { it.parentNode }.any { it === this }
 
     // ------------------------------------------------------------------ headings and lists
 
@@ -426,7 +494,8 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val p = editable(id) ?: return null
         val cell = cellOf(p) ?: return null
         val old = tableOf(cell) ?: return null
-        if (how == WordTableEdit.DELETE_TABLE) return deleteTable(old, id)
+        val by = reviser()
+        if (how == WordTableEdit.DELETE_TABLE && (by == null || !DocxTable.removable(old))) return deleteTable(old, id)
         // The change is made to a copy, whose paragraphs keep their ids.
         val new = old.cloneNode(true) as Element
         val tc = copyIds(old, new, cell) ?: return null
@@ -434,13 +503,16 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val row = table.rows.indexOfFirst { r -> r.cells.any { it.el === tc } }
         val column = table.rows.getOrNull(row)?.cells?.first { it.el === tc }?.start ?: return null
         val shown = when (how) {
-            WordTableEdit.ROW_ABOVE -> table.insertRow(tc, below = false)
-            WordTableEdit.ROW_BELOW -> table.insertRow(tc, below = true)
-            WordTableEdit.COLUMN_LEFT -> table.insertColumn(tc, right = false)
-            WordTableEdit.COLUMN_RIGHT -> table.insertColumn(tc, right = true)
-            WordTableEdit.DELETE_ROW -> if (table.deleteRow(tc)) table.cellNear(row, column) ?: return deleteTable(old, id) else null
-            else -> if (table.deleteColumn(tc)) table.cellNear(row, column) ?: return deleteTable(old, id) else null
+            WordTableEdit.ROW_ABOVE -> table.insertRow(tc, below = false, by)
+            WordTableEdit.ROW_BELOW -> table.insertRow(tc, below = true, by)
+            WordTableEdit.COLUMN_LEFT -> table.insertColumn(tc, right = false, by)
+            WordTableEdit.COLUMN_RIGHT -> table.insertColumn(tc, right = true, by)
+            WordTableEdit.DELETE_TABLE -> if (table.markAllDeleted(by!!)) table.cellNear(row, column) ?: return deleteTable(old, id) else null
+            // What is only marked stays where it is.
+            WordTableEdit.DELETE_ROW -> if (if (by != null) table.markRowDeleted(tc, by) else table.deleteRow(tc)) table.cellNear(row, column) ?: return deleteTable(old, id) else null
+            WordTableEdit.DELETE_COLUMN -> if (if (by != null) table.markColumnDeleted(tc, by) else table.deleteColumn(tc)) table.cellNear(row, column) ?: return deleteTable(old, id) else null
         } ?: return null
+        DocxRevisions.distinctIds(listOf(new), ::newRevisionId)
         val at = descendants(shown).firstOrNull { XmlDom.localNameOf(it) == "p" }
         return change(listOf(Swap(listOf(old), listOf(new))), parts, listOfNotNull(at), before = id)
     }
@@ -457,6 +529,12 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
 
     private fun deleteTable(table: Element, id: Int): WordEdit? {
         if (!DocxTable.removable(table)) return null
+        val (swap, shown) = withoutTable(table)
+        return change(listOf(swap), parts, listOfNotNull(shown), before = id)
+    }
+
+    /** What takes [table] away, and the paragraph to go to then. */
+    private fun withoutTable(table: Element): Pair<Swap, Element?> {
         val prev = block(table) { previous(it) }
         val next = block(table) { next(it) }
         val marks = DocxTextPatcher.openRanges(table)
@@ -464,7 +542,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         // A cell and the body need a paragraph, and one keeps two tables apart.
         val empty = if (beside.isEmpty()) listOf(DocxTextPatcher.create(table, "p")) else emptyList()
         val shown = (empty + beside).firstOrNull { e -> e in empty || idOf[e]?.let { editable(it) } != null }
-        return change(listOf(Swap(listOf(table), empty + marks)), parts, listOfNotNull(shown), before = id)
+        return Swap(listOf(table), empty + marks) to shown
     }
 
     private fun descendants(e: Element): Sequence<Element> = sequence {
@@ -674,7 +752,13 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     }
 
     private fun other(e: Element): List<XElement> {
-        val c = converted.getOrPut(e) { convert(e) }
+        val c = converted.getOrPut(e) {
+            convert(e).also {
+                if (XmlDom.localNameOf(e) in DocxTable.PROPERTIES) for (m in XmlDom.childElements(e)) {
+                    if (XmlDom.localNameOf(m) in DocxTable.CHANGES) it.xml.child(XmlDom.localNameOf(m))?.let { x -> name(m, x) }
+                }
+            }
+        }
         fieldDepth = (fieldDepth + c.fieldBegins - c.fieldEnds).coerceAtLeast(0)
         // An mc:AlternateContent stands for the children of one of its branches.
         return if (XmlDom.localNameOf(e) == "AlternateContent") c.xml.children else listOf(c.xml)
@@ -695,6 +779,10 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         return c.xml
     }
 
+    private fun name(change: Element, x: XElement) {
+        x.editId = changeIds.getOrPut(change) { changeIds.size }.also { changeOf[it] = change }
+    }
+
     /** Names the changes of paragraph [e] in [x], what it was converted to. Those in a locked control or a text box have to stay. */
     private fun nameChanges(e: Element, x: XElement) {
         val name = XmlDom.localNameOf(e)
@@ -707,7 +795,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         if (name == "sdt" && DocxTextPatcher.isLocked(e)) return
         val format = name in DocxFormatChanges.NAMES
         if (format || name in DocxRevisions.INSERTED || name in DocxRevisions.DELETED) {
-            x.editId = changeIds.getOrPut(e) { changeIds.size }.also { changeOf[it] = e }
+            name(e, x)
         }
         if (format) return
         val children = XmlDom.childElements(e)

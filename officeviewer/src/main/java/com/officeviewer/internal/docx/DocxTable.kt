@@ -6,6 +6,7 @@ import com.officeviewer.model.VMerge
 import org.w3c.dom.Attr
 import org.w3c.dom.Element
 import org.w3c.dom.Node
+import kotlin.math.roundToInt
 
 /**
  * Adds and removes rows and columns of the table [tbl], which is changed in place. Cells are found by the
@@ -40,7 +41,7 @@ internal class DocxTable(private val tbl: Element) {
     // ------------------------------------------------------------------ rows
 
     /** Adds an empty row above or [below] the cell [tc], shaped like the row there; returns its cell in that column. */
-    fun insertRow(tc: Element, below: Boolean): Element? {
+    fun insertRow(tc: Element, below: Boolean, by: Reviser? = null): Element? {
         val all = rows
         var r = all.indexOfFirst { row -> row.cells.any { it.el === tc } }
         val cell = all.getOrNull(r)?.cells?.first { it.el === tc } ?: return null
@@ -61,8 +62,15 @@ internal class DocxTable(private val tbl: Element) {
             val new = emptyCell(c.el)
             // A merged cell the new row cuts through goes on over it.
             setMerge(new, if (following?.startingAt(c.start)?.merge == VMerge.CONTINUE) VMerge.CONTINUE else VMerge.NONE)
+            // In a column that was added or deleted, the new cell was too.
+            XmlDom.firstChild(c.el, "tcPr")?.let { pr -> XmlDom.childElements(pr).firstOrNull { XmlDom.localNameOf(it).let { n -> n == "cellIns" || n == "cellDel" } } }
+                ?.let { properties(new).appendChild(it.cloneNode(true)) }
             tr.appendChild(new)
             if (c.start == cell.start) out = new
+        }
+        if (by != null) {
+            markRow(tr, "ins", by)
+            for (p in paragraphs(tr)) DocxRevisions.setMark(p, "ins", by)
         }
         val place = outermost(like.el, tbl, below)
         place.parentNode.insertBefore(tr, if (below) place.nextSibling else place)
@@ -70,9 +78,13 @@ internal class DocxTable(private val tbl: Element) {
     }
 
     /** Takes out the row of the cell [tc]; false when it holds what may not go. */
-    fun deleteRow(tc: Element): Boolean {
+    fun deleteRow(tc: Element): Boolean = rowOf(tc)?.let { takeOut(it.el) } == true
+
+    private fun rowOf(tc: Element) = rows.firstOrNull { row -> row.cells.any { it.el === tc } }
+
+    private fun takeOut(tr: Element): Boolean {
         val all = rows
-        val r = all.indexOfFirst { row -> row.cells.any { it.el === tc } }
+        val r = all.indexOfFirst { it.el === tr }
         val row = all.getOrNull(r) ?: return false
         if (!canGo(row.el)) return false
         for (c in row.cells) {
@@ -93,7 +105,7 @@ internal class DocxTable(private val tbl: Element) {
      * Adds an empty column to the left or [right] of the cell [tc]; returns its cell in that row. The table
      * stays as wide as it was: all columns give way in proportion.
      */
-    fun insertColumn(tc: Element, right: Boolean): Element? {
+    fun insertColumn(tc: Element, right: Boolean, by: Reviser? = null): Element? {
         val all = rows
         val cell = all.firstNotNullOfOrNull { row -> row.cells.firstOrNull { it.el === tc } } ?: return null
         if (all.any { row -> row.cells.any { inLocked(it.el) } }) return null
@@ -105,6 +117,7 @@ internal class DocxTable(private val tbl: Element) {
         fun gridWidth(c: Cell) = (c.start until c.end).sumOf { width(grid[it]) }
 
         var out: Element? = null
+        val added = ArrayList<Element>()
         for (row in all) {
             if (row.cells.isEmpty()) continue
             val across = row.cells.firstOrNull { it.start < at && at < it.end }
@@ -129,6 +142,7 @@ internal class DocxTable(private val tbl: Element) {
                     val place = outermost(like.el, row.el, after)
                     place.parentNode.insertBefore(new, if (after) place.nextSibling else place)
                     if (like.el === tc) out = new
+                    added.add(new)
                 }
             }
         }
@@ -136,24 +150,37 @@ internal class DocxTable(private val tbl: Element) {
         column.setAttributeNS(W_NS, name(tbl, "w"), width.toString())
         if (at < grid.size) grid[at].parentNode.insertBefore(column, grid[at]) else grid.last().let { it.parentNode.insertBefore(column, it.nextSibling) }
 
-        val factor = total.toFloat() / (total + width).coerceAtLeast(1)
-        for (g in grid + column) g.setAttributeNS(W_NS, name(tbl, "w"), (width(g) * factor).toInt().toString())
+        resize(grid + column, total.toFloat() / (total + width).coerceAtLeast(1))
+        if (by != null) for (c in added) {
+            markCell(c, "cellIns", by)
+            for (p in paragraphs(c)) DocxRevisions.setMark(p, "ins", by)
+        }
+        return out
+    }
+
+    /** Makes all columns [factor] times as wide. */
+    private fun resize(grid: List<Element>, factor: Float) {
+        for (g in grid) g.setAttributeNS(W_NS, name(tbl, "w"), (width(g) * factor).roundToInt().toString())
         for (row in rows) {
             for (c in row.cells) scale(XmlDom.firstChild(c.el, "tcPr")?.let { XmlDom.firstChild(it, "tcW") }, factor)
             XmlDom.firstChild(row.el, "trPr")?.let { pr -> for (n in listOf("wBefore", "wAfter")) scale(XmlDom.firstChild(pr, n), factor) }
         }
-        return out
     }
 
     /** Takes out the grid columns of the cell [tc]; wider cells over them get narrower. False when they hold what may not go. */
     fun deleteColumn(tc: Element): Boolean {
         val all = rows
         val cell = all.firstNotNullOfOrNull { row -> row.cells.firstOrNull { it.el === tc } } ?: return false
-        val from = cell.start
-        val to = cell.end
+        return takeOut(cell.start, cell.end, keepWidth = false)
+    }
+
+    /** Takes out the grid columns [from] until [to]; the others fill their place if the table is to [keepWidth]. */
+    private fun takeOut(from: Int, to: Int, keepWidth: Boolean): Boolean {
+        val all = rows
         fun gone(c: Cell) = c.start >= from && c.end <= to
         if (all.any { row -> row.cells.any { inLocked(it.el) || (gone(it) && !canGo(it.el)) } }) return false
         val grid = grid(all)
+        val total = grid.sumOf { width(it) }
         fun taken(a: Int, b: Int) = (minOf(b, to) - maxOf(a, from)).coerceAtLeast(0)
         fun widthTaken(a: Int, b: Int) = (maxOf(a, from) until minOf(b, to, grid.size)).sumOf { width(grid[it]) }
         for (row in all) {
@@ -177,8 +204,199 @@ internal class DocxTable(private val tbl: Element) {
             }
         }
         for (i in from until minOf(to, grid.size)) grid[i].parentNode.removeChild(grid[i])
+        val left = grid.filterIndexed { i, _ -> i !in from until to }
+        val width = left.sumOf { width(it) }
+        if (keepWidth && width > 0) resize(left, total.toFloat() / width)
         return true
     }
+
+    // ------------------------------------------------------------------ tracked changes
+
+    /**
+     * Marks the row of the cell [tc] as deleted by [by]; one they added themselves just goes. False when
+     * it holds what may not go, or is marked already.
+     */
+    fun markRowDeleted(tc: Element, by: Reviser): Boolean = rowOf(tc)?.let { markRowsDeleted(listOf(it), by) } == true
+
+    /** [markRowDeleted] for all rows. */
+    fun markAllDeleted(by: Reviser): Boolean = markRowsDeleted(rows, by)
+
+    private fun markRowsDeleted(chosen: List<Row>, by: Reviser): Boolean {
+        if (chosen.any { !canGo(it.el) }) return false
+        var done = false
+        val marked = HashSet<Element>()
+        for (row in chosen) {
+            if (rowMark(row.el, "ins")?.let { DocxRevisions.authorOf(it) } == by.author) {
+                takeOut(row.el)
+                done = true
+            } else if (rowMark(row.el, "del") == null) {
+                markRow(row.el, "del", by)
+                marked.add(row.el)
+                done = true
+            }
+        }
+        val all = rows
+        fun deleted(r: Int) = rowMark(all[r].el, "del") != null
+        // What a merged cell holds stays as long as one of its rows does.
+        for (r in all.indices) if (deleted(r)) for (c in all[r].cells) {
+            var last = r
+            while (c.merge != VMerge.NONE && all.getOrNull(last + 1)?.startingAt(c.start)?.merge == VMerge.CONTINUE) last++
+            if ((r..last).all(::deleted) && (r..last).any { all[it].el in marked }) strike(c.el, by)
+        }
+        return done
+    }
+
+    /** [markRowDeleted] for the grid columns of the cell [tc]. */
+    fun markColumnDeleted(tc: Element, by: Reviser): Boolean {
+        val all = rows
+        val cell = all.firstNotNullOfOrNull { row -> row.cells.firstOrNull { it.el === tc } } ?: return false
+        if (all.any { row -> row.cells.any { inLocked(it.el) } }) return false
+        val gone = all.flatMap { it.cells }.filter { it.start >= cell.start && it.end <= cell.end }
+        if (gone.any { !canGo(it.el) } || gone.all { cellMark(it.el, "cellDel") != null }) return false
+        // Columns they added themselves just go, also those a wider cell goes over.
+        val own = gone.filter { c -> cellMark(c.el, "cellIns")?.let { DocxRevisions.authorOf(it) } == by.author }
+        for ((from, to) in overlapping(own.map { it.start to it.end }).asReversed()) {
+            if (gone.all { it.start < from || it.end > to || it in own }) takeOut(from, to, keepWidth = true)
+        }
+        val now = rows.flatMap { it.cells }
+        val left = now.firstOrNull { it.el === tc } ?: return true
+        for (c in now.filter { it.start >= left.start && it.end <= left.end }) if (cellMark(c.el, "cellDel") == null) {
+            markCell(c.el, "cellDel", by)
+            strike(c.el, by)
+        }
+        return true
+    }
+
+    /**
+     * Accepts, or rejects, those of [chosen] that are changes of this table: its rows, cells and properties.
+     * All rows may be gone afterwards. False when nothing could be done.
+     */
+    fun resolve(chosen: Set<Element>, accept: Boolean): Boolean {
+        var done = false
+        fun settle(mark: Element?): Boolean {
+            if (mark == null || mark !in chosen) return false
+            val pr = mark.parentNode as Element
+            pr.removeChild(mark)
+            DocxFormatChanges.dropEmpty(pr)
+            done = true
+            return true
+        }
+        for (row in rows) {
+            settle(rowMark(row.el, if (accept) "ins" else "del"))
+            for (c in row.cells) settle(cellMark(c.el, if (accept) "cellIns" else "cellDel"))
+        }
+        for (row in rows) if (rowMark(row.el, if (accept) "del" else "ins").let { it != null && it in chosen } && takeOut(row.el)) done = true
+
+        var broken = false
+        val locked = HashSet<Element>()
+        while (true) {
+            val going = rows.flatMap { it.cells }.filter { c -> cellMark(c.el, if (accept) "cellDel" else "cellIns").let { it != null && it in chosen && it !in locked } }
+            // Cells over each other are of one column, however they are merged.
+            val column = overlapping(going.map { it.start to it.end }).firstOrNull() ?: break
+            val cells = going.filter { it.start >= column.first && it.end <= column.second }.map { it.el }
+            val whole = rows.flatMap { it.cells }.all { it.start < column.first || it.end > column.second || cells.any { c -> c === it.el } }
+            if (cells.any { !canGo(it) } || (whole && !takeOut(column.first, column.second, keepWidth = !accept))) {
+                cells.forEach { c -> locked.add(cellMark(c, if (accept) "cellDel" else "cellIns")!!) }
+                continue
+            }
+            if (!whole) {
+                takeOut(cells)
+                broken = true
+            }
+            done = true
+        }
+
+        for (pr in propertiesOfAll()) {
+            val change = XmlDom.childElements(pr).firstOrNull { it in chosen && XmlDom.localNameOf(it) in PROPERTY_CHANGES } ?: continue
+            if (XmlDom.localNameOf(change) == "tblGridChange") {
+                val old = XmlDom.firstChild(change, "tblGrid")?.let { XmlDom.childElements(it, "gridCol") }.orEmpty()
+                val now = XmlDom.childElements(pr, "gridCol")
+                // Columns that were added or deleted since have no width there.
+                if (!accept && old.size == now.size) for (i in now.indices) now[i].setAttributeNS(W_NS, name(tbl, "w"), attr(old[i], "w"))
+                pr.removeChild(change)
+            } else {
+                DocxFormatChanges.resolve(change, accept)
+                if (!accept) broken = true
+            }
+            done = true
+        }
+        if (broken) squareOff()
+        return done
+    }
+
+    /** The elements whose last child may be a change of properties, in this table but not those in it. */
+    private fun propertiesOfAll(): List<Element> =
+        listOfNotNull(XmlDom.firstChild(tbl, "tblPr"), XmlDom.firstChild(tbl, "tblGrid")) + rows.flatMap { row ->
+            listOfNotNull(XmlDom.firstChild(row.el, "tblPrEx"), XmlDom.firstChild(row.el, "trPr")) + row.cells.mapNotNull { XmlDom.firstChild(it.el, "tcPr") }
+        }
+
+    /** Takes [cells] out, which are not all there is of a column: those after them move up. */
+    private fun takeOut(cells: List<Element>) {
+        for (row in rows) {
+            val gone = row.cells.filter { c -> cells.any { it === c.el } }
+            if (gone.isEmpty()) continue
+            if (gone.size == row.cells.size) remove(row.el, tbl) else for (c in gone) remove(c.el, row.el)
+        }
+    }
+
+    /** Ends merged cells that have nothing above to go on from, and makes all rows end at the same column. */
+    private fun squareOff() {
+        var above: Row? = null
+        for (row in rows) {
+            for (c in row.cells) {
+                if (c.merge != VMerge.CONTINUE) continue
+                val from = above?.startingAt(c.start)
+                if (from == null || from.span != c.span || from.merge == VMerge.NONE) setMerge(c.el, VMerge.NONE)
+            }
+            // Read again, with the merged cells as they are now.
+            above = rows.first { it.el === row.el }
+        }
+        val all = rows
+        val end = all.maxOfOrNull { it.end } ?: return
+        for (row in all) {
+            val pr = XmlDom.firstChild(row.el, "trPr") ?: if (row.end == end) continue else {
+                DocxTextPatcher.create(tbl, "trPr").also { row.el.insertBefore(it, XmlDom.firstChild(row.el, "tblPrEx")?.nextSibling ?: row.el.firstChild) }
+            }
+            if (row.after == end - row.end) continue
+            XmlDom.removeChildren(pr, "gridAfter")
+            XmlDom.removeChildren(pr, "wAfter")
+            if (row.end < end) {
+                val e = DocxTextPatcher.create(tbl, "gridAfter")
+                e.setAttributeNS(W_NS, name(tbl, "val"), (end - row.end).toString())
+                pr.insertBefore(e, pr.firstChild)
+            }
+            DocxFormatChanges.dropEmpty(pr)
+        }
+        for (g in grid(rows).drop(end)) g.parentNode.removeChild(g)
+    }
+
+    private fun rowMark(tr: Element, name: String) = XmlDom.firstChild(tr, "trPr")?.let { XmlDom.firstChild(it, name) }
+
+    private fun cellMark(tc: Element, name: String) = XmlDom.firstChild(tc, "tcPr")?.let { XmlDom.firstChild(it, name) }
+
+    private fun markRow(tr: Element, name: String, by: Reviser) {
+        val pr = XmlDom.firstChild(tr, "trPr")
+            ?: DocxTextPatcher.create(tbl, "trPr").also { tr.insertBefore(it, XmlDom.firstChild(tr, "tblPrEx")?.nextSibling ?: tr.firstChild) }
+        pr.insertBefore(DocxRevisions.change(tbl, name, by), XmlDom.firstChild(pr, "trPrChange"))
+    }
+
+    /** The schema has room for one mark in a cell. */
+    private fun markCell(tc: Element, name: String, by: Reviser) {
+        val pr = properties(tc)
+        for (n in CELL_MARKS) XmlDom.removeChildren(pr, n)
+        pr.insertBefore(DocxRevisions.change(tbl, name, by), XmlDom.firstChild(pr, "tcPrChange"))
+    }
+
+    /** Marks all that is in [e] as deleted. */
+    private fun strike(e: Element, by: Reviser) {
+        for (p in paragraphs(e)) {
+            DocxRevisions.delete(p, 0, Int.MAX_VALUE, by)
+            if (DocxRevisions.markChange(p, DocxRevisions.DELETED) == null) DocxRevisions.setMark(p, "del", by)
+        }
+    }
+
+    private fun paragraphs(e: Element): List<Element> =
+        XmlDom.childElements(e).flatMap { if (XmlDom.localNameOf(it) == "p") listOf(it) else paragraphs(it) }
 
     /** The cell shown at grid column [column] of row [r], or the nearest there is: a merged cell is that of its first row. */
     fun cellNear(r: Int, column: Int): Element? {
@@ -304,7 +522,7 @@ internal class DocxTable(private val tbl: Element) {
     private fun scale(w: Element?, factor: Float) {
         if (w == null || attr(w, "type").let { it == "auto" || it == "nil" }) return
         val now = attr(w, "w").toFloatOrNull() ?: return
-        w.setAttributeNS(W_NS, name(tbl, "w"), (now * factor).toInt().toString())
+        w.setAttributeNS(W_NS, name(tbl, "w"), (now * factor).roundToInt().toString())
     }
 
     /** Changes the empty grid columns before or after a row's cells by [columns], [width] twips wide. */
@@ -367,6 +585,24 @@ internal class DocxTable(private val tbl: Element) {
             "cnfStyle", "sectPr", "ins", "del", "moveFrom", "moveTo", "cellIns", "cellDel", "cellMerge",
             "rPrChange", "pPrChange", "tcPrChange", "trPrChange", "tblPrExChange",
         )
+
+        private val CELL_MARKS = setOf("cellIns", "cellDel", "cellMerge")
+
+        val PROPERTY_CHANGES = setOf("tblPrChange", "tblGridChange", "tblPrExChange", "trPrChange", "tcPrChange")
+
+        /** What a table, its rows and cells have their own changes in, and how those are named. */
+        val PROPERTIES = setOf("tblPr", "tblGrid", "tblPrEx", "trPr", "tcPr")
+        val CHANGES = PROPERTY_CHANGES + setOf("ins", "del", "cellIns", "cellDel")
+
+        /** The stretches that [ranges], each from its first until its second, make where they overlap. */
+        fun overlapping(ranges: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+            val out = ArrayList<Pair<Int, Int>>()
+            for (r in ranges.sortedBy { it.first }) {
+                val last = out.lastOrNull()
+                if (last != null && r.first < last.second) out[out.size - 1] = last.first to maxOf(last.second, r.second) else out.add(r)
+            }
+            return out
+        }
 
         private fun locked(e: Element): Boolean {
             if (XmlDom.localNameOf(e) != "sdt") return false

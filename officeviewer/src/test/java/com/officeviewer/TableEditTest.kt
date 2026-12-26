@@ -8,6 +8,7 @@ import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.xlsx.XlsxEditSession
 import com.officeviewer.internal.xlsx.XlsxParser
 import com.officeviewer.model.CellRange
+import com.officeviewer.model.ChangeKind
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.WordBlock
@@ -18,6 +19,7 @@ import com.officeviewer.model.WordTable
 import com.officeviewer.model.Workbook
 import com.officeviewer.ui.OfficeEditState
 import com.officeviewer.ui.SaveResult
+import com.officeviewer.ui.VietnameseOfficeStrings
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -128,7 +130,7 @@ class TableEditTest {
     }
 
     private fun text(blocks: List<WordBlock>) =
-        paragraphs(blocks).joinToString("/") { x -> x.inlines.joinToString("") { (it as? WordInline.Text)?.text ?: "?" } }
+        paragraphs(blocks).joinToString("/") { x -> x.inlines.filter { (it as? WordInline.Text)?.props?.change?.isLineEnd != true }.joinToString("") { (it as? WordInline.Text)?.text ?: "?" } }
 
     private fun OfficeEditState.at(text: String): Int = paragraphs((document as WordDocument).blocks).first { text(listOf(it)) == text }.source!!
 
@@ -163,7 +165,7 @@ class TableEditTest {
                 for (c in cells) {
                     val pr = XmlDom.firstChild(c, "tcPr")
                     val order = pr?.let { XmlDom.childElements(it).map(XmlDom::localNameOf) }.orEmpty()
-                    val schema = listOf("cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd")
+                    val schema = listOf("cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "cellIns", "cellDel", "tcPrChange")
                     assertEquals(order.sortedBy { schema.indexOf(it) }, order)
                     val span = number(pr, "gridSpan").coerceAtLeast(1)
                     val merge = pr?.let { XmlDom.firstChild(it, "vMerge") }
@@ -327,6 +329,246 @@ class TableEditTest {
             assertEquals("seed $seed", shape(state.document), shape(read(out)))
             repeat(done) { state.undo() }
             assertSameParts(file, save(state, "docx"))
+        }
+    }
+
+    // ------------------------------------------------------------------ DOCX, tracked
+
+    private fun tracked(body: String, author: String = "An") = open(docx(body)).apply {
+        commentAuthor = author
+        trackChanges = true
+    }
+
+    private fun OfficeEditState.told() = changes.map { c ->
+        if (c.formats.isNotEmpty()) c.formats.joinToString { VietnameseOfficeStrings().formatDetail(it) }
+        else (if (c.kind == ChangeKind.INSERTED) "+" else "-") + (c.tablePart?.let { VietnameseOfficeStrings().changeTablePart(it, c.count) } ?: "") + ":" + c.text
+    }
+
+    private fun OfficeEditState.root() = xml(save(this, "docx"), "word/document.xml")
+
+    private fun mark(name: String, id: Int, by: String = "Lan", date: String = "2026-01-02T03:04:05Z") = """<w:$name w:id="$id" w:author="$by" w:date="$date"/>"""
+
+    private val change = Regex("w:(ins|del|cellIns|cellDel|[a-zA-Z]+Change) ")
+
+    /** Does [how] at [at] tracked: it is one change, [told]; rejected it is as it was, accepted as [after]. */
+    private fun trackedCheck(body: String, at: String, how: WordTableEdit, told: String, after: String) {
+        val s = tracked(body)
+        val before = shape(s.document)
+        assertNotNull(s.editWordTable(s.at(at), how))
+        assertEquals("$how $at", listOf(told), s.told())
+        val marked = s.root()
+        assertSound(marked)
+        val shown = shape(s.document)
+        if (how.name.startsWith("DELETE")) assertEquals(before, shown)
+        for (accept in listOf(true, false)) {
+            assertTrue(s.resolveChanges(s.changes, accept))
+            assertEquals("$how $at $accept", if (accept) after else before, shape(s.document))
+            assertEquals(emptyList<Any>(), s.changes)
+            val root = s.root()
+            assertSound(root)
+            assertFalse(change.containsMatchIn(XmlDom.serialize(root.ownerDocument).toString(Charsets.UTF_8)))
+            s.undo()
+            assertEquals(shown, shape(s.document))
+            s.redo()
+            assertEquals(if (accept) after else before, shape(s.document))
+            s.undo()
+        }
+        s.undo()
+        assertEquals(before, shape(s.document))
+        assertEquals(emptyList<Any>(), s.changes)
+    }
+
+    @Test
+    fun rowsAndColumnsAreOneChangeEach() {
+        trackedCheck(merged, "c", WordTableEdit.ROW_BELOW, "+1 hàng:", "a>2 b / c dv e / _ _^ _ / f _^ g")
+        trackedCheck(merged, "a", WordTableEdit.ROW_ABOVE, "+1 hàng:", "_>2 _ / a>2 b / c dv e / f _^ g")
+        // The merged cell goes on below: what it holds moves there.
+        trackedCheck(merged, "c", WordTableEdit.DELETE_ROW, "-1 hàng:c | d | e", "a>2 b / f d g")
+        trackedCheck(merged, "g", WordTableEdit.DELETE_ROW, "-1 hàng:f | g", "a>2 b / c dv e")
+        trackedCheck(merged, "c", WordTableEdit.COLUMN_RIGHT, "+1 cột:", "a>3 b / c _ dv e / f _ _^ g")
+        trackedCheck(merged, "e", WordTableEdit.COLUMN_RIGHT, "+1 cột:", "a>2 b _ / c dv e _ / f _^ g _")
+        trackedCheck(merged, "d", WordTableEdit.DELETE_COLUMN, "-1 cột:d", "a b / c e / f g")
+        trackedCheck(merged, "a", WordTableEdit.DELETE_COLUMN, "-2 cột:a | c | d | f", "b / e / g")
+        trackedCheck(merged, "b", WordTableEdit.DELETE_TABLE, "-bảng:a | b | c | d | e | f | g", "")
+    }
+
+    @Test
+    fun trackedRowsAreWrittenAsWordDoes() {
+        val s = tracked(tbl(1, tr(tc("a")), tr(tc("b"))))
+        s.editWordTable(s.at("a"), WordTableEdit.DELETE_ROW)
+        s.editWordTable(s.at("b"), WordTableEdit.ROW_BELOW)
+        s.editWordTable(s.at("b"), WordTableEdit.COLUMN_RIGHT)
+        val rows = all(s.root(), "tr")
+        fun marks(e: Element, pr: String) = XmlDom.firstChild(e, pr)?.let { x -> XmlDom.childElements(x).map(XmlDom::localNameOf) }.orEmpty()
+        assertEquals(listOf(listOf("del"), emptyList(), listOf("ins")), rows.map { marks(it, "trPr") })
+        assertTrue(rows.all { r -> marks(all(r, "tc").last(), "tcPr").last() == "cellIns" })
+        assertEquals("a", all(rows[0], "delText").single().textContent)
+        assertEquals(1, all(all(rows[0], "pPr")[0], "del").size)
+        val ids = change.findAll(XmlDom.serialize(s.root().ownerDocument).toString(Charsets.UTF_8)).count()
+        val all = listOf("ins", "del", "cellIns", "cellDel").flatMap { all(s.root(), it) }.map { it.getAttributeNS(w, "id") }
+        assertEquals(ids, all.size)
+        assertEquals(all.size, all.toSet().size)
+    }
+
+    @Test
+    fun rowsAnotherDeletedAreLeftAlone() {
+        val s = tracked(tbl(1, tr(tc("a")), tr(tc("b")), tr(tc("c"))), "Lan")
+        s.editWordTable(s.at("a"), WordTableEdit.DELETE_ROW)
+        s.commentAuthor = "An"
+        s.editWordTable(s.at("b"), WordTableEdit.DELETE_ROW)
+        assertEquals(listOf("-1 hàng:a", "-1 hàng:b"), s.told())
+        assertFalse("¶" in paragraphs((s.document as WordDocument).blocks).flatMap { it.inlines }.joinToString("") { (it as WordInline.Text).text })
+    }
+
+    @Test
+    fun whatIsTypedInANewRowIsPartOfIt() {
+        val s = tracked(tbl(2, tr(tc("a"), tc("b"))))
+        val id = s.editWordTable(s.at("a"), WordTableEdit.ROW_BELOW)!!.paragraphs.single()
+        s.setParagraphText(id, "mới")
+        assertEquals(listOf("+1 hàng:mới"), s.told())
+        // Another's text in it is theirs, and goes with the row when that is rejected.
+        s.commentAuthor = "Bình"
+        s.setParagraphText(id, "mới nữa")
+        assertEquals(listOf("+1 hàng:mới nữa", "+: nữa"), s.told())
+        s.resolveChanges(listOf(s.changes[0]), accept = true)
+        assertEquals(listOf("+: nữa"), s.told())
+        s.undo()
+        s.resolveChanges(listOf(s.changes[0]), accept = false)
+        assertEquals("a b", shape(s.document))
+        assertEquals(emptyList<Any>(), s.changes)
+    }
+
+    @Test
+    fun ownNewRowsAndColumnsJustGo() {
+        for ((add, remove) in listOf(WordTableEdit.ROW_BELOW to WordTableEdit.DELETE_ROW, WordTableEdit.COLUMN_LEFT to WordTableEdit.DELETE_COLUMN)) {
+            val s = tracked(merged)
+            val before = shape(s.document)
+            val id = s.editWordTable(s.at("c"), add)!!.paragraphs.single()
+            assertNotNull(s.editWordTable(id, remove))
+            assertEquals(before, shape(s.document))
+            assertEquals(emptyList<Any>(), s.changes)
+            assertSound(s.root())
+        }
+    }
+
+    @Test
+    fun rowAddedByOneAndDeletedByAnotherHasBothChanges() {
+        val s = tracked(tbl(1, tr(tc("a"))))
+        val id = s.editWordTable(s.at("a"), WordTableEdit.ROW_BELOW)!!.paragraphs.single()
+        s.commentAuthor = "Bình"
+        s.editWordTable(id, WordTableEdit.DELETE_ROW)
+        assertEquals(listOf("+1 hàng:", "-1 hàng:"), s.told())
+        assertNull(s.editWordTable(id, WordTableEdit.DELETE_ROW))
+        for (accept in listOf(true, false)) {
+            s.resolveChanges(s.changes, accept)
+            assertEquals("a", shape(s.document))
+            s.undo()
+        }
+    }
+
+    @Test
+    fun readsTableChangesOfAFile() {
+        val ins = "<w:trPr>${mark("ins", 1)}</w:trPr>"
+        val del = "<w:trPr>${mark("del", 2)}</w:trPr>"
+        val old = """<w:tcPrChange w:id="5" w:author="Chi" w:date="2026-01-02T03:04:05Z"><w:tcPr><w:tcW w:w="700" w:type="dxa"/></w:tcPr></w:tcPrChange>"""
+        val struck = """<w:tc><w:p><w:pPr><w:rPr>${mark("del", 3)}</w:rPr></w:pPr><w:del w:id="4" w:author="Lan" w:date="2026-01-02T03:04:05Z"><w:r><w:delText>c</w:delText></w:r></w:del></w:p></w:tc>"""
+        val body = tbl(1, tr(tc("a").replace("</w:tcPr>", "$old</w:tcPr>")), tr(tc("b"), pr = ins), tr(struck, pr = del))
+        val doc = read(docx(body))
+        assertEquals(listOf(ChangeKind.FORMATTED, ChangeKind.INSERTED, ChangeKind.DELETED), doc.changes.map { it.kind })
+        val s = open(docx(body))
+        assertEquals(listOf("định dạng bảng", "+1 hàng:b", "-1 hàng:c"), s.told())
+        s.resolveChanges(s.changes, accept = true)
+        assertEquals("a / b", shape(s.document))
+        assertFalse("Change" in XmlDom.serialize(s.root().ownerDocument).toString(Charsets.UTF_8))
+        s.undo()
+        s.resolveChanges(s.changes, accept = false)
+        assertEquals("a / c", shape(s.document))
+        assertEquals("700", all(s.root(), "tcW")[0].getAttributeNS(w, "w"))
+    }
+
+    @Test
+    fun cellsThatAreNotAColumnLeaveASoundTable() {
+        fun cell(text: String, name: String, id: Int, merge: String = "") = tc(text, merge = merge).replace("</w:tcPr>", mark(name, id) + "</w:tcPr>")
+        val body = tbl(3, tr(tc("a"), cell("b", "cellDel", 1), tc("c", merge = "r")), tr(tc("d"), tc("e"), tc("", merge = "c")), tr(cell("x", "cellIns", 2), tc("y"), tc("z")))
+        for (accept in listOf(true, false)) {
+            val s = open(docx(body))
+            assertEquals(listOf("-1 ô:b", "+1 ô:x"), s.told())
+            s.resolveChanges(s.changes, accept)
+            assertEquals(if (accept) "a cv / d e _ / x y z" else "a b cv / d e _^ / y z", shape(s.document))
+            assertSound(s.root())
+        }
+    }
+
+    @Test
+    fun tablesInDeletedRowsAndCellsGoAlong() {
+        val inner = tbl(1, tr(tc("i")))
+        val body = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>${p("o")}$inner<w:p/></w:tc></w:tr></w:tbl>" + p("u")
+        val s = tracked(body)
+        s.editWordTable(s.at("i"), WordTableEdit.DELETE_TABLE)
+        assertEquals(listOf("-bảng:i"), s.told())
+        s.resolveChanges(s.changes, accept = true)
+        assertEquals("o/", shape(s.document))
+        s.undo()
+        s.editWordTable(s.at("o"), WordTableEdit.DELETE_ROW)
+        assertEquals(1, s.changes.size)
+        s.resolveChanges(s.changes, accept = false)
+        assertEquals(emptyList<Any>(), s.changes)
+        assertEquals("o/i/", shape(s.document))
+    }
+
+    /** Whatever is done to tables: rejecting all gives back the table there was, and accepting all a sound one. */
+    @Test
+    fun randomTableChangesCanBeRejected() {
+        val starts = listOf(
+            merged,
+            tbl(2, tr(tc("a"), tc("m", merge = "r")), tr(tc("b"), tc("", merge = "c")), tr(tc("c"), tc("", merge = "c"))) + p("u"),
+            tbl(3, tr(tc("a"), tc("b"), tc("c")), tr(tc("d", 2), tc("e")), tr(tc("f"), tc("g", 2))) + p("u"),
+        )
+        for (seed in 0L until 300L) {
+            val random = Random(seed)
+            val body = starts[random.nextInt(starts.size)]
+            val plain = open(docx(body))
+            val s = tracked(body)
+            val original = shape(s.document)
+            val log = ArrayList<String>()
+            repeat(1 + random.nextInt(8)) {
+                val ids = paragraphs((s.document as WordDocument).blocks).mapNotNull { it.source }.filter { s.inWordTable(it) }
+                if (ids.isEmpty()) return@repeat
+                val id = ids[random.nextInt(ids.size)]
+                val op = random.nextInt(9)
+                log.add("$op $id")
+                // The schema cannot tell of a cell one adds and another deletes, so rows only are shared.
+                s.commentAuthor = if (op < 2 && random.nextInt(4) == 0) "Bình" else "An"
+                val shown = shape(s.document)
+                val done = when (op) {
+                    7, 8 -> s.setParagraphText(id, s.paragraphText(id) + "t")
+                    else -> s.editWordTable(id, WordTableEdit.entries[op])
+                }
+                if (done != null && random.nextInt(4) == 0) {
+                    s.undo()
+                    assertEquals("seed $seed $log", shown, shape(s.document))
+                    s.redo()
+                }
+            }
+            assertSound(s.root())
+            if (s.changes.isEmpty()) continue
+            val shown = shape(s.document)
+            s.resolveChanges(s.changes, accept = false)
+            assertEquals("seed $seed $log", original, shape(s.document))
+            assertEquals("seed $seed $log", emptyList<String>(), s.told())
+            assertSound(s.root())
+            assertEquals(all(plain.root(), "gridCol").size, all(s.root(), "gridCol").size)
+            s.undo()
+            assertEquals("seed $seed", shown, shape(s.document))
+            // One by one, in any order. One may leave another in two pieces, but they come to an end.
+            var steps = 0
+            while (s.changes.isNotEmpty()) {
+                val n = s.changes.size
+                val accept = random.nextBoolean()
+                assertTrue("seed $seed $log", s.resolveChanges(listOf(s.changes[random.nextInt(n)]), accept))
+                assertTrue("seed $seed $log ${s.told()}", steps++ < 60)
+                assertSound(s.root())
+            }
         }
     }
 

@@ -2,6 +2,7 @@ package com.officeviewer.ui.word
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -59,7 +60,15 @@ internal sealed interface PageOp {
     fun moved(dx: Float, dy: Float): PageOp
 }
 
-internal data class RectOp(val x: Float, val y: Float, val w: Float, val h: Float, val color: Int) : PageOp {
+internal data class RectOp(
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float,
+    val color: Int,
+    /** Ids of the tracked changes of the table cell it is behind. */
+    val changes: List<Int> = emptyList(),
+) : PageOp {
     override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
 }
 
@@ -747,6 +756,9 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                 val isFirst = src === b
                 val isLast = span == null || span.lastRow == r
                 src.cell.shading?.let { out.add(RectOp(x, 0f, b.w, h, it)) }
+                if (b.cell.changes.isNotEmpty()) {
+                    out.add(RectOp(x, 0f, b.w, h, (b.cell.changeTint() ?: Color.Transparent).toArgb(), b.cell.changes.mapNotNull { it.id }))
+                }
                 val bd = src.cell.borders
                 if (isFirst) edge(borders, bd.top, x, 0f, x + b.w, 0f)
                 if (isLast) edge(borders, bd.bottom, x, h, x + b.w, h)
@@ -1057,6 +1069,13 @@ internal fun changeColor(kind: ChangeKind) = when (kind) {
     ChangeKind.INSERTED -> Color(0xFF137333)
     ChangeKind.DELETED -> Color(0xFFC5221F)
     ChangeKind.FORMATTED -> Color(0xFF7B1FA2)
+}
+
+/** What is laid over a cell that was added or deleted; deleting it comes after adding it. */
+internal fun WordTableCell.changeTint(): Color? {
+    val kinds = changes.map { it.kind }
+    val kind = if (ChangeKind.DELETED in kinds) ChangeKind.DELETED else if (ChangeKind.INSERTED in kinds) ChangeKind.INSERTED else return null
+    return changeColor(kind).copy(alpha = 0.12f)
 }
 
 /** Behind text with a tracked change of formatting, whose own colours have to show. */

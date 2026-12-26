@@ -27,7 +27,7 @@ It parses the files and draws them itself, aiming to look the way Word, Excel an
 ### Editing
 
 - **Word:** edit text on the page or in a phone-friendly flow view; formatting, headings, lists, table rows and columns, images and comments.
-- **Track changes:** record insertions, deletions and formatting changes in DOCX with author and date, then accept or reject them one by one or all at once.
+- **Track changes:** record insertions, deletions, formatting changes, and added or deleted table rows and columns in DOCX with author and date, then accept or reject them one by one or all at once.
 - **Excel:** edit cells, styles, rows, columns, merged areas, comments and images. Formulas that depend on an edited cell are recalculated right away, and dynamic arrays (`FILTER`, `SORT`, `UNIQUE`…) spill as in Excel.
 - **PowerPoint:** edit text and notes, move and resize items, add images, and reorder, duplicate or delete slides.
 - **Undo and redo** for document edits.
@@ -126,7 +126,7 @@ The `sample` module opens files from the device, includes example documents and 
 ## Limitations
 
 - Radar, bubble, surface and newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
-- Track changes covers text, paragraph breaks, inserted images, character formatting, headings and lists. Added and deleted table rows and columns are applied directly.
+- Track changes covers text, paragraph breaks, inserted images, character formatting, headings, lists, and added or deleted table rows and columns. Word itself does not record a deleted column, so check such files in Word before relying on it there. Changes to page setup already in a file are kept but not shown.
 - Converting a DOC, XLS or PPT file drops charts, SmartArt and macros.
 - Some Excel functions, such as `VDB`, `PRICE`, `YEARFRAC` and `LET`, are not recalculated.
 
