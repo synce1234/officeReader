@@ -30,6 +30,8 @@ import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
 import com.officeviewer.model.ChangeKind
+import com.officeviewer.model.FormatAspect
+import com.officeviewer.model.FormatDetail
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordComment
@@ -294,13 +296,9 @@ internal class DocxParser(
 
     fun structure(id: Int): WordStructure? {
         val place = places[id] ?: return null
-        val name = styles.name(place.style)
         val list = place.numId?.takeIf { it != 0 }?.let { numbering.level(it, place.level) }
         return WordStructure(
-            heading = when {
-                place.style == null || name == null || place.style == styles.defaultPara || name == LIST_PARAGRAPH -> 0
-                else -> HEADING.matchEntire(name)?.let { it.groupValues[1].toInt() }
-            },
+            heading = headingOf(place.style),
             list = list?.let { if (it.numFmt == "bullet") WordList.BULLET else WordList.NUMBER },
             level = if (list == null) 0 else place.level,
         )
@@ -450,6 +448,95 @@ internal class DocxParser(
 
     // ---------------------------------------------------------------- reader
 
+    /** What differs between how text looked and how it does [now]. */
+    private fun runDetails(was: RunProps, now: RunProps): List<FormatDetail> {
+        val out = ArrayList<FormatDetail>()
+        fun toggle(aspect: FormatAspect, a: Boolean, b: Boolean) {
+            if (a != b) out.add(FormatDetail(aspect, on = b))
+        }
+        toggle(FormatAspect.BOLD, was.bold, now.bold)
+        toggle(FormatAspect.ITALIC, was.italic, now.italic)
+        toggle(FormatAspect.UNDERLINE, was.underline, now.underline)
+        toggle(FormatAspect.STRIKE, was.strike, now.strike)
+        if (was.fontFamily != now.fontFamily) out.add(FormatDetail(FormatAspect.FONT, name = now.fontFamily))
+        if (was.sizePt != now.sizePt) out.add(FormatDetail(FormatAspect.SIZE, number = now.sizePt))
+        if (was.color != now.color) out.add(FormatDetail(FormatAspect.COLOR, on = now.color != null, color = now.color))
+        if (was.highlight != now.highlight) out.add(FormatDetail(FormatAspect.HIGHLIGHT, on = now.highlight != null, color = now.highlight))
+        toggle(FormatAspect.ALL_CAPS, was.allCaps, now.allCaps)
+        toggle(FormatAspect.HIDDEN, was.hidden, now.hidden)
+        if (was.vertAlign != now.vertAlign) {
+            val shown = if (now.vertAlign == VertAlign.BASELINE) was.vertAlign else now.vertAlign
+            val aspect = if (shown == VertAlign.SUPERSCRIPT) FormatAspect.SUPERSCRIPT else FormatAspect.SUBSCRIPT
+            out.add(FormatDetail(aspect, on = now.vertAlign != VertAlign.BASELINE))
+        }
+        return out.ifEmpty { listOf(FormatDetail(FormatAspect.OTHER)) }
+    }
+
+    /** What the style, the list and the properties of a paragraph come to. */
+    private class ParagraphLook(
+        val style: String?,
+        /** Its text without properties of its own. */
+        val run: RunProps,
+        val state: ParaState,
+        val numId: Int?,
+        val level: Int,
+        val list: Numbering.Level?,
+        val styledList: Boolean,
+    )
+
+    private fun headingOf(style: String?): Int? {
+        val name = styles.name(style)
+        return when {
+            style == null || name == null || style == styles.defaultPara || name == LIST_PARAGRAPH -> 0
+            else -> HEADING.matchEntire(name)?.let { it.groupValues[1].toInt() }
+        }
+    }
+
+    /** What differs between how a paragraph looked and how it does [now]. */
+    private fun paragraphDetails(was: ParagraphLook, now: ParagraphLook): List<FormatDetail> {
+        val out = ArrayList<FormatDetail>()
+        val heading = headingOf(now.style)
+        val restyled = was.style != now.style && (heading == null || heading != headingOf(was.style))
+        if (restyled) {
+            out.add(if (heading != null) FormatDetail(FormatAspect.HEADING, number = heading.toFloat()) else FormatDetail(FormatAspect.STYLE, name = styles.title(now.style)))
+        }
+        // A list that comes and goes with the style is part of it.
+        val relisted = (was.list != null || now.list != null) && !(restyled && (was.list == null || was.styledList) && (now.list == null || now.styledList))
+        if (relisted) {
+            fun kind(l: Numbering.Level) = if (l.numFmt == "bullet") FormatAspect.BULLETS else FormatAspect.NUMBERS
+            when {
+                now.list == null -> out.add(FormatDetail(kind(was.list!!), on = false))
+                was.list == null || kind(was.list) != kind(now.list) -> out.add(FormatDetail(kind(now.list)))
+                was.level != now.level -> out.add(FormatDetail(FormatAspect.LIST_LEVEL, number = now.level + 1f))
+                was.numId != now.numId -> out.add(FormatDetail(kind(now.list)))
+            }
+        }
+        if (!restyled) {
+            val a = was.state.props
+            val b = now.state.props
+            if (a.alignment != b.alignment) {
+                out.add(
+                    FormatDetail(
+                        when (b.alignment) {
+                            HAlign.LEFT -> FormatAspect.ALIGN_LEFT
+                            HAlign.CENTER -> FormatAspect.ALIGN_CENTER
+                            HAlign.RIGHT -> FormatAspect.ALIGN_RIGHT
+                            HAlign.JUSTIFY -> FormatAspect.JUSTIFY
+                        },
+                    ),
+                )
+            }
+            val indented = a.indentLeftPt != b.indentLeftPt || a.indentRightPt != b.indentRightPt || a.firstLinePt != b.firstLinePt
+            if (indented && out.none { it.aspect == FormatAspect.BULLETS || it.aspect == FormatAspect.NUMBERS || it.aspect == FormatAspect.LIST_LEVEL }) {
+                out.add(FormatDetail(FormatAspect.INDENT))
+            }
+            if (a.spaceBeforePt != b.spaceBeforePt || a.spaceAfterPt != b.spaceAfterPt || a.lineSpacing != b.lineSpacing || a.lineRule != b.lineRule) {
+                out.add(FormatDetail(FormatAspect.SPACING))
+            }
+        }
+        return out.ifEmpty { listOf(FormatDetail(FormatAspect.OTHER)) }
+    }
+
     /** Reads block content of one part (body, header, footer); images resolve against [part]. */
     private inner class Reader(
         private val part: String,
@@ -465,6 +552,16 @@ internal class DocxParser(
 
         private fun change(e: XElement, lineEnd: Boolean = false): WordChange {
             val kind = if (e.name in DocxRevisions.INSERTED) ChangeKind.INSERTED else ChangeKind.DELETED
+            val text = if (lineEnd) "" else textIn(e.children, withDeleted = kind == ChangeKind.DELETED)
+            return made(e, kind, text, lineEnd).also { if (trackComments) changes.add(it) }
+        }
+
+        private fun made(e: XElement, kind: ChangeKind, text: String, lineEnd: Boolean = false, formats: List<FormatDetail> = emptyList()) = WordChange(
+            kind, e.attr("author").orEmpty(), e.attr("date")?.takeIf { it.isNotBlank() }, text, lineEnd, formats,
+            e.editId.takeIf { it >= 0 }, paragraphId.takeIf { it >= 0 },
+        )
+
+        private fun textIn(elements: List<XElement>, withDeleted: Boolean): String {
             val sb = StringBuilder()
             fun collect(x: XElement) {
                 when (x.name) {
@@ -472,16 +569,74 @@ internal class DocxParser(
                     "tab" -> sb.append('\t')
                     "br", "cr" -> sb.append('\n')
                     "drawing", "pict", "object", "footnoteReference", "endnoteReference" -> sb.append(DELETED_OBJECT)
-                    "rPr" -> Unit
-                    else -> if (kind == ChangeKind.DELETED || x.name !in DocxRevisions.DELETED) x.children.forEach { collect(it) }
+                    "rPr", "pPr" -> Unit
+                    else -> if (withDeleted || x.name !in DocxRevisions.DELETED) x.children.forEach { collect(it) }
                 }
             }
-            if (!lineEnd) e.children.forEach { collect(it) }
-            return WordChange(
-                kind, e.attr("author").orEmpty(), e.attr("date")?.takeIf { it.isNotBlank() }, sb.toString(), lineEnd,
-                e.editId.takeIf { it >= 0 }, paragraphId.takeIf { it >= 0 },
-            ).also { if (trackComments) changes.add(it) }
+            elements.forEach { collect(it) }
+            return sb.toString()
         }
+
+        /** A change of formatting, which a file keeps in each run it is in: those side by side are read as one. */
+        private inner class Formatting(val change: WordChange) {
+            val text = StringBuilder(change.text)
+            val more = ArrayList<Int>()
+            private val at = changes.size
+
+            init {
+                if (trackComments) changes.add(change)
+                formattings.add(this)
+            }
+
+            fun joins(other: WordChange) = change.author == other.author && change.date == other.date && change.formats == other.formats
+
+            fun finished(): WordChange = change.copy(text = text.toString(), more = more).also { if (trackComments) changes[at] = it }
+        }
+
+        /** The formatting changes of the paragraph being read, and the one that goes on if the next run has it too. */
+        private val formattings = ArrayList<Formatting>()
+        private var lastFormatting: Formatting? = null
+
+        /** [base] as text with properties [rPr] looks, its character style included. */
+        private fun styled(base: RunProps, rPr: XElement?): RunProps {
+            var props = base
+            rPr?.child("rStyle")?.attr("val")?.let { id ->
+                for (s in styles.chain(id)) props = applyRPr(props, s.el.child("rPr"))
+            }
+            return applyRPr(props, rPr)
+        }
+
+        /** [props], the look of run [r], with the change that gave it, if any; [base] is that of the paragraph. */
+        private fun formatted(r: XElement, base: RunProps, props: RunProps): RunProps {
+            val e = r.child("rPr")?.child("rPrChange")
+            if (e == null) {
+                if (r.children.any { it.name != "rPr" && it.name != "lastRenderedPageBreak" }) lastFormatting = null
+                return props
+            }
+            val text = if (suppressed()) "" else textIn(r.children, withDeleted = true)
+            val change = made(e, ChangeKind.FORMATTED, "", formats = runDetails(styled(base, e.child("rPr")), props))
+            val formatting = lastFormatting?.takeIf { it.joins(change) }?.also { it.more.addAll(listOfNotNull(change.id)) }
+                ?: Formatting(change).also { lastFormatting = it }
+            formatting.text.append(text)
+            return props.copy(formatChanges = props.formatChanges + formatting.change)
+        }
+
+        /** Puts the changes of formatting as they ended up in [parts]. */
+        private fun finishFormattings(parts: List<MutableList<WordInline>>) {
+            if (formattings.isEmpty()) return
+            val done = java.util.IdentityHashMap<WordChange, WordChange>()
+            for (f in formattings) done[f.change] = f.finished()
+            formattings.clear()
+            lastFormatting = null
+            fun RunProps.finished() = if (formatChanges.isEmpty()) this else copy(formatChanges = formatChanges.map { done[it] ?: it })
+            for (part in parts) for ((i, x) in part.withIndex()) when (x) {
+                is WordInline.Text -> part[i] = WordInline.Text(x.text, x.props.finished())
+                is WordInline.Field -> part[i] = WordInline.Field(x.type, x.props.finished())
+                is WordInline.NoteRef -> part[i] = WordInline.NoteRef(x.text, x.props.finished(), x.footnote)
+                else -> Unit
+            }
+        }
+
         /** Bookmarks started in the paragraph being read. */
         private var bookmarks = ArrayList<String>()
 
@@ -546,11 +701,8 @@ internal class DocxParser(
             return out
         }
 
-        /** Returns the paragraph (split at page breaks) plus any text-box content after it. */
-        private fun paragraph(p: XElement, tbl: TableCtx?): Pair<List<WordBlock>, Pair<String?, Boolean>> {
-            val breakBefore = pendingBreak
-            pendingBreak = false
-            val pPr = p.child("pPr")
+        /** How a paragraph with properties [pPr] looks. */
+        private fun paragraphLook(pPr: XElement?, tbl: TableCtx?): ParagraphLook {
             val styleId = pPr?.child("pStyle")?.attr("val") ?: styles.defaultPara
             val chain = styles.chain(styleId)
 
@@ -573,6 +725,21 @@ internal class DocxParser(
             val level = if (numId != null && numId != 0) numbering.level(numId, ilvl) else null
             if (level != null) state = applyPPr(state, level.pPr)
             state = applyPPr(state, pPr)
+            return ParagraphLook(styleId, run, state, numId, ilvl, level, (styledNum ?: 0) != 0)
+        }
+
+        /** Returns the paragraph (split at page breaks) plus any text-box content after it. */
+        private fun paragraph(p: XElement, tbl: TableCtx?): Pair<List<WordBlock>, Pair<String?, Boolean>> {
+            val breakBefore = pendingBreak
+            pendingBreak = false
+            val pPr = p.child("pPr")
+            val look = paragraphLook(pPr, tbl)
+            val styleId = look.style
+            val state = look.state
+            val run = look.run
+            val numId = look.numId
+            val ilvl = look.level
+            val level = look.list
             val markRun = applyRPr(run, pPr?.child("rPr"))
 
             var label: String? = null
@@ -597,13 +764,24 @@ internal class DocxParser(
             bookmarks = ArrayList()
             if (p.editId >= 0) {
                 paragraphRuns[p.editId] = run
-                places[p.editId] = Place(styleId, numId, ilvl, styledList = (styledNum ?: 0) != 0)
+                places[p.editId] = Place(styleId, numId, ilvl, styledList = look.styledList)
             }
             paragraphId = p.editId
-            inlines(p.children, run, parts, extraBlocks)
-            pPr?.child("rPr")?.children?.firstOrNull { it.name in DocxRevisions.INSERTED || it.name in DocxRevisions.DELETED }?.let { mark ->
-                text(parts, "¶", markRun.copy(change = change(mark, lineEnd = true)))
+            val changed = pPr?.child("pPrChange")?.let { e ->
+                val text = textIn(p.children, withDeleted = false)
+                Formatting(made(e, ChangeKind.FORMATTED, text, formats = paragraphDetails(paragraphLook(e.child("pPr"), tbl), look)))
             }
+            inlines(p.children, if (changed == null) run else run.copy(formatChanges = listOf(changed.change)), parts, extraBlocks)
+            pPr?.child("rPr")?.child("rPrChange")?.let { e ->
+                // How the line end looks hardly shows: it goes with the text before it, or with the paragraph.
+                val change = made(e, ChangeKind.FORMATTED, "", lineEnd = true, formats = runDetails(applyRPr(run, e.child("rPr")), markRun))
+                val with = lastFormatting?.takeIf { it.joins(change) } ?: changed?.takeIf { it.change.author == change.author }
+                if (with != null) with.more.addAll(listOfNotNull(change.id)) else Formatting(change)
+            }
+            finishFormattings(parts)
+            // A line end that someone added and another deleted has both changes, and shows the last.
+            pPr?.child("rPr")?.children?.filter { it.name in DocxRevisions.INSERTED || it.name in DocxRevisions.DELETED }
+                ?.map { change(it, lineEnd = true) }?.lastOrNull()?.let { text(parts, "¶", markRun.copy(change = it)) }
             val marks = bookmarks
             bookmarks = outerBookmarks
 
@@ -655,6 +833,7 @@ internal class DocxParser(
                         }
                         if (type != null) {
                             val rPr = e.descendants("rPr").firstOrNull()
+                            for (r in e.children("r")) formatted(r, paraRun, styled(paraRun, r.child("rPr")))
                             parts.last().add(WordInline.Field(type, applyRPr(paraRun, rPr)))
                         } else {
                             val link = Hyperlinks.fieldLink(e.attr("instr").orEmpty())
@@ -678,11 +857,7 @@ internal class DocxParser(
             extra: MutableList<WordBlock>,
         ) {
             val rPr = r.child("rPr")
-            var props = paraRun
-            rPr?.child("rStyle")?.attr("val")?.let { id ->
-                for (s in styles.chain(id)) props = applyRPr(props, s.el.child("rPr"))
-            }
-            props = applyRPr(props, rPr)
+            val props = formatted(r, paraRun, styled(paraRun, rPr))
 
             for (c in r.children) {
                 when (c.name) {
@@ -750,12 +925,7 @@ internal class DocxParser(
                     "hyperlink", "smartTag", "customXml", "bdo", "dir", "ins", "del", "moveTo", "moveFrom" -> deleted(e.children, paraRun, parts)
                     "sdt" -> e.child("sdtContent")?.let { deleted(it.children, paraRun, parts) }
                     "r" -> {
-                        var props = paraRun
-                        val rPr = e.child("rPr")
-                        rPr?.child("rStyle")?.attr("val")?.let { id ->
-                            for (s in styles.chain(id)) props = applyRPr(props, s.el.child("rPr"))
-                        }
-                        props = applyRPr(props, rPr)
+                        var props = formatted(e, paraRun, styled(paraRun, e.child("rPr")))
                         if (suppressed() || props.hidden) continue
                         if (trackComments && comments.active.isNotEmpty()) props = props.copy(comments = comments.active.toList())
                         for (c in e.children) when (c.name) {

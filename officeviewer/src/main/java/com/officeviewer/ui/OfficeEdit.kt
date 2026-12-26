@@ -75,8 +75,8 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     var commentAuthor by mutableStateOf(commentAuthor)
 
     /**
-     * While true, text added to or deleted from a DOCX file is kept as tracked changes by
-     * [commentAuthor], for someone to accept or reject. Turned on by opening a file that asks for it.
+     * While true, text added to or deleted from a DOCX file, and formatting given to it, is kept as
+     * tracked changes by [commentAuthor], for someone to accept or reject. Turned on by opening a file that asks for it.
      */
     var trackChanges by mutableStateOf(false)
 
@@ -95,7 +95,7 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
      * brings all of them back. Returns false when none of them could be.
      */
     fun resolveChanges(changes: Collection<WordChange>, accept: Boolean): Boolean {
-        val ids = changes.mapNotNull { it.id }
+        val ids = changes.flatMap { listOfNotNull(it.id) + it.more }
         return applyWordEdit { it.resolveChanges(ids, accept) } != null
     }
 

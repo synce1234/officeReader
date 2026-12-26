@@ -6,6 +6,8 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalConfiguration
 import com.officeviewer.OfficeReadException.Reason
+import com.officeviewer.model.FormatAspect
+import com.officeviewer.model.FormatDetail
 import com.officeviewer.model.OfficeFormat
 import java.util.Locale
 
@@ -235,7 +237,7 @@ open class OfficeStrings {
 
     // ---- Tracked changes
     open val trackChanges: String get() = "Track changes"
-    open val trackingOn: String get() = "Text added and deleted from here on is tracked."
+    open val trackingOn: String get() = "Changes to text and formatting are tracked from here on."
     open val trackingOff: String get() = "Changes are no longer tracked."
     open val trackingSkipsTables: String get() = "Adding and deleting rows and columns is not tracked."
     open fun changePosition(number: Int, count: Int): String = "Change $number/$count"
@@ -244,6 +246,38 @@ open class OfficeStrings {
     open fun changeAdded(text: String): String = "Added: $text"
     open fun changeDeleted(text: String): String = "Deleted: $text"
     open val changeParagraphMark: String get() = "paragraph mark (¶)"
+    /** One thing a change did to how text looks, as part of a list: "bold", "size 14". */
+    open fun formatDetail(detail: FormatDetail): String {
+        fun toggled(name: String) = if (detail.on) name else "not $name"
+        val number = formatNumber(detail.number)
+        return when (detail.aspect) {
+            FormatAspect.BOLD -> toggled("bold")
+            FormatAspect.ITALIC -> toggled("italic")
+            FormatAspect.UNDERLINE -> toggled("underlined")
+            FormatAspect.STRIKE -> toggled("struck through")
+            FormatAspect.ALL_CAPS -> toggled("all caps")
+            FormatAspect.HIDDEN -> toggled("hidden")
+            FormatAspect.SUPERSCRIPT -> toggled("superscript")
+            FormatAspect.SUBSCRIPT -> toggled("subscript")
+            FormatAspect.SIZE -> "size $number"
+            FormatAspect.COLOR -> if (detail.on) "text color" else "automatic text color"
+            FormatAspect.HIGHLIGHT -> if (detail.on) "highlight" else "no highlight"
+            FormatAspect.FONT -> "font ${detail.name}"
+            FormatAspect.HEADING -> if (detail.number == 0f) "normal text" else "heading $number"
+            FormatAspect.STYLE -> "style ${detail.name}"
+            FormatAspect.BULLETS -> if (detail.on) "bulleted list" else "not in a list"
+            FormatAspect.NUMBERS -> if (detail.on) "numbered list" else "not in a list"
+            FormatAspect.LIST_LEVEL -> "list level $number"
+            FormatAspect.ALIGN_LEFT -> "aligned left"
+            FormatAspect.ALIGN_CENTER -> "centered"
+            FormatAspect.ALIGN_RIGHT -> "aligned right"
+            FormatAspect.JUSTIFY -> "justified"
+            FormatAspect.INDENT -> "indent"
+            FormatAspect.SPACING -> "spacing"
+            FormatAspect.OTHER -> "other formatting"
+        }
+    }
+    protected fun formatNumber(n: Float?): String = n?.toString()?.removeSuffix(".0").orEmpty()
     open val changeAccept: String get() = "Accept"
     open val changeReject: String get() = "Reject"
     open val changeAcceptAll: String get() = "Accept all"
@@ -459,7 +493,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val pageCountField get() = "[Số trang]"
 
     override val trackChanges get() = "Ghi thay đổi"
-    override val trackingOn get() = "Chữ thêm và xoá từ đây được ghi thành thay đổi."
+    override val trackingOn get() = "Từ đây, sửa chữ và định dạng được ghi thành thay đổi."
     override val trackingOff get() = "Đã tắt ghi thay đổi."
     override val trackingSkipsTables get() = "Thêm, xoá hàng cột không được ghi thành thay đổi."
     override fun changePosition(number: Int, count: Int) = "Thay đổi $number/$count"
@@ -468,6 +502,36 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override fun changeAdded(text: String) = "Đã thêm: $text"
     override fun changeDeleted(text: String) = "Đã xoá: $text"
     override val changeParagraphMark get() = "dấu xuống đoạn (¶)"
+    override fun formatDetail(detail: FormatDetail): String {
+        fun toggled(name: String) = if (detail.on) name else "bỏ $name"
+        val number = formatNumber(detail.number).replace('.', ',')
+        return when (detail.aspect) {
+            FormatAspect.BOLD -> toggled("đậm")
+            FormatAspect.ITALIC -> toggled("nghiêng")
+            FormatAspect.UNDERLINE -> toggled("gạch chân")
+            FormatAspect.STRIKE -> toggled("gạch ngang")
+            FormatAspect.ALL_CAPS -> toggled("in hoa")
+            FormatAspect.HIDDEN -> toggled("ẩn chữ")
+            FormatAspect.SUPERSCRIPT -> toggled("chỉ số trên")
+            FormatAspect.SUBSCRIPT -> toggled("chỉ số dưới")
+            FormatAspect.SIZE -> "cỡ $number"
+            FormatAspect.COLOR -> if (detail.on) "màu chữ" else "màu chữ tự động"
+            FormatAspect.HIGHLIGHT -> toggled("tô nền")
+            FormatAspect.FONT -> "phông ${detail.name}"
+            FormatAspect.HEADING -> if (detail.number == 0f) "chữ thường" else "tiêu đề $number"
+            FormatAspect.STYLE -> "kiểu ${detail.name}"
+            FormatAspect.BULLETS -> if (detail.on) "danh sách dấu đầu dòng" else "ra khỏi danh sách"
+            FormatAspect.NUMBERS -> if (detail.on) "danh sách đánh số" else "ra khỏi danh sách"
+            FormatAspect.LIST_LEVEL -> "cấp danh sách $number"
+            FormatAspect.ALIGN_LEFT -> "căn trái"
+            FormatAspect.ALIGN_CENTER -> "căn giữa"
+            FormatAspect.ALIGN_RIGHT -> "căn phải"
+            FormatAspect.JUSTIFY -> "căn đều hai bên"
+            FormatAspect.INDENT -> "thụt lề"
+            FormatAspect.SPACING -> "giãn cách"
+            FormatAspect.OTHER -> "định dạng khác"
+        }
+    }
     override val changeAccept get() = "Chấp nhận"
     override val changeReject get() = "Từ chối"
     override val changeAcceptAll get() = "Chấp nhận tất cả"

@@ -12,7 +12,7 @@ internal class Reviser(val author: String, val date: String, val newId: () -> St
 
 /**
  * Tracked changes: writes edits as `w:ins` and `w:del` instead of making them, and accepts or rejects
- * those there are. Text that the same author added and then deletes is simply removed, as in Word.
+ * those there are; [DocxFormatChanges] does so for formatting. Text that the same author added and then deletes is simply removed, as in Word.
  * As in [DocxTextPatcher], functions that return elements do not change those they are given.
  */
 internal object DocxRevisions {
@@ -72,7 +72,23 @@ internal object DocxRevisions {
             if (n < out.size - 1) setMark(q, "ins", by)
             at += length + 1
         }
+        // Splitting may have changed the look of the paragraph the others are joined to again when it is rejected.
+        if (out.size > 1) DocxFormatChanges.paragraph(p, out[survivor(out)], by)
         return out
+    }
+
+    /** Which of [paragraphs], that one was split into, gives its look to the whole when the splits are rejected. */
+    fun survivor(paragraphs: List<Element>): Int = paragraphs.indexOfFirst { survives(it) }.let { if (it < 0) paragraphs.size - 1 else it }
+
+    /** Whether anything is left in [p] once all changes in it are rejected. */
+    fun survives(p: Element): Boolean {
+        val changes = HashSet<Element>()
+        fun visit(e: Element) {
+            if (XmlDom.localNameOf(e).let { it in INSERTED || it in DELETED }) changes.add(e)
+            for (c in XmlDom.childElements(e)) visit(c)
+        }
+        visit(p)
+        return !DocxTextPatcher.isEmpty(if (changes.isEmpty()) p else resolve(p, changes, accept = false).paragraph)
     }
 
     /** Takes one or two letters that happen to be the same between two replaced stretches as replaced too. */
@@ -130,6 +146,11 @@ internal object DocxRevisions {
                 parent.parentNode.insertBefore(run, parent)
                 if (XmlDom.childElements(parent).isEmpty()) parent.parentNode.removeChild(parent)
             }
+            // It is new, so it has no other look from before.
+            XmlDom.firstChild(run, "rPr")?.let { rPr ->
+                XmlDom.removeChildren(rPr, "rPrChange")
+                if (XmlDom.childElements(rPr).isEmpty()) run.removeChild(rPr)
+            }
             wrap(run, "ins", by)
         }
     }
@@ -177,9 +198,10 @@ internal object DocxRevisions {
         }
     }
 
-    private fun change(like: Element, name: String, by: Reviser): Element {
+    /** An empty change [name] by [by], with id [id] or a new one. */
+    fun change(like: Element, name: String, by: Reviser, id: String? = null): Element {
         val e = DocxTextPatcher.create(like, name)
-        setId(e, by.newId())
+        setId(e, id?.takeIf { it.isNotEmpty() } ?: by.newId())
         set(e, "author", by.author)
         set(e, "date", by.date)
         return e
@@ -220,8 +242,9 @@ internal object DocxRevisions {
     fun markChange(p: Element, names: Set<String>): Element? =
         markProperties(p)?.let { r -> XmlDom.childElements(r).firstOrNull { XmlDom.localNameOf(it) in names } }
 
-    /** Marks the line end of [p], in place, as added or deleted by [by], in place of what it was marked. */
-    fun setMark(p: Element, name: String, by: Reviser) = putMark(p, listOf(change(p, name, by)))
+    /** Marks the line end of [p], in place, as added or deleted by [by]. One that is deleted stays marked as added, if it was. */
+    fun setMark(p: Element, name: String, by: Reviser) =
+        putMark(p, listOfNotNull(markChange(p, INSERTED)?.takeIf { name in DELETED }, change(p, name, by)))
 
     private fun putMark(p: Element, changes: List<Element>) {
         var pPr = XmlDom.firstChild(p, "pPr")
@@ -236,7 +259,8 @@ internal object DocxRevisions {
             val first = rPr.firstChild
             for (c in changes) rPr.insertBefore(c, first)
         }
-        if (rPr != null && XmlDom.childElements(rPr).isEmpty()) rPr.parentNode.removeChild(rPr)
+        rPr?.let { DocxFormatChanges.dropEmpty(it) }
+        pPr?.let { DocxFormatChanges.dropEmpty(it) }
     }
 
     /** [DocxTextPatcher.join]: the line end that is left is that of [second], with how it was marked. */
@@ -272,12 +296,19 @@ internal object DocxRevisions {
         var joins = false
         // From the last, so that a change within another is done before it.
         for (e in found.asReversed()) {
+            if (XmlDom.localNameOf(e) in DocxFormatChanges.NAMES) {
+                DocxFormatChanges.resolve(e, accept)
+                continue
+            }
             val inserted = XmlDom.localNameOf(e) in INSERTED
             val stays = inserted == accept
-            val parent = e.parentNode as Element
+            // What was in it may have been all there was, and have taken it along.
+            val parent = e.parentNode as? Element ?: continue
             if (XmlDom.localNameOf(parent) == "rPr") {
                 parent.removeChild(e)
-                if (XmlDom.childElements(parent).isEmpty()) parent.parentNode.removeChild(parent)
+                val pPr = parent.parentNode as Element
+                DocxFormatChanges.dropEmpty(parent)
+                DocxFormatChanges.dropEmpty(pPr)
                 if (!stays) joins = true
             } else if (stays) {
                 if (!inserted) restore(e)

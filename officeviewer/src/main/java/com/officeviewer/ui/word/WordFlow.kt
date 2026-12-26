@@ -257,9 +257,10 @@ private fun flowText(p: WordParagraph, reviewed: Int?, strings: OfficeStrings): 
     fun add(text: String, rp: RunProps) {
         if (rp.hidden || text.isEmpty()) return
         val style = spanStyle(rp.onScreen())
-        val back = if (reviewed != null && rp.change?.id == reviewed) REVIEWED else if (rp.comments.isNotEmpty()) COMMENTED else null
+        val back = if (reviewed != null && (rp.change?.id == reviewed || rp.formatChanges.any { it.id == reviewed })) REVIEWED else if (rp.comments.isNotEmpty()) COMMENTED else null
         val begin = b.length
         b.withStyle(if (back == null) style else style.copy(background = back)) { append(if (rp.allCaps) text.uppercase() else text) }
+        for (c in rp.formatChanges) b.markChange(begin, c)
         rp.change?.let { b.markChange(begin, it) }
     }
     for (i in p.inlines) when (i) {

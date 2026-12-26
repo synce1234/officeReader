@@ -49,9 +49,40 @@ class WordComment(
     val id: String? = null,
 )
 
-enum class ChangeKind { INSERTED, DELETED }
+enum class ChangeKind { INSERTED, DELETED, FORMATTED }
 
-/** A tracked change: text added or deleted, still shown both ways until someone accepts or rejects it. */
+/** What a change of formatting is about. */
+enum class FormatAspect {
+    BOLD, ITALIC, UNDERLINE, STRIKE, ALL_CAPS, HIDDEN, SUPERSCRIPT, SUBSCRIPT,
+    /** Its [FormatDetail.number] is the size in points. */
+    SIZE,
+    /** Its [FormatDetail.color] is the colour, null for the automatic one. */
+    COLOR, HIGHLIGHT,
+    /** Its [FormatDetail.name] is the font. */
+    FONT,
+    /** Its [FormatDetail.number] is the heading's level, 0 for plain text. */
+    HEADING,
+    /** Its [FormatDetail.name] is the paragraph style. */
+    STYLE,
+    BULLETS, NUMBERS,
+    /** Its [FormatDetail.number] is the level, from 1. */
+    LIST_LEVEL,
+    ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT, JUSTIFY, INDENT, SPACING,
+    /** Something the viewer does not show. */
+    OTHER,
+}
+
+/** One thing that is different since a change of formatting: [on] tells whether it was turned on or off. */
+data class FormatDetail(
+    val aspect: FormatAspect,
+    val on: Boolean = true,
+    val number: Float? = null,
+    val name: String? = null,
+    /** ARGB. */
+    val color: Int? = null,
+)
+
+/** A tracked change: text added, deleted or given another look, until someone accepts or rejects it. */
 data class WordChange(
     val kind: ChangeKind,
     val author: String,
@@ -60,9 +91,13 @@ data class WordChange(
     val text: String,
     /** The change is of the line end that closes a paragraph, shown as "¶". */
     val isLineEnd: Boolean = false,
+    /** For [ChangeKind.FORMATTED]: how [text] looks now that it did not before. */
+    val formats: List<FormatDetail> = emptyList(),
     /** In an editing session, names the change and the paragraph ([WordParagraph.source]) it is in. */
     internal val id: Int? = null,
     internal val paragraph: Int? = null,
+    /** The ids of the other pieces the file keeps the change in. */
+    internal val more: List<Int> = emptyList(),
 )
 
 /** Page size and margins in points. Defaults are US Letter with 1 inch margins. */
@@ -210,4 +245,6 @@ data class RunProps(
     val comments: List<Int> = emptyList(),
     /** The tracked change this text is part of. Text of a [ChangeKind.DELETED] one is gone once that is accepted. */
     val change: WordChange? = null,
+    /** The tracked changes that gave this text its look: that of its paragraph, and its own. */
+    val formatChanges: List<WordChange> = emptyList(),
 )

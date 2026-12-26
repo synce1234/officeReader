@@ -205,18 +205,22 @@ edit.saveAs(context, uri)              // lưu thành bản sao; các lần lưu
 
 ```kotlin
 edit.commentAuthor = "Lan"            // tên ghi trên thay đổi và bình luận
-edit.trackChanges = true              // chữ thêm và xoá từ đây thành w:ins và w:del
+edit.trackChanges = true              // từ đây: w:ins, w:del, w:rPrChange, w:pPrChange
 edit.changes                          // các thay đổi chưa xử lý: kind, author, date, text
 edit.resolveChanges(edit.changes, accept = true)    // false để từ chối; hoàn tác được bằng một lần undo()
 ```
 
-Chữ thêm hiện màu xanh gạch chân, chữ xoá màu đỏ gạch ngang, dấu xuống đoạn được thêm hoặc xoá hiện là ¶, cả khi chỉ xem. Khi sửa,
+Chữ thêm hiện màu xanh gạch chân, chữ xoá màu đỏ gạch ngang, dấu xuống đoạn được thêm hoặc xoá hiện là ¶,
+chữ đổi định dạng có nền tím nhạt, cả khi chỉ xem. Khi sửa,
 thanh trên cùng có nút "Ghi thay đổi" và nút "± số thay đổi" để duyệt, chấp nhận hoặc từ chối từng cái hay tất cả.
 Tệp có bật sẵn `w:trackRevisions` thì chế độ này tự bật khi mở; bật hay tắt trong app không ghi lại vào tệp.
 
 - Xoá chữ do chính mình vừa thêm thì chữ mất hẳn, như Word. Xoá chữ người khác thêm thì được ghi là một thay đổi.
-- Định dạng, tiêu đề, danh sách và việc thêm, xoá hàng cột của bảng được sửa thẳng, không ghi thành thay đổi. Thay đổi loại này có sẵn
-  trong tệp được giữ nguyên nhưng không hiện.
+- Đổi đậm, nghiêng, gạch chân, màu, cỡ chữ, tiêu đề và danh sách được ghi kèm định dạng gốc, và mô tả khi duyệt (như "Đậm, cỡ 14").
+  Sửa nhiều lần, kể cả bởi nhiều người, vẫn là một thay đổi giữ định dạng gốc đầu tiên và mang tên người sửa sau cùng; đổi lại như cũ thì
+  thay đổi mất đi. Chữ do chính mình vừa thêm không ghi thay đổi định dạng.
+- Thêm, xoá hàng cột của bảng được sửa thẳng, không ghi thành thay đổi. Thay đổi của bảng và của khổ trang có sẵn trong tệp được giữ
+  nguyên nhưng không hiện.
 - Thay đổi trong đầu/chân trang, chú thích, khung chữ và vùng bị khoá không xử lý được trong app.
 - Ô đang sửa không hiện chữ đã xoá; đóng ô sửa để thấy lại.
 

@@ -57,9 +57,10 @@ internal object DocxRangePatcher {
 
     /**
      * [p] with [format] on characters [from] until [to], or null when they look so already.
-     * [inherited] gives how a run with the given properties looks by its styles alone.
+     * [inherited] gives how a run with the given properties looks by its styles alone. The change is tracked
+     * when it is made [by] someone.
      */
-    fun format(p: Element, from: Int, to: Int, format: WordFormat, inherited: (Element?) -> RunProps): Element? {
+    fun format(p: Element, from: Int, to: Int, format: WordFormat, by: Reviser?, inherited: (Element?) -> RunProps): Element? {
         val copy = p.cloneNode(true) as Element
         var changed = false
         for (run in cut(copy, from, to) ?: return null) {
@@ -72,6 +73,7 @@ internal object DocxRangePatcher {
             changed = true
             was?.let { run.removeChild(it) }
             if (!empty) run.insertBefore(now, run.firstChild)
+            DocxFormatChanges.run(run, was, copy, by)
         }
         return copy.takeIf { changed }
     }

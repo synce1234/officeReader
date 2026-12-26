@@ -4,15 +4,20 @@ import androidx.compose.ui.text.AnnotatedString
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.docx.DocxEditSession
 import com.officeviewer.internal.docx.DocxParser
+import com.officeviewer.internal.docx.DocxTextPatcher
+import com.officeviewer.internal.edit.WordFormat
+import com.officeviewer.internal.edit.WordList
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.model.ChangeKind
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.ui.OfficeEditState
 import com.officeviewer.ui.SaveResult
+import com.officeviewer.ui.VietnameseOfficeStrings
 import com.officeviewer.ui.word.WordEditor
 import com.officeviewer.ui.word.markChange
 import kotlinx.coroutines.runBlocking
@@ -321,6 +326,237 @@ class DocxTrackChangesTest {
             assertFalse("seed $seed", Regex("<w:(ins|del) |delText").containsMatchIn(body(s)))
             assertEquals("seed $seed", emptyList<Any>(), s.changes)
             assertEquals("seed $seed", typed, s.texts().joinToString("\n"))
+        }
+    }
+
+    @Test
+    fun acceptsAnInsertionAnotherAuthorDeleted() {
+        val s = openState(docx(p(run("a"), ins(1, "Bình", """<w:del w:id="2" w:author="An"><w:r><w:delText>b</w:delText></w:r></w:del>"""))))
+        assertEquals(2, s.changes.size)
+        assertTrue(s.resolveChanges(s.changes, accept = true))
+        assertEquals(p(run("a")), body(s))
+    }
+
+    @Test
+    fun lineEndAddedByOneAndDeletedByAnotherKeepsBothChanges() {
+        val s = tracked(p(run("một hai")))
+        s.setParagraphText(s.ids()[0], "một\n hai")
+        s.commentAuthor = "Bình"
+        assertNotNull(s.mergeWithPrevious(s.ids()[1]))
+        assertEquals(listOf("An" to ChangeKind.INSERTED, "Bình" to ChangeKind.DELETED), s.changes.map { it.author to it.kind })
+        for (accept in listOf(true, false)) {
+            s.resolveChanges(s.changes, accept)
+            assertEquals(listOf<String?>("một hai"), s.texts())
+            s.undo()
+        }
+    }
+
+    @Test
+    fun secondEnterKeepsTheFirstOnesMark() {
+        val s = tracked(p(run("một hai", "<w:b/>")))
+        s.setParagraphText(s.ids()[0], "một\n hai")
+        s.setParagraphText(s.ids()[0], "một\n")
+        assertEquals(2, s.changes.count { it.isLineEnd && it.kind == ChangeKind.INSERTED })
+        s.resolveChanges(s.changes, accept = false)
+        assertEquals(listOf<String?>("một hai"), s.texts())
+    }
+
+    // ------------------------------------------------------------------ formatting
+
+    private fun rChange(id: Int, by: String, old: String) = """<w:rPrChange w:id="$id" w:author="$by" w:date="2026-01-02T03:04:05Z"><w:rPr>$old</w:rPr></w:rPrChange>"""
+
+    private fun described(c: WordChange) = c.formats.joinToString(", ") { VietnameseOfficeStrings().formatDetail(it) }
+
+    /** Each paragraph's properties, and its text by how it is formatted, however it is cut into runs. */
+    private fun looks(state: OfficeEditState): String {
+        val root = XmlDom.parse("""<x xmlns:w="${DocxTextPatcher.W_NS}">${body(state)}</x>""".toByteArray()).documentElement
+        fun xml(e: org.w3c.dom.Element?): String = e?.let { x ->
+            val attrs = (0 until x.attributes.length).map { x.attributes.item(it) }.filter { "xmlns" !in it.nodeName }.joinToString("") { " ${it.nodeName}=${it.nodeValue}" }
+            "<${x.nodeName}$attrs>" + XmlDom.childElements(x).joinToString("") { xml(it) } + "</>"
+        }.orEmpty()
+        return XmlDom.childElements(root).joinToString("\n") { p ->
+            val out = ArrayList<Pair<String, String>>()
+            for (r in XmlDom.childElements(p, "r")) {
+                val look = xml(XmlDom.firstChild(r, "rPr"))
+                if (out.lastOrNull()?.first == look) out[out.size - 1] = look to out.last().second + r.textContent else out.add(look to r.textContent)
+            }
+            xml(XmlDom.firstChild(p, "pPr")) + out
+        }
+    }
+
+    @Test
+    fun formattingKeepsTheFirstLook() {
+        val s = tracked(p(run("Một hai ba", "<w:i/>")))
+        val id = s.ids()[0]
+        s.formatText(id, 4, 7, WordFormat(bold = true))
+        s.formatText(id, 4, 7, WordFormat(sizePt = 14f))
+        assertEquals(
+            """<w:p><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">Một </w:t></w:r><w:r><w:rPr><w:b/><w:bCs/><w:i/><w:sz w:val="28"/><w:szCs w:val="28"/><w:rPrChange w:author="An"><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t xml:space="preserve">hai</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> ba</w:t></w:r></w:p>""",
+            plainXml(body(s)),
+        )
+        val c = s.changes.single()
+        assertEquals(ChangeKind.FORMATTED, c.kind)
+        assertEquals("An", c.author)
+        assertNotNull(c.date)
+        assertEquals("hai", c.text)
+        assertEquals("đậm, cỡ 14", described(c))
+        val before = body(s)
+        s.resolveChanges(listOf(c), accept = false)
+        assertFalse("PrChange" in body(s))
+        assertEquals("[(<w:rPr><w:i></></>, Một hai ba)]", looks(s))
+        s.undo()
+        assertEquals(before, body(s))
+        s.redo()
+        assertEquals(emptyList<Any>(), s.changes)
+        s.undo()
+        s.resolveChanges(s.changes, accept = true)
+        assertFalse("PrChange" in body(s))
+        assertTrue("<w:b/><w:bCs/><w:i/><w:sz w:val=\"28\"/>" in body(s))
+    }
+
+    @Test
+    fun goingBackToTheFirstLookLeavesNoChange() {
+        val s = tracked(p(run("một hai", "<w:b/>")))
+        val id = s.ids()[0]
+        s.formatText(id, 0, 7, WordFormat(bold = false))
+        assertEquals("bỏ đậm", described(s.changes.single()))
+        s.formatText(id, 0, 7, WordFormat(bold = true))
+        assertEquals(emptyList<Any>(), s.changes)
+        assertEquals(p(run("một hai", "<w:b/>")), body(s))
+    }
+
+    @Test
+    fun ownNewTextHasNoFormattingChange() {
+        val s = tracked(p(run("a"), ins(7, "Bình", run("bb"))))
+        val id = s.ids()[0]
+        s.setParagraphText(id, "abb mới")
+        s.formatText(id, 0, 7, WordFormat(bold = true))
+        assertEquals(listOf("a", "bb"), s.changes.filter { it.kind == ChangeKind.FORMATTED }.map { it.text }.flatMap { if (it == "abb") listOf("a", "bb") else listOf(it) })
+        // Typed after text with a change, it takes the look and not the change.
+        val t = tracked(p(run("cũ")))
+        t.formatText(t.ids()[0], 0, 2, WordFormat(italic = true))
+        t.setParagraphText(t.ids()[0], "cũ thêm")
+        assertEquals(1, Regex("<w:rPrChange ").findAll(body(t)).count())
+        assertEquals("cũ", t.changes.first { it.kind == ChangeKind.FORMATTED }.text)
+    }
+
+    @Test
+    fun anotherAuthorTakesTheChangeOverWithItsFirstLook() {
+        val s = tracked(p(run("chữ", "<w:b/>" + rChange(3, "Bình", ""))))
+        s.formatText(s.ids()[0], 0, 3, WordFormat(italic = true))
+        assertEquals("An", s.changes.single().author)
+        assertEquals("đậm, nghiêng", described(s.changes.single()))
+        s.resolveChanges(s.changes, accept = false)
+        assertEquals(p(run("chữ")), body(s))
+    }
+
+    @Test
+    fun headingsAndListsAreTracked() {
+        val body = """<w:p><w:pPr><w:jc w:val="center"/></w:pPr>${run("Tên", "<w:b/><w:sz w:val=\"40\"/>")}</w:p>""" + p(run("mục"))
+        val s = tracked(body)
+        val first = looks(s)
+        s.setHeading(s.ids()[0], 1)
+        val heading = s.changes.first()
+        assertEquals("tiêu đề 1", described(heading))
+        assertEquals("Tên", heading.text)
+        assertTrue(body(s), Regex("""<w:pPr><w:pStyle [^>]*/><w:jc w:val="center"/><w:pPrChange [^>]*><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr>""").containsMatchIn(body(s)))
+        s.setList(s.ids()[1], WordList.BULLET)
+        assertEquals("danh sách dấu đầu dòng", described(s.changes.last()))
+        s.moveListLevel(s.ids()[1], 1)
+        s.setList(s.ids()[1], WordList.NUMBER)
+        assertEquals("danh sách đánh số", described(s.changes.last()))
+        // One by one: the other one stays.
+        s.resolveChanges(listOf(s.changes.last()), accept = false)
+        assertNull(s.structure(s.ids()[1])!!.list)
+        assertEquals(1, s.structure(s.ids()[0])!!.heading)
+        s.resolveChanges(s.changes, accept = false)
+        assertEquals(first, looks(s))
+        s.undo()
+        s.resolveChanges(s.changes, accept = true)
+        assertEquals(1, s.structure(s.ids()[0])!!.heading)
+        assertFalse("PrChange" in body(s))
+    }
+
+    @Test
+    fun readsFormattingChangesOfAFile() {
+        val bold = "<w:b/><w:sz w:val=\"28\"/>" + rChange(1, "Bình", "")
+        val body = """<w:p><w:pPr><w:rPr>$bold</w:rPr></w:pPr>${run("một ", bold.replace("\"1\"", "\"2\""))}${run("hai", bold.replace("\"1\"", "\"3\""))}</w:p>""" +
+            """<w:p><w:pPr><w:jc w:val="center"/><w:pPrChange w:id="4" w:author="Chi" w:date="2026-01-02T03:04:05Z"><w:pPr/></w:pPrChange></w:pPr>${run("giữa ")}${del(5, "Chi", "xoá")}</w:p>""" +
+            p(run("đỏ", "<w:color w:val=\"FF0000\"/><w:lang w:val=\"vi-VN\"/>" + rChange(6, "Chi", ""))) + p(run("khác", "<w:lang w:val=\"vi-VN\"/>" + rChange(7, "Chi", "")))
+        val doc = reopen(docx(body))
+        assertEquals(listOf("đậm, cỡ 14", "căn giữa", "", "màu chữ", "định dạng khác"), doc.changes.map(::described))
+        assertEquals(listOf("một hai", "giữa ", "xoá", "đỏ", "khác"), doc.changes.map { it.text })
+        assertEquals(0xFFFF0000.toInt(), doc.changes[3].formats[0].color)
+        assertEquals(listOf(ChangeKind.FORMATTED), paragraphs(doc.blocks)[0].inlines.flatMap { (it as WordInline.Text).props.formatChanges }.map { it.kind })
+
+        // One change is all of its pieces, the mark's too.
+        val s = openState(docx(body))
+        s.resolveChanges(listOf(s.changes[0]), accept = false)
+        assertTrue(body(s), body(s).startsWith(p(run("một "), run("hai"))))
+        assertEquals(4, s.changes.size)
+        s.resolveChanges(s.changes, accept = true)
+        assertEquals(emptyList<Any>(), s.changes)
+        assertFalse("Change" in body(s))
+    }
+
+    @Test
+    fun formattingWithoutTrackingIsJustMade() {
+        val s = openState(docx(p(run("một"))))
+        s.formatText(s.ids()[0], 0, 3, WordFormat(bold = true))
+        s.setHeading(s.ids()[0], 2)
+        assertFalse("Change" in body(s))
+    }
+
+    /** Whatever is formatted, typed, split and joined: rejecting all gives back the formatting there was. */
+    @Test
+    fun randomFormattingCanBeRejected() {
+        val starts = listOf(
+            p(run("đoạn thường "), run("đậm", "<w:b/>"), run(" hết", "<w:i/><w:sz w:val=\"30\"/>")),
+            """<w:p><w:pPr><w:pageBreakBefore/><w:jc w:val="right"/><w:rPr><w:i/></w:rPr></w:pPr>${run("toàn đậm", "<w:b/><w:bCs/><w:color w:val=\"00AA00\"/>")}</w:p>""",
+            """<w:p><w:pPr><w:ind w:left="720"/></w:pPr></w:p>""",
+            p(run("cỡ to", "<w:sz w:val=\"40\"/><w:szCs w:val=\"40\"/>")),
+        )
+        val formats = listOf(
+            WordFormat(bold = true), WordFormat(bold = false), WordFormat(italic = true), WordFormat(underline = true), WordFormat(underline = false),
+            WordFormat(color = 0xFFCC0000.toInt()), WordFormat(color = WordFormat.CLEAR_COLOR), WordFormat(sizePt = 14f), WordFormat(sizePt = 20f),
+        )
+        repeat(400) { seed ->
+            val r = Random(seed)
+            val s = tracked((0..r.nextInt(3)).joinToString("") { starts[r.nextInt(starts.size)] })
+            val original = looks(s)
+            val log = ArrayList<String>()
+            repeat(1 + r.nextInt(10)) {
+                s.commentAuthor = if (r.nextInt(5) == 0) "Bình" else "An"
+                val id = s.ids().let { it[r.nextInt(it.size)] }
+                val t = s.paragraphText(id)!!
+                val from = r.nextInt(t.length + 1)
+                val to = (from + r.nextInt(8)).coerceAtMost(t.length)
+                val op = r.nextInt(14)
+                log.add("$op $id $from $to")
+                when (op) {
+                    0 -> s.mergeWithPrevious(id)
+                    1 -> s.deleteParagraph(id)
+                    2, 3 -> s.setHeading(id, r.nextInt(4))
+                    4 -> s.setList(id, listOf(WordList.BULLET, WordList.NUMBER, null)[r.nextInt(3)])
+                    5 -> s.moveListLevel(id, if (r.nextBoolean()) 1 else -1)
+                    6 -> s.setParagraphText(id, t.substring(0, from) + "\n" + t.substring(from))
+                    7, 8 -> s.setParagraphText(id, t.substring(0, from) + listOf("mới", "", "x")[r.nextInt(3)] + t.substring(to))
+                    else -> s.formatText(id, from, to, formats[r.nextInt(formats.size)])
+                }
+            }
+            val xml = body(s)
+            val ids = Regex("<w:(?:ins|del|rPrChange|pPrChange) [^>]*?w:id=\"(\\d+)\"").findAll(xml).map { it.groupValues[1] }.toList()
+            assertEquals("seed $seed $log", ids.size, ids.toSet().size)
+            assertFalse("seed $seed", Regex("<w:rPrChange [^>]*>(?:(?!</w:rPrChange>).)*<w:rPrChange ").containsMatchIn(xml))
+            if (s.changes.isEmpty()) return@repeat assertEquals("seed $seed $log", original, looks(s))
+            s.resolveChanges(s.changes, accept = false)
+            assertEquals("seed $seed $log\n$xml\n", original, looks(s))
+            assertFalse("seed $seed", "Change" in body(s))
+            s.undo()
+            assertEquals("seed $seed", xml, body(s))
+            s.resolveChanges(s.changes, accept = true)
+            assertEquals("seed $seed", emptyList<Any>(), s.changes)
+            assertFalse("seed $seed", Regex("Change|<w:(ins|del) ").containsMatchIn(body(s)))
         }
     }
 }

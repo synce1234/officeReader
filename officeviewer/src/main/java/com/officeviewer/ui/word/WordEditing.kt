@@ -49,6 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -831,6 +833,16 @@ internal fun WordCommentCards(doc: WordDocument, editor: WordEditor, modifier: M
     )
 }
 
+/** What [change] did to how text looks, then the text; a colour is followed by a sample of it. */
+private fun formatsShown(change: WordChange, what: String, strings: OfficeStrings): AnnotatedString = buildAnnotatedString {
+    for ((i, f) in change.formats.withIndex()) {
+        val words = strings.formatDetail(f)
+        append(if (i == 0) words.replaceFirstChar { it.uppercase() } else ", $words")
+        f.color?.let { c -> withStyle(SpanStyle(color = Color(c))) { append(" ■") } }
+    }
+    if (change.text.isNotBlank() || change.isLineEnd) append(": $what")
+}
+
 /** The card with the tracked change being reviewed, and what to do with it. */
 @Composable
 internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
@@ -862,10 +874,13 @@ internal fun WordChangeCard(editor: WordEditor, modifier: Modifier = Modifier) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val added = change.kind == ChangeKind.INSERTED
                 val what = if (change.isLineEnd) strings.changeParagraphMark else "“${change.text.replace(OBJECT, '▣')}”"
                 Text(
-                    if (added) strings.changeAdded(what) else strings.changeDeleted(what),
+                    when (change.kind) {
+                        ChangeKind.INSERTED -> AnnotatedString(strings.changeAdded(what))
+                        ChangeKind.DELETED -> AnnotatedString(strings.changeDeleted(what))
+                        ChangeKind.FORMATTED -> formatsShown(change, what, strings)
+                    },
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     color = changeColor(change.kind),

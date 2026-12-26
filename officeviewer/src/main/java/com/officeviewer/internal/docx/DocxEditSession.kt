@@ -118,14 +118,14 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val by = reviser()
         val now = if (by != null) DocxRevisions.setText(p, text, by) else DocxTextPatcher.setText(p, text)
         if (now.isNullOrEmpty()) return null
-        // Splitting a paragraph may have split a change as well.
-        if (now.size > 1) DocxRevisions.distinctIds(now, ::newRevisionId)
         // A new paragraph after a heading is plain text, as the heading's style says.
         val last = now.last()
         val next = if (now.size > 1 && DocxTextPatcher.isEmpty(last)) parser.nextStyle(parser.place(id)?.style) else null
         val out = if (next == null) now else now.dropLast(1) + DocxParagraphPatcher.withoutUniformLook(
             DocxParagraphPatcher.withStyle(last, next.ifEmpty { null }),
-        )
+        ).also { if (by != null && DocxRevisions.survivor(now) == now.size - 1) DocxFormatChanges.look(last, it, by) }
+        // Splitting a run or a paragraph may have split a change as well.
+        DocxRevisions.distinctIds(out, ::newRevisionId)
         idOf[out[0]] = id
         return replace(listOf(p), out, out)
     }
@@ -160,6 +160,8 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         } else {
             DocxRevisions.join(prev, between, p)
         }
+        if (by != null) DocxFormatChanges.rebase(joined, if (DocxRevisions.survives(prev)) prev else p, by)
+        DocxRevisions.distinctIds(listOf(joined), ::newRevisionId)
         idOf[joined] = prevId
         return replace(siblings(prev, p), listOf(joined), listOf(joined), caret)
     }
@@ -250,7 +252,8 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     @Synchronized
     override fun formatText(id: Int, from: Int, to: Int, format: WordFormat): WordEdit? {
         val p = editable(id) ?: return null
-        val now = DocxRangePatcher.format(p, from, to, format) { look(id, it, direct = false) } ?: return null
+        val now = DocxRangePatcher.format(p, from, to, format, reviser()) { look(id, it, direct = false) } ?: return null
+        DocxRevisions.distinctIds(listOf(now), ::newRevisionId)
         idOf[now] = id
         return replace(listOf(p), listOf(now), listOf(now), from)
     }
@@ -271,7 +274,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         for (rel in pkg.rels(main).values) {
             if (stories.none { rel.type.endsWith(it) }) continue
             val x = pkg.xml(rel.target) ?: continue
-            for (name in listOf("ins", "del", "moveFrom", "moveTo", "comment", "bookmarkStart")) {
+            for (name in listOf("ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "comment", "bookmarkStart")) {
                 for (e in x.descendants(name)) e.attr("id")?.toIntOrNull()?.let { used.add(it) }
             }
         }
@@ -392,6 +395,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     }
 
     private fun restructure(id: Int, old: Element, new: Element, changed: DocxParts?): WordEdit {
+        DocxFormatChanges.look(old, new, reviser())
         idOf[new] = id
         return change(listOf(Swap(listOf(old), listOf(new))), if (changed == null) parts else parts + changed.result(), listOf(new))
     }
@@ -484,6 +488,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val rel = images.add(image, mediaNames)
         val now = DocxImages.insert(p, at, rel, images.drawingId(dom.documentElement), w, h) ?: return null
         reviser()?.let { by -> at.coerceIn(0, end(p)).let { DocxRevisions.insert(now, it, it + 1, by) } }
+        DocxRevisions.distinctIds(listOf(now), ::newRevisionId)
         idOf[now] = id
         val caret = at.coerceIn(0, end(p)) + 1
         return change(listOf(Swap(listOf(p), listOf(now))), parts + images.result(), listOf(now), caret)
@@ -505,6 +510,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         val comments = DocxComments(pkg, main)
         val new = newAnnotationId(comments.ids())
         val now = DocxRangePatcher.comment(p, from, to, new, comments.style("annotation reference")) ?: return null
+        DocxRevisions.distinctIds(listOf(now), ::newRevisionId)
         idOf[now] = id
         new.toIntOrNull()?.let { usedIds.add(it) }
         comments.add(new, text.trim(), author, localTime())
@@ -692,10 +698,18 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     /** Names the changes of paragraph [e] in [x], what it was converted to. Those in a locked control or a text box have to stay. */
     private fun nameChanges(e: Element, x: XElement) {
         val name = XmlDom.localNameOf(e)
-        if (name == "r" || (name == "sdt" && DocxTextPatcher.isLocked(e))) return
-        if (name in DocxRevisions.INSERTED || name in DocxRevisions.DELETED) {
+        if (name == "r") {
+            // What else a run holds may be a text box, whose changes have to stay.
+            val change = XmlDom.firstChild(e, "rPr")?.let { XmlDom.firstChild(it, "rPrChange") } ?: return
+            x.child("rPr")?.child("rPrChange")?.let { nameChanges(change, it) }
+            return
+        }
+        if (name == "sdt" && DocxTextPatcher.isLocked(e)) return
+        val format = name in DocxFormatChanges.NAMES
+        if (format || name in DocxRevisions.INSERTED || name in DocxRevisions.DELETED) {
             x.editId = changeIds.getOrPut(e) { changeIds.size }.also { changeOf[it] = e }
         }
+        if (format) return
         val children = XmlDom.childElements(e)
         // An mc:AlternateContent is read as what one of its branches holds.
         if (children.size != x.children.size) return

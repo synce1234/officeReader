@@ -29,7 +29,10 @@ internal class Styles(root: XElement?) {
     }
 
     /** Name of a style in lower case. */
-    fun name(id: String?): String? = byId[id]?.el?.child("name")?.attr("val")?.lowercase()
+    fun name(id: String?): String? = title(id)?.lowercase()
+
+    /** The name of style [id] as the file writes it. */
+    fun title(id: String?): String? = byId[id]?.el?.child("name")?.attr("val")
 
     fun named(name: String): String? = byId.values.firstOrNull { it.type == "paragraph" && name(it.id) == name }?.id
 

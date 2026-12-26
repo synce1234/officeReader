@@ -262,7 +262,9 @@ internal object DocxTextPatcher {
         val r = create(p, "r")
         val rPr = x.format?.let { f -> XmlDom.firstChild(f, "rPr")?.cloneNode(true) as Element? }
             ?: if (x.format == null) markFormat(p) else null
-        rPr?.let { r.appendChild(it) }
+        // What is typed never looked otherwise.
+        rPr?.let { XmlDom.removeChildren(it, "rPrChange") }
+        rPr?.takeIf { it.firstChild != null }?.let { r.appendChild(it) }
         var ref: Node? = last?.let { it.host ?: it.atom!!.node }
         if (ref == null) {
             val pPr = XmlDom.firstChild(p, "pPr")
@@ -477,9 +479,15 @@ internal object DocxTextPatcher {
 
     private fun setMarkFormat(p: Element, rPr: Element) {
         val pPr = properties(p)
+        // What tells of the line end itself stays.
+        val (changed, marks) = XmlDom.firstChild(pPr, "rPr")?.let { XmlDom.childElements(it) }.orEmpty()
+            .filter { XmlDom.localNameOf(it) in REVISIONS }.partition { XmlDom.localNameOf(it) == "rPrChange" }
         XmlDom.removeChildren(pPr, "rPr")
         val mark = rPr.cloneNode(true) as Element
         for (name in REVISIONS) XmlDom.removeChildren(mark, name)
+        val first = mark.firstChild
+        for (e in marks) mark.insertBefore(e, first)
+        for (e in changed) mark.appendChild(e)
         pPr.insertBefore(mark, XmlDom.firstChild(pPr, "sectPr") ?: XmlDom.firstChild(pPr, "pPrChange"))
     }
 

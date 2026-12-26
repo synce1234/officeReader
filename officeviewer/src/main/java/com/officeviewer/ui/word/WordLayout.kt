@@ -898,6 +898,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
             }
             if (start < t.length) b.append(t, start, t.length)
             b.pop()
+            for (c in rp.formatChanges) b.markChange(begin, c)
             rp.change?.let { b.markChange(begin, it) }
             rp.link?.let { link ->
                 val last = links.lastOrNull()
@@ -1051,8 +1052,15 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
     }
 }
 
-/** Colours of tracked changes: green for what was added, red for what was deleted. */
-internal fun changeColor(kind: ChangeKind) = if (kind == ChangeKind.INSERTED) Color(0xFF137333) else Color(0xFFC5221F)
+/** Colours of tracked changes: green for what was added, red for what was deleted, purple for another look. */
+internal fun changeColor(kind: ChangeKind) = when (kind) {
+    ChangeKind.INSERTED -> Color(0xFF137333)
+    ChangeKind.DELETED -> Color(0xFFC5221F)
+    ChangeKind.FORMATTED -> Color(0xFF7B1FA2)
+}
+
+/** Behind text with a tracked change of formatting, whose own colours have to show. */
+private val FORMATTED = Color(0x1F7B1FA2)
 
 /** Annotates text laid out with the id of the tracked change it is in. */
 internal const val CHANGE = "change"
@@ -1084,7 +1092,7 @@ internal fun spanStyle(rp: RunProps): SpanStyle {
         fontStyle = if (rp.italic) FontStyle.Italic else FontStyle.Normal,
         fontFamily = font.family,
         textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
-        background = rp.highlight?.let { Color(it) } ?: Color.Unspecified,
+        background = rp.highlight?.let { Color(it) } ?: if (rp.formatChanges.isEmpty()) Color.Unspecified else FORMATTED,
         baselineShift = when (rp.vertAlign) {
             VertAlign.SUPERSCRIPT -> BaselineShift.Superscript
             VertAlign.SUBSCRIPT -> BaselineShift.Subscript
