@@ -13,6 +13,7 @@ import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartTitle
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.DataLabels
+import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
 
 /**
@@ -78,7 +79,9 @@ internal class ChartParser(
             "pieChart", "pie3DChart", "ofPieChart" -> ChartType.PIE
             "doughnutChart" -> ChartType.DOUGHNUT
             "scatterChart" -> ChartType.SCATTER
-            "radarChart", "bubbleChart", "surfaceChart", "surface3DChart" -> ChartType.UNSUPPORTED
+            "radarChart" -> ChartType.RADAR
+            "bubbleChart" -> ChartType.BUBBLE
+            "surfaceChart", "surface3DChart" -> ChartType.UNSUPPORTED
             else -> return null
         }
         val axIds = e.children("axId").mapNotNull { it.attr("val")?.toLongOrNull() }
@@ -92,31 +95,36 @@ internal class ChartParser(
         val plotLabels = labels(e.child("dLbls"))
         val markersOn = e.child("marker")?.boolVal() ?: true
         val scatterStyle = e.child("scatterStyle")?.attr("val") ?: "lineMarker"
+        val radarStyle = e.child("radarStyle")?.attr("val") ?: "standard"
+        val filled = type == ChartType.RADAR && radarStyle == "filled"
 
         val serEls = e.children("ser").sortedBy { it.child("order")?.intAttr("val") ?: 0 }
         var categories: List<String> = emptyList()
         val series = serEls.mapIndexed { i, s ->
             val idx = s.child("idx")?.intAttr("val") ?: i
-            val (values, fmt) = if (type == ChartType.SCATTER) numbers(s.child("yVal")) else numbers(s.child("val"))
-            val cats = strings(s.child(if (type == ChartType.SCATTER) "xVal" else "cat"))
+            val (values, fmt) = if (type.isXY) numbers(s.child("yVal")) else numbers(s.child("val"))
+            val cats = strings(s.child(if (type.isXY) "xVal" else "cat"))
             if (categories.isEmpty() && cats.isNotEmpty()) categories = cats
-            val xValues = if (type == ChartType.SCATTER) numbers(s.child("xVal")).first.takeIf { it.isNotEmpty() } else null
+            val (xNumbers, xFmt) = if (type.isXY) numbers(s.child("xVal")) else emptyList<Double?>() to null
+            val xValues = xNumbers.takeIf { it.isNotEmpty() }
             val spPr = s.child("spPr")
-            val lineLike = type == ChartType.LINE || type == ChartType.SCATTER
+            val lineLike = type == ChartType.LINE || type == ChartType.SCATTER || type == ChartType.RADAR && !filled
             val auto = defaultColor(idx)
             val color = if (lineLike) lineOf(spPr, auto) ?: auto else fillOf(spPr, auto) ?: Colors.withAlpha(auto, 0f)
             val ln = spPr?.child("ln")
             val showLine = when {
                 ln?.child("noFill") != null -> false
                 type == ChartType.SCATTER -> scatterStyle !in setOf("marker", "none") || ln?.child("solidFill") != null
-                else -> true
+                else -> !filled
             }
             val symbol = s.path("marker", "symbol")?.attr("val")
             val showMarkers = when (type) {
                 ChartType.LINE -> markersOn && symbol != "none"
                 ChartType.SCATTER -> symbol != "none" && (scatterStyle != "line" && scatterStyle != "smooth" || symbol != null)
+                ChartType.RADAR -> !filled && symbol != "none" && (radarStyle == "marker" || symbol != null)
                 else -> false
             }
+            val bubble = type == ChartType.BUBBLE
             val n = maxOf(values.size, cats.size)
             val vary = varyColors && (pieLike || serEls.size == 1)
             val pointColors = if (vary || s.children("dPt").isNotEmpty()) {
@@ -141,6 +149,15 @@ internal class ChartParser(
                 smooth = s.child("smooth")?.boolVal() ?: (scatterStyle.startsWith("smooth") && type == ChartType.SCATTER),
                 labels = labels(s.child("dLbls")) ?: plotLabels,
                 formatCode = fmt,
+                xFormatCode = xFmt,
+                bubbleSizes = if (bubble) numbers(s.child("bubbleSize")).first.takeIf { it.isNotEmpty() } else null,
+                // Without a line the bubbles of one series would run into each other.
+                outline = if (bubble) lineOf(spPr, Chart.WHITE) else null,
+                negativeColor = if (bubble && s.child("invertIfNegative")?.boolVal() == true) {
+                    s.descendants("invertSolidFillFmt").firstOrNull()?.child("spPr")?.let { fillOf(it, Chart.WHITE) } ?: Chart.WHITE
+                } else {
+                    null
+                },
             )
         }
         val bar = type == ChartType.BAR
@@ -154,6 +171,10 @@ internal class ChartParser(
             overlapPct = e.child("overlap")?.floatAttr("val") ?: if (grouping == ChartGrouping.CLUSTERED) 0f else 100f,
             holeSizePct = e.child("holeSize")?.floatAttr("val") ?: 50f,
             firstSliceAngle = e.child("firstSliceAng")?.floatAttr("val") ?: 0f,
+            filled = filled,
+            bubbleScalePct = (e.child("bubbleScale")?.floatAttr("val") ?: 100f).coerceIn(0f, 300f),
+            sizeIsWidth = e.child("sizeRepresents")?.attr("val") == "w",
+            showNegativeBubbles = e.child("showNegBubbles")?.boolVal() == true,
             categoryAxisId = axIds.getOrNull(0),
             valueAxisId = axIds.getOrNull(1),
             sourceName = if (type == ChartType.UNSUPPORTED) e.name else null,
@@ -169,6 +190,16 @@ internal class ChartParser(
             showPercent = flag("showPercent"),
             showCategory = flag("showCatName"),
             formatCode = d.child("numFmt")?.takeIf { it.attr("sourceLinked") != "1" }?.attr("formatCode"),
+            showSeries = flag("showSerName"),
+            showBubbleSize = flag("showBubbleSize"),
+            position = when (d.child("dLblPos")?.attr("val")) {
+                "ctr" -> LabelPosition.CENTER
+                "l" -> LabelPosition.LEFT
+                "r" -> LabelPosition.RIGHT
+                "t" -> LabelPosition.ABOVE
+                "b" -> LabelPosition.BELOW
+                else -> null
+            },
         )
     }
 
@@ -246,6 +277,7 @@ internal class ChartParser(
             reversed = scaling?.child("orientation")?.attr("val") == "maxMin",
             betweenCategories = e.child("crossBetween")?.attr("val") != "midCat",
             crossAxisId = e.child("crossAx")?.attr("val")?.toLongOrNull(),
+            showLine = e.child("spPr")?.child("ln")?.child("noFill") == null,
         )
     }
 

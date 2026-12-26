@@ -30,7 +30,11 @@ class Chart(
 
 class ChartTitle(val text: String, val sizePt: Float = 14f, val bold: Boolean = false, val color: Int = Chart.TEXT_GRAY)
 
-enum class ChartType { BAR, LINE, AREA, PIE, DOUGHNUT, SCATTER, UNSUPPORTED }
+enum class ChartType { BAR, LINE, AREA, PIE, DOUGHNUT, SCATTER, RADAR, BUBBLE, UNSUPPORTED;
+
+    /** Points are placed by an X and a Y value instead of by category. */
+    val isXY: Boolean get() = this == SCATTER || this == BUBBLE
+}
 
 enum class ChartGrouping { CLUSTERED, STACKED, PERCENT_STACKED }
 
@@ -49,7 +53,15 @@ class ChartPlot(
     val holeSizePct: Float = 50f,
     /** Degrees clockwise from 12 o'clock where the first pie slice starts. */
     val firstSliceAngle: Float = 0f,
-    /** Axis ids: categories (X values for scatter) and values. */
+    /** For [ChartType.RADAR]: the series are filled shapes instead of lines. */
+    val filled: Boolean = false,
+    /** For [ChartType.BUBBLE]: percent of the usual size, where the largest bubble is a quarter of the plot area. */
+    val bubbleScalePct: Float = 100f,
+    /** Bubble sizes are diameters; false when they are areas. */
+    val sizeIsWidth: Boolean = false,
+    /** Bubbles of negative size are drawn, as large as positive ones. */
+    val showNegativeBubbles: Boolean = false,
+    /** Axis ids: categories (X values for scatter and bubble charts) and values. */
     val categoryAxisId: Long? = null,
     val valueAxisId: Long? = null,
     /** For [ChartType.UNSUPPORTED]: the chart element's name, such as "radarChart". */
@@ -59,7 +71,7 @@ class ChartPlot(
 class ChartSeries(
     val name: String,
     val values: List<Double?>,
-    /** X values of a scatter series. */
+    /** X values of a scatter or bubble series. */
     val xValues: List<Double?>? = null,
     /** Fill of bars, areas and slices; line color of lines. */
     val color: Int,
@@ -71,13 +83,25 @@ class ChartSeries(
     val smooth: Boolean = false,
     val labels: DataLabels? = null,
     val formatCode: String? = null,
+    val xFormatCode: String? = null,
+    val bubbleSizes: List<Double?>? = null,
+    /** Line around bubbles; null for none. */
+    val outline: Int? = null,
+    /** Fill of bubbles of negative size, when it differs from the others. */
+    val negativeColor: Int? = null,
 )
+
+enum class LabelPosition { CENTER, LEFT, RIGHT, ABOVE, BELOW }
 
 class DataLabels(
     val showValue: Boolean,
     val showPercent: Boolean = false,
     val showCategory: Boolean = false,
     val formatCode: String? = null,
+    val showSeries: Boolean = false,
+    val showBubbleSize: Boolean = false,
+    /** Null for the usual place of the chart type. */
+    val position: LabelPosition? = null,
 )
 
 enum class AxisPosition { LEFT, RIGHT, TOP, BOTTOM }
@@ -100,4 +124,6 @@ class ChartAxis(
     /** "midCat" puts points on category edges, "between" in their middle. */
     val betweenCategories: Boolean = true,
     val crossAxisId: Long? = null,
+    /** The axis itself is drawn; for the values of a radar chart, lines from its center to each category. */
+    val showLine: Boolean = true,
 )

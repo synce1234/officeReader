@@ -9,6 +9,7 @@ import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartElement
 import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartType
+import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.WordDocument
@@ -206,5 +207,90 @@ class ChartTest {
         assertEquals(11f, sized.textSizePt, 0f)
         assertEquals(15f, sized.legendSizePt, 0f)
         assertEquals(18f, sized.title!!.sizePt, 0.01f)
+    }
+
+    private fun points(name: String, vararg v: Double) = "<c:$name><c:numRef><c:numCache><c:formatCode>0.0</c:formatCode><c:ptCount val=\"${v.size}\"/>" +
+        v.mapIndexed { i, d -> "<c:pt idx=\"$i\"><c:v>$d</c:v></c:pt>" }.joinToString("") + "</c:numCache></c:numRef></c:$name>"
+
+    @Test
+    fun radarStyles() {
+        fun radar(style: String, extra: String = "") =
+            parse("<c:radarChart><c:radarStyle val=\"$style\"/>${ser(0, "A", listOf("x", "y", "z"), listOf(1.0, 2.0, 3.0), extra)}</c:radarChart>").plots.single()
+        val none = "<c:marker><c:symbol val=\"none\"/></c:marker>"
+        val plain = radar("standard")
+        assertEquals(ChartType.RADAR, plain.type)
+        assertEquals(listOf("x", "y", "z"), plain.categories)
+        assertTrue(plain.series[0].showLine)
+        assertFalse(plain.series[0].showMarkers || plain.filled)
+        assertTrue(radar("marker").series[0].showMarkers)
+        // How Excel writes a radar chart without markers.
+        assertFalse(radar("marker", none).series[0].showMarkers)
+        val fill = "<c:spPr><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln></c:spPr>"
+        val filled = radar("filled", fill)
+        assertTrue(filled.filled)
+        assertFalse(filled.series[0].showLine || filled.series[0].showMarkers)
+        assertEquals(0xFF00FF00.toInt(), filled.series[0].color)
+        assertEquals(0xFFFF0000.toInt(), radar("standard", fill).series[0].color)
+    }
+
+    @Test
+    fun radarSpokesFollowTheValueAxisLine() {
+        fun axis(line: String) = parse("<c:valAx><c:axId val=\"2\"/><c:spPr><a:ln>$line</a:ln></c:spPr></c:valAx>").axes.single()
+        assertFalse(axis("<a:noFill/>").showLine)
+        assertTrue(axis("<a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill>").showLine)
+    }
+
+    @Test
+    fun bubbleSettings() {
+        fun bubble(extra: String, inSeries: String = "") = parse(
+            """<c:bubbleChart><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/>$inSeries
+               ${points("xVal", 1.0, 2.0)}${points("yVal", 10.0, 20.0)}${points("bubbleSize", 4.0, -9.0)}</c:ser>$extra</c:bubbleChart>""",
+        ).plots.single()
+        val usual = bubble("")
+        assertEquals(ChartType.BUBBLE, usual.type)
+        val s = usual.series[0]
+        assertEquals(listOf(1.0, 2.0), s.xValues)
+        assertEquals(listOf(10.0, 20.0), s.values)
+        assertEquals(listOf(4.0, -9.0), s.bubbleSizes)
+        assertEquals("0.0", s.xFormatCode)
+        assertEquals(100f, usual.bubbleScalePct, 0f)
+        assertFalse(usual.sizeIsWidth || usual.showNegativeBubbles)
+        assertEquals(Chart.WHITE, s.outline)
+        assertNull(s.negativeColor)
+
+        val set = bubble(
+            """<c:dLbls><c:dLblPos val="ctr"/><c:showSerName val="1"/><c:showBubbleSize val="1"/></c:dLbls>
+               <c:bubbleScale val="50"/><c:showNegBubbles val="1"/><c:sizeRepresents val="w"/>""",
+            """<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:invertIfNegative val="1"/>""",
+        )
+        assertEquals(50f, set.bubbleScalePct, 0f)
+        assertTrue(set.sizeIsWidth && set.showNegativeBubbles)
+        assertNull(set.series[0].outline)
+        assertEquals(Chart.WHITE, set.series[0].negativeColor)
+        val labels = set.series[0].labels!!
+        assertTrue(labels.showSeries && labels.showBubbleSize)
+        assertEquals(LabelPosition.CENTER, labels.position)
+        assertEquals(300f, bubble("<c:bubbleScale val=\"900\"/>").bubbleScalePct, 0f)
+    }
+
+    @Test
+    fun readsRadarAndBubbleChartsFromFiles() {
+        val sheet = (OfficeReader.read(resource("radar_bubble.xlsx")) as Workbook).sheets[0]
+        val inSheet = sheet.charts.map { it.chart.plots.single() }
+        assertEquals(listOf(ChartType.RADAR, ChartType.BUBBLE), inSheet.map { it.type })
+        assertEquals(listOf("T1", "T2", "T3", "T4", "T5", "T6"), inSheet[0].categories)
+        assertEquals(listOf(3.0, 60.0, 5.0, 25.0), inSheet[1].series[0].bubbleSizes)
+        assertEquals(150f, inSheet[1].bubbleScalePct, 0f)
+
+        val doc = OfficeReader.read(resource("radar_bubble.docx")) as WordDocument
+        val inText = doc.blocks.filterIsInstance<WordParagraph>().flatMap { it.inlines }.filterIsInstance<WordInline.ChartObject>().map { it.chart.plots.single() }
+        assertEquals(listOf(ChartType.BUBBLE, ChartType.RADAR), inText.map { it.type })
+        assertTrue(inText[0].sizeIsWidth)
+
+        val slides = (OfficeReader.read(resource("radar_bubble.pptx")) as Presentation).slides
+        val onSlides = slides.map { s -> s.elements.filterIsInstance<ChartElement>().map { it.chart.plots.single() } }
+        assertEquals(listOf(listOf(ChartType.RADAR, ChartType.BUBBLE), listOf(ChartType.RADAR, ChartType.RADAR)), onSlides.map { l -> l.map { it.type } })
+        assertTrue(onSlides[0][0].filled && onSlides[0][1].showNegativeBubbles)
+        assertEquals(listOf(true, false), onSlides[1].map { p -> p.series.all { it.showMarkers } })
     }
 }

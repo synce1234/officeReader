@@ -34,6 +34,7 @@ import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartType
+import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
 import com.officeviewer.ui.OfficeStrings
 import kotlin.math.abs
@@ -43,6 +44,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Draws a [Chart] the way Excel 2013 and later draw their default chart style. Coordinates are
@@ -76,10 +78,12 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             if (area.width < 10f || area.height < 10f) return@clipRect
 
             val drawable = chart.plots.filter { it.type != ChartType.UNSUPPORTED && it.series.isNotEmpty() }
+            val radars = drawable.filter { it.type == ChartType.RADAR }
             val pie = drawable.firstOrNull { it.type == ChartType.PIE || it.type == ChartType.DOUGHNUT }
             when {
                 drawable.isEmpty() -> drawUnsupported(area, chart)
                 pie != null -> drawPie(chart, pie, area)
+                radars.isNotEmpty() -> drawRadar(chart, radars, area, px)
                 else -> Cartesian(this, chart, drawable, area, px).draw()
             }
         }
@@ -145,8 +149,8 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         }
         return chart.plots.filter { it.type != ChartType.UNSUPPORTED }.flatMap { p ->
             p.series.map { s ->
-                val lineLike = p.type == ChartType.LINE || p.type == ChartType.SCATTER
-                LegendEntry(s.name, s.color, lineLike && s.showLine, lineLike && s.showMarkers)
+                val lineLike = p.type == ChartType.LINE || p.type == ChartType.SCATTER || p.type == ChartType.RADAR && !p.filled
+                LegendEntry(s.name, s.color, lineLike && s.showLine, lineLike && s.showMarkers || p.type == ChartType.BUBBLE)
             }
         }
     }
@@ -284,7 +288,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         drawLayout(l, area.center.x - width(l) / 2, area.center.y - height(l) / 2)
     }
 
-    // ---------------------------------------------------------------- bar, line, area, scatter
+    // ---------------------------------------------------------------- bar, line, area, scatter, bubble
 
     /** Axes, gridlines and series of the chart types drawn against axes. */
     private inner class Cartesian(
@@ -295,10 +299,10 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         val px: Float,
     ) {
         val horizontal = plots.any { it.type == ChartType.BAR && it.horizontal }
-        val scatterOnly = plots.all { it.type == ChartType.SCATTER }
-        val nCat = plots.filter { it.type != ChartType.SCATTER }
+        val scatterOnly = plots.all { it.type.isXY }
+        val nCat = plots.filter { !it.type.isXY }
             .maxOfOrNull { p -> max(p.categories.size, p.series.maxOfOrNull { it.values.size } ?: 0) }?.coerceAtLeast(1) ?: 1
-        val categories = plots.firstOrNull { it.categories.isNotEmpty() && it.type != ChartType.SCATTER }?.categories
+        val categories = plots.firstOrNull { it.categories.isNotEmpty() && !it.type.isXY }?.categories
             ?: List(nCat) { "${it + 1}" }
 
         fun axis(id: Long?): ChartAxis? = chart.axes.firstOrNull { it.id == id }
@@ -311,8 +315,8 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         fun isSecondary(p: ChartPlot) = p.valueAxisId != null && p.valueAxisId != primary.valueAxisId &&
             axis(p.valueAxisId)?.position.let { it == AxisPosition.RIGHT || it == AxisPosition.TOP }
 
-        fun percent(p: ChartPlot) = p.grouping == ChartGrouping.PERCENT_STACKED && p.type != ChartType.SCATTER
-        fun stacked(p: ChartPlot) = p.grouping != ChartGrouping.CLUSTERED && p.type != ChartType.SCATTER
+        fun percent(p: ChartPlot) = p.grouping == ChartGrouping.PERCENT_STACKED && !p.type.isXY
+        fun stacked(p: ChartPlot) = p.grouping != ChartGrouping.CLUSTERED && !p.type.isXY
 
         /** For each series, the values it is drawn from and to, after stacking and percent scaling. */
         fun stackedValues(p: ChartPlot): List<Pair<List<Double?>, List<Double?>>> {
@@ -345,6 +349,39 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
         val stacks = plots.associateWith { stackedValues(it) }
 
+        // ---- bubbles
+
+        /** Diameter of bubble [i] as a part of the largest one; null when it is not drawn. */
+        fun bubble(p: ChartPlot, s: ChartSeries, i: Int): Float? {
+            val v = if (s.bubbleSizes == null) 1.0 else s.bubbleSizes.getOrNull(i) ?: return null
+            if (v == 0.0 || v < 0 && !p.showNegativeBubbles) return null
+            val part = (abs(v) / largestBubble).toFloat()
+            return if (p.sizeIsWidth) part else sqrt(part)
+        }
+
+        val largestBubble: Double = plots.filter { it.type == ChartType.BUBBLE }.maxOfOrNull { p ->
+            p.series.maxOfOrNull { s ->
+                s.bubbleSizes?.maxOfOrNull { v -> if (v == null || v < 0 && !p.showNegativeBubbles) 0.0 else abs(v) } ?: 1.0
+            } ?: 0.0
+        } ?: 0.0
+
+        fun largestDiameter(p: ChartPlot, plot: Rect) = min(plot.width, plot.height) * 0.25f * p.bubbleScalePct / 100f
+
+        /** [range] of the X values, or the Y values, made wider so that the bubbles fit in [plot]. */
+        fun roomForBubbles(range: Pair<Double, Double>, plot: Rect, x: Boolean, use: (ChartPlot) -> Boolean): Pair<Double, Double> {
+            var (lo, hi) = range
+            val length = if (x) plot.width else plot.height
+            for (p in plots) if (p.type == ChartType.BUBBLE && use(p)) for (s in p.series) for (i in s.values.indices) {
+                val v = (if (x) xOf(s, i) else s.values[i]) ?: continue
+                val r = (bubble(p, s, i) ?: continue) * largestDiameter(p, plot) / 2 / length * (range.second - range.first)
+                lo = min(lo, v - r)
+                hi = max(hi, v + r)
+            }
+            return lo to hi
+        }
+
+        fun xOf(s: ChartSeries, i: Int): Double? = if (s.xValues?.any { it != null } == true) s.xValues.getOrNull(i) else i + 1.0
+
         fun extent(sec: Boolean): Pair<Double, Double> {
             var lo = Double.POSITIVE_INFINITY
             var hi = Double.NEGATIVE_INFINITY
@@ -372,9 +409,10 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 ?: ax?.numberFormat ?: "General"
         }
 
-        fun scaleFor(sec: Boolean, lengthPt: Float): AxisScale {
+        fun scaleFor(sec: Boolean, plot: Rect): AxisScale {
+            val lengthPt = if (horizontal) plot.width else plot.height
             val ax = if (sec) secValAx else primaryValAx
-            val (lo, hi) = extent(sec)
+            val (lo, hi) = roomForBubbles(extent(sec), plot, x = false) { isSecondary(it) == sec }
             val pct = plots.any { isSecondary(it) == sec && percent(it) }
             val labelSpace = (if (horizontal) 50f else 22f) * chart.textSizePt / 9f
             return AxisScale.compute(
@@ -386,23 +424,23 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             )
         }
 
-        /** X scale of scatter charts. */
-        fun scatterXScale(lengthPt: Float): AxisScale {
+        /** X scale of scatter and bubble charts. */
+        fun scatterXScale(plot: Rect): AxisScale {
             var lo = Double.POSITIVE_INFINITY
             var hi = Double.NEGATIVE_INFINITY
             for (p in plots) for (s in p.series) {
-                val xs = s.xValues ?: List(s.values.size) { (it + 1).toDouble() }
-                for (v in xs) if (v != null) { lo = min(lo, v); hi = max(hi, v) }
+                for (i in s.values.indices) xOf(s, i)?.let { v -> lo = min(lo, v); hi = max(hi, v) }
             }
             if (lo > hi) {
                 lo = 0.0
                 hi = 1.0
             }
-            return AxisScale.compute(lo, hi, catAx?.min, catAx?.max, catAx?.majorUnit, max(2, (lengthPt / 50f).toInt()))
+            val (from, to) = roomForBubbles(lo to hi, plot, x = true) { true }
+            return AxisScale.compute(from, to, catAx?.min, catAx?.max, catAx?.majorUnit, max(2, (plot.width / 50f).toInt()))
         }
 
         fun xFormat(): String = catAx?.numberFormat?.takeIf { !catAx.sourceLinked }
-            ?: plots.firstNotNullOfOrNull { p -> p.series.firstNotNullOfOrNull { it.formatCode } } ?: "General"
+            ?: plots.firstNotNullOfOrNull { p -> p.series.firstNotNullOfOrNull { it.xFormatCode } } ?: catAx?.numberFormat ?: "General"
 
         fun draw() = with(scope) {
             val sampleH = height(text("0", chart.textSizePt, chart.textColor))
@@ -419,9 +457,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
             // Guess the plot box, work out the scales and the room their labels take, then once more.
             var plot = outer
-            var scale = scaleFor(false, if (horizontal) outer.width else outer.height)
-            var secScale = if (hasSecondary) scaleFor(true, if (horizontal) outer.width else outer.height) else null
-            var xScale = if (scatterOnly) scatterXScale(outer.width) else null
+            var scale = scaleFor(false, outer)
+            var secScale = if (hasSecondary) scaleFor(true, outer) else null
+            var xScale = if (scatterOnly) scatterXScale(outer) else null
             repeat(2) {
                 var left = outer.left
                 var right = outer.right
@@ -447,10 +485,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     catTitle?.let { bottom -= height(it) + 3f }
                 }
                 plot = Rect(left, top, right, bottom)
-                val len = if (horizontal) plot.width else plot.height
-                scale = scaleFor(false, len)
-                if (hasSecondary) secScale = scaleFor(true, len)
-                if (scatterOnly) xScale = scatterXScale(plot.width)
+                scale = scaleFor(false, plot)
+                if (hasSecondary) secScale = scaleFor(true, plot)
+                if (scatterOnly) xScale = scatterXScale(plot)
             }
             if (plot.width < 5f || plot.height < 5f) return@with
             val lineW = max(0.75f, px)
@@ -465,14 +502,14 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             }
             if (scatterOnly && catAx?.majorGridlines == true) {
                 for (t in xScale!!.ticks) {
-                    val x = plot.left + (xScale!!.fraction(t) * plot.width).toFloat()
+                    val x = xPos(xScale!!, t, plot)
                     drawLine(grid, Offset(x, plot.top), Offset(x, plot.bottom), lineW)
                 }
             }
 
             clipRect(plot.left - 1f, plot.top - 1f, plot.right + 1f, plot.bottom + 1f) {
                 // Areas at the back, then bars, then lines and points on top.
-                for (type in listOf(ChartType.AREA, ChartType.BAR, ChartType.LINE, ChartType.SCATTER)) {
+                for (type in listOf(ChartType.AREA, ChartType.BAR, ChartType.LINE, ChartType.SCATTER, ChartType.BUBBLE)) {
                     for (p in plots.filter { it.type == type }) {
                         val s = if (isSecondary(p)) secScale!! else scale
                         val ax = if (isSecondary(p)) secValAx else primaryValAx
@@ -480,7 +517,8 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                             ChartType.AREA -> drawArea(p, s, ax, plot)
                             ChartType.BAR -> drawBars(p, s, ax, plot)
                             ChartType.LINE -> drawLines(p, s, ax, plot)
-                            else -> drawScatter(p, s, ax, xScale ?: scatterXScale(plot.width), plot)
+                            ChartType.BUBBLE -> drawBubbles(p, s, ax, xScale ?: scatterXScale(plot), plot)
+                            else -> drawScatter(p, s, ax, xScale ?: scatterXScale(plot), plot)
                         }
                     }
                 }
@@ -516,7 +554,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     val xs = xScale!!
                     for (t in xs.ticks) {
                         val l = text(format(t, xFormat()), chart.textSizePt, chart.textColor)
-                        val x = plot.left + (xs.fraction(t) * plot.width).toFloat()
+                        val x = xPos(xs, t, plot)
                         drawLayout(l, x - width(l) / 2, plot.bottom + 3f)
                     }
                 } else {
@@ -571,6 +609,12 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             var f = s.fraction(v).toFloat()
             if (ax?.reversed == true) f = 1f - f
             return if (horizontal) plot.left + f * plot.width else plot.bottom - f * plot.height
+        }
+
+        /** Position of an X value of a scatter or bubble chart. */
+        fun xPos(xs: AxisScale, v: Double, plot: Rect): Float {
+            val f = xs.fraction(v).toFloat()
+            return plot.left + (if (catAx?.reversed == true) 1f - f else f) * plot.width
         }
 
         /** Center of category [i], or with [edges] its position when points sit on the plot's edges. */
@@ -643,7 +687,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     v?.let { point(categoryCenter(i, plot, edges), valuePos(s, it, plot, ax)) }
                 }
                 drawSeriesLine(ser, pts)
-                drawMarkersAndLabels(ser, pts)
+                drawMarkersAndLabels(chart, p, ser, pts)
             }
         }
 
@@ -673,41 +717,178 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
         fun DrawScope.drawScatter(p: ChartPlot, s: AxisScale, ax: ChartAxis?, xs: AxisScale, plot: Rect) {
             for (ser in p.series) {
-                val xv = ser.xValues ?: List(ser.values.size) { (it + 1).toDouble() }
-                val pts = ser.values.mapIndexed { i, y ->
-                    val x = xv.getOrNull(i)
-                    if (y == null || x == null) null
-                    else Offset(plot.left + (xs.fraction(x) * plot.width).toFloat(), valuePos(s, y, plot, ax))
-                }
+                val pts = ser.values.indices.map { xyPoint(ser, it, s, ax, xs, plot) }
                 drawSeriesLine(ser, pts)
-                drawMarkersAndLabels(ser, pts)
+                drawMarkersAndLabels(chart, p, ser, pts)
             }
         }
 
-        /** The series line, broken at empty cells. */
-        fun DrawScope.drawSeriesLine(ser: ChartSeries, pts: List<Offset?>) {
-            if (!ser.showLine) return
-            val path = scratchPath.apply { reset() }
-            var run = ArrayList<Offset>()
-            fun flush() {
-                if (run.size >= 2) addRun(path, run, ser.smooth)
-                run = ArrayList()
-            }
-            for (o in pts) if (o == null) flush() else run.add(o)
-            flush()
-            drawPath(path, Color(ser.color), style = Stroke(ser.lineWidthPt, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        fun xyPoint(ser: ChartSeries, i: Int, s: AxisScale, ax: ChartAxis?, xs: AxisScale, plot: Rect): Offset? {
+            val y = ser.values.getOrNull(i) ?: return null
+            val x = xOf(ser, i) ?: return null
+            return Offset(xPos(xs, x, plot), valuePos(s, y, plot, ax))
         }
 
-        fun DrawScope.drawMarkersAndLabels(ser: ChartSeries, pts: List<Offset?>) {
-            pts.forEachIndexed { i, o ->
-                o ?: return@forEachIndexed
-                if (ser.showMarkers) drawCircle(Color(ser.pointColors?.getOrNull(i) ?: ser.color), 2.5f, o)
-                ser.labels?.takeIf { it.showValue }?.let { lb ->
-                    val v = ser.values.getOrNull(i) ?: return@let
-                    val l = text(format(v, lb.formatCode ?: ser.formatCode), chart.textSizePt, LABEL_DARK)
-                    drawLayout(l, o.x + 4f, o.y - height(l) / 2)
+        fun DrawScope.drawBubbles(p: ChartPlot, s: AxisScale, ax: ChartAxis?, xs: AxisScale, plot: Rect) {
+            class Bubble(val series: ChartSeries, val i: Int, val at: Offset, val radius: Float)
+            val largest = largestDiameter(p, plot) / 2
+            // Large ones first, so that none hides a smaller one.
+            val all = p.series.flatMap { ser ->
+                ser.values.indices.mapNotNull { i ->
+                    val part = bubble(p, ser, i) ?: return@mapNotNull null
+                    xyPoint(ser, i, s, ax, xs, plot)?.let { Bubble(ser, i, it, part * largest) }
                 }
+            }.sortedByDescending { it.radius }
+            for (b in all) {
+                val ser = b.series
+                val inverted = ser.negativeColor?.takeIf { (ser.bubbleSizes?.getOrNull(b.i) ?: 0.0) < 0 }
+                val fill = ser.pointColors?.getOrNull(b.i) ?: ser.color
+                drawCircle(Color(inverted ?: fill), b.radius, b.at)
+                // One turned white would not show without its line.
+                val line = if (inverted == Chart.WHITE && (ser.outline ?: Chart.WHITE) == Chart.WHITE) fill else ser.outline
+                line?.let { drawCircle(Color(it), b.radius, b.at, style = Stroke(0.75f)) }
             }
+            for (b in all) drawPointLabel(chart, p, b.series, b.i, b.at, b.radius + 2f)
+        }
+    }
+
+    // ---------------------------------------------------------------- series lines, points and labels
+
+    /** The series line, broken at empty cells; [closed] joins the last point with the first. */
+    private fun DrawScope.drawSeriesLine(ser: ChartSeries, pts: List<Offset?>, closed: Boolean = false) {
+        if (!ser.showLine) return
+        val path = scratchPath.apply { reset() }
+        var run = ArrayList<Offset>()
+        fun flush() {
+            if (run.size >= 2) addRun(path, run, ser.smooth)
+            run = ArrayList()
+        }
+        // A closed line with a gap starts after it.
+        val gap = if (closed) pts.indexOfLast { it == null } + 1 else 0
+        for (i in pts.indices) {
+            val o = pts[(i + gap) % pts.size]
+            if (o == null) flush() else run.add(o)
+        }
+        if (closed && gap == 0 && pts.isNotEmpty()) run.add(run[0])
+        flush()
+        drawPath(path, Color(ser.color), style = Stroke(ser.lineWidthPt, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+
+    private fun DrawScope.drawMarkersAndLabels(chart: Chart, plot: ChartPlot, ser: ChartSeries, pts: List<Offset?>) {
+        pts.forEachIndexed { i, o ->
+            o ?: return@forEachIndexed
+            if (ser.showMarkers) drawCircle(Color(ser.pointColors?.getOrNull(i) ?: ser.color), 2.5f, o)
+            drawPointLabel(chart, plot, ser, i, o, 4f)
+        }
+    }
+
+    /** The label of point [i], [gap] away from [o], the middle of the point. */
+    private fun DrawScope.drawPointLabel(chart: Chart, plot: ChartPlot, ser: ChartSeries, i: Int, o: Offset, gap: Float) {
+        val lb = ser.labels ?: return
+        val parts = listOfNotNull(
+            ser.name.takeIf { lb.showSeries },
+            plot.categories.getOrNull(i)?.takeIf { lb.showCategory },
+            ser.values.getOrNull(i)?.takeIf { lb.showValue }?.let { format(it, lb.formatCode ?: ser.formatCode) },
+            ser.bubbleSizes?.getOrNull(i)?.takeIf { lb.showBubbleSize }?.let { format(it, lb.formatCode) },
+        )
+        if (parts.isEmpty()) return
+        val l = text(parts.joinToString(", "), chart.textSizePt, LABEL_DARK)
+        val x = when (lb.position) {
+            LabelPosition.LEFT -> o.x - gap - width(l)
+            LabelPosition.CENTER, LabelPosition.ABOVE, LabelPosition.BELOW -> o.x - width(l) / 2
+            else -> o.x + gap
+        }
+        val y = when (lb.position) {
+            LabelPosition.ABOVE -> o.y - gap - height(l)
+            LabelPosition.BELOW -> o.y + gap
+            else -> o.y - height(l) / 2
+        }
+        drawLayout(l, x, y)
+    }
+
+    // ---------------------------------------------------------------- radar
+
+    private fun DrawScope.drawRadar(chart: Chart, plots: List<ChartPlot>, area: Rect, px: Float) {
+        val n = plots.maxOf { p -> max(p.categories.size, p.series.maxOf { it.values.size }) }
+        if (n == 0) return
+        val catAx = chart.axes.firstOrNull { it.id == plots[0].categoryAxisId }
+        val valAx = chart.axes.firstOrNull { it.id == plots[0].valueAxisId }
+        val names = plots.firstOrNull { it.categories.isNotEmpty() }?.categories ?: List(n) { "${it + 1}" }
+        val labels = if (catAx?.deleted == true) emptyList() else names.map { text(it, chart.textSizePt, chart.textColor, false, area.width * 0.25f, 2) }
+
+        // The first category is at 12 o'clock, the others follow clockwise.
+        val turn = if (catAx?.reversed == true) -1 else 1
+        fun direction(i: Int): Offset {
+            val a = 2 * Math.PI * i / n * turn
+            return Offset(sin(a).toFloat(), -cos(a).toFloat())
+        }
+        val center = area.center
+        var r = min(area.width, area.height) / 2
+        labels.forEachIndexed { i, l ->
+            val d = direction(i)
+            if (abs(d.x) > 0.01f) r = min(r, (area.width / 2 - width(l) - RADAR_GAP) / abs(d.x))
+            if (abs(d.y) > 0.01f) r = min(r, (area.height / 2 - height(l) - RADAR_GAP) / abs(d.y))
+        }
+        r = max(r, min(area.width, area.height) * 0.2f)
+
+        val values = plots.flatMap { p -> p.series.flatMap { it.values.filterNotNull() } }
+        val scale = AxisScale.compute(
+            values.minOrNull() ?: 0.0, values.maxOrNull() ?: 1.0, valAx?.min, valAx?.max, valAx?.majorUnit,
+            max(2, (r / (16f * chart.textSizePt / 9f)).toInt()),
+        )
+        fun distance(v: Double): Float {
+            val f = scale.fraction(v.coerceIn(scale.min, scale.max)).toFloat()
+            return r * if (valAx?.reversed == true) 1f - f else f
+        }
+        fun at(i: Int, distance: Float) = center + direction(i) * distance
+
+        val lineW = max(0.75f, px)
+        if (valAx?.majorGridlines != false) {
+            for (t in scale.ticks) {
+                val path = scratchPath.apply { reset() }
+                for (i in 0 until n) at(i, distance(t)).let { if (i == 0) path.moveTo(it.x, it.y) else path.lineTo(it.x, it.y) }
+                path.close()
+                drawPath(path, Color(GRID), style = Stroke(lineW))
+            }
+        }
+        if (valAx?.deleted != true && valAx?.showLine != false) for (i in 0 until n) drawLine(Color(AXIS), center, at(i, r), lineW)
+
+        // Filled shapes at the back.
+        for (p in plots.sortedBy { !it.filled }) for (s in p.series) {
+            val pts = List(n) { i -> s.values.getOrNull(i)?.let { at(i, distance(it)) } }
+            if (p.filled) {
+                val path = scratchPath.apply { reset() }
+                pts.forEachIndexed { i, o ->
+                    val to = o ?: at(i, distance(0.0))
+                    if (i == 0) path.moveTo(to.x, to.y) else path.lineTo(to.x, to.y)
+                }
+                path.close()
+                drawPath(path, Color(s.color))
+            }
+            drawSeriesLine(s, pts, closed = true)
+            drawMarkersAndLabels(chart, p, s, pts)
+        }
+
+        if (valAx?.deleted != true) {
+            val fmt = valAx?.numberFormat?.takeIf { !valAx.sourceLinked }
+                ?: plots.firstNotNullOfOrNull { p -> p.series.firstNotNullOfOrNull { it.formatCode } } ?: valAx?.numberFormat
+            for (t in scale.ticks) {
+                val l = text(format(t, fmt), chart.textSizePt, chart.textColor)
+                drawLayout(l, center.x - RADAR_GAP - width(l), center.y - distance(t) - height(l) / 2)
+            }
+        }
+        // Leave out labels when there is no room for all.
+        val step = ceil((labels.maxOfOrNull { height(it) } ?: 0f) / (2 * Math.PI.toFloat() * r / n)).toInt().coerceAtLeast(1)
+        for (i in labels.indices step step) {
+            val l = labels[i]
+            val d = direction(i)
+            val o = at(i, r)
+            val x = when {
+                d.x > 0.01f -> o.x + RADAR_GAP
+                d.x < -0.01f -> o.x - RADAR_GAP - width(l)
+                else -> o.x - width(l) / 2
+            }
+            drawLayout(l, x, o.y + d.y * (height(l) / 2 + RADAR_GAP) - height(l) / 2)
         }
     }
 
@@ -733,6 +914,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     private companion object {
         const val PAD = 7f
+        const val RADAR_GAP = 3f
         const val GRID = 0xFFD9D9D9.toInt()
         const val AXIS = 0xFFD9D9D9.toInt()
         const val LABEL_DARK = 0xFF404040.toInt()

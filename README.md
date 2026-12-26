@@ -125,7 +125,7 @@ The `sample` module opens files from the device, includes example documents and 
 
 ## Limitations
 
-- Radar, bubble, surface and newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
+- Surface charts and the newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
 - Track changes covers text, paragraph breaks, inserted images, character formatting, headings, lists, and added or deleted table rows and columns. Word itself does not record a deleted column, so check such files in Word before relying on it there. Changes to page setup already in a file are kept but not shown.
 - Converting a DOC, XLS or PPT file drops charts, SmartArt and macros.
 - Some Excel functions, such as `VDB`, `PRICE`, `YEARFRAC` and `LET`, are not recalculated.
