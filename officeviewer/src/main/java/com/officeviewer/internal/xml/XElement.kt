@@ -96,8 +96,11 @@ object Xml {
         return p
     }
 
+    /** Prefixes Office gives the namespaces of its newer charts. */
+    private val CHART_EX = setOf("cx") + (1..8).map { "cx$it" }
+
     /** Markup-compatibility namespaces whose Choice branches we can read. */
-    internal val understood = setOf("wps", "wpg", "wpc", "wp14", "w14", "w15", "a14", "p14", "p15", "v", "o")
+    internal val understood = setOf("wps", "wpg", "wpc", "wp14", "w14", "w15", "a14", "p14", "p15", "v", "o") + CHART_EX
 
     fun parse(input: InputStream): XElement {
         val p = newParser(input)
@@ -173,9 +176,22 @@ object Xml {
         for (c in e.children) {
             if (c.name == "Choice") {
                 val req = c.attr("Requires")?.split(' ')?.filter { it.isNotBlank() } ?: emptyList()
-                if (req.all { it in understood }) return c.children
+                if (req.all { it in understood }) {
+                    // Office saves a picture of a new kind of chart next to it, for when it cannot be drawn.
+                    if (req.any { it in CHART_EX }) keepFallback(e, c)
+                    return c.children
+                }
             }
         }
         return e.child("Fallback")?.children ?: emptyList()
     }
+
+    private fun keepFallback(alternate: XElement, choice: XElement) {
+        val fallback = alternate.child("Fallback")?.children?.takeIf { it.isNotEmpty() } ?: return
+        val chart = choice.children.singleOrNull() ?: return
+        if (chart.child(CHART_FALLBACK) == null) chart.children.add(XElement("", CHART_FALLBACK).also { it.children.addAll(fallback) })
+    }
+
+    /** Child given to what holds a chart of Office 2016 and later: what the file has for older versions to show. */
+    const val CHART_FALLBACK = "chartFallback"
 }

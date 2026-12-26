@@ -24,12 +24,10 @@ import com.officeviewer.model.LegendPosition
  * PowerPoint charts follow the presentation's 18pt text.
  */
 internal class ChartParser(
-    private val colors: ColorResolver,
+    colors: ColorResolver,
     private val defaultTextPt: Float = 9f,
-    private val defaultTitlePt: Float = 14f,
-) {
-    /** Size of text the chart area's c:txPr sets for the whole chart. */
-    private var baseSizePt: Float? = null
+    defaultTitlePt: Float = 14f,
+) : ChartFormats(colors, defaultTitlePt) {
 
     fun parse(chartSpace: XElement): Chart {
         baseSizePt = textSize(chartSpace)
@@ -324,59 +322,10 @@ internal class ChartParser(
         return tx.descendants("v").firstOrNull()?.text
     }
 
-    /** Size set by an element's c:txPr, in points. */
-    private fun textSize(e: XElement): Float? =
-        e.child("txPr")?.descendants("defRPr")?.firstOrNull()?.floatAttr("sz")?.let { it / 100f }
-
-    private fun textColor(e: XElement?): Int? =
-        e?.child("txPr")?.descendants("defRPr")?.firstOrNull()?.child("solidFill")?.let { colors.resolve(it) }
-
-    private fun titleSize(): Float = baseSizePt?.let { it * 1.2f } ?: defaultTitlePt
-
-    private fun titleOf(e: XElement, text: String): ChartTitle {
-        val rPr = e.descendants("defRPr").firstOrNull() ?: e.descendants("rPr").firstOrNull()
-        val color = rPr?.child("solidFill")?.let { colors.resolve(it) } ?: Chart.TEXT_GRAY
-        return ChartTitle(
-            text = text,
-            sizePt = rPr?.floatAttr("sz")?.let { it / 100f } ?: titleSize(),
-            bold = rPr?.attr("b")?.let { it == "1" || it == "true" } ?: false,
-            color = color,
-        )
-    }
-
     /** A title element with no text shows the series name for one series, else "Chart Title". */
     private fun autoTitle(plots: List<ChartPlot>): ChartTitle {
         val all = plots.flatMap { it.series }
         return ChartTitle(if (all.size == 1) all[0].name else "Chart Title", sizePt = titleSize())
-    }
-
-    // ---------------------------------------------------------------- colors
-
-    /** Fill color of an spPr: its solidFill, null for noFill, else [default]. */
-    private fun fillOf(spPr: XElement?, default: Int?): Int? {
-        spPr ?: return default
-        if (spPr.child("noFill") != null) return null
-        spPr.child("solidFill")?.let { return colors.resolve(it) ?: default }
-        spPr.child("gradFill")?.descendants("gs")?.firstOrNull()?.let { return colors.resolve(it) ?: default }
-        return default
-    }
-
-    /** Line color of an spPr's a:ln; null for noFill. */
-    private fun lineOf(spPr: XElement?, default: Int?): Int? {
-        val ln = spPr?.child("ln") ?: return default
-        if (ln.child("noFill") != null) return null
-        return ln.child("solidFill")?.let { colors.resolve(it) } ?: default
-    }
-
-    /** Excel's automatic series colors: accents 1-6, then the same accents darker, lighter, and so on. */
-    private fun defaultColor(i: Int): Int {
-        val base = colors.scheme("accent${i % 6 + 1}") ?: Colors.BLACK
-        return when ((i / 6) % 4) {
-            0 -> base
-            1 -> Colors.lumModOff(base, 0.6f, 0f)
-            2 -> Colors.lumModOff(base, 0.8f, 0.2f)
-            else -> Colors.lumModOff(base, 0.8f, 0f)
-        }
     }
 
     companion object {

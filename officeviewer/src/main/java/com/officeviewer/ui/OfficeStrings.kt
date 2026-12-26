@@ -152,6 +152,11 @@ open class OfficeStrings {
     open fun chartUnsupported(type: String): String =
         if (type.isEmpty()) "This chart can't be shown" else "This chart can't be shown ($type)"
 
+    /** Legend of a waterfall chart. */
+    open val chartIncrease: String get() = "Increase"
+    open val chartDecrease: String get() = "Decrease"
+    open val chartTotal: String get() = "Total"
+
     // ---- Pictures and slides being edited
     open val imageUnreadable: String get() = "This picture can't be read."
     open val image: String get() = "Image"
@@ -423,6 +428,9 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val notesEdit get() = "Sửa ghi chú"
 
     override fun chartUnsupported(type: String) = "Chưa hiển thị được biểu đồ $type".trim()
+    override val chartIncrease get() = "Tăng"
+    override val chartDecrease get() = "Giảm"
+    override val chartTotal get() = "Tổng"
 
     override val imageUnreadable get() = "Không đọc được ảnh này."
     override val image get() = "Ảnh"

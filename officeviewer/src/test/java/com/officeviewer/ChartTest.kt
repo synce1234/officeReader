@@ -1,13 +1,17 @@
 package com.officeviewer
 
 import com.officeviewer.internal.ColorResolver
+import com.officeviewer.internal.NumberFormatter
+import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.AxisScale
 import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.chart.HistogramBins
 import com.officeviewer.internal.chart.SurfaceBands
 import com.officeviewer.internal.chart.SurfaceGeometry
 import com.officeviewer.internal.chart.SurfaceGrid
 import com.officeviewer.internal.chart.SurfaceProjection
+import com.officeviewer.internal.xlsx.XlsxParser
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartElement
@@ -16,6 +20,7 @@ import com.officeviewer.model.ChartType
 import com.officeviewer.model.ChartView3D
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
+import com.officeviewer.model.PictureElement
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
@@ -406,5 +411,129 @@ class ChartTest {
         assertEquals(0f, view("surfaceChart").fieldOfView, 0f)
         assertEquals(15f, view("surface3DChart").rotX, 0f)
         assertNull(view("surface3DChart").heightPct)
+    }
+
+    // ---------------------------------------------------------------- charts of Office 2016
+
+    private fun bins(values: List<Double>, rule: HistogramBins.Rule): List<Pair<String, Int>> =
+        HistogramBins.of(values, rule) { NumberFormatter.format(it, "General").text }.let { it.labels.zip(it.counts) }
+
+    private val few = listOf(12.0, 10.0, 11.0, 13.0, 15.0)
+
+    @Test
+    fun histogramChoosesRangesByScottsRule() {
+        // 3.5 * 1.9235 / cbrt(5) = 3.937, to two digits.
+        assertEquals(listOf("[10, 13.9]" to 4, "(13.9, 17.8]" to 1), bins(few, HistogramBins.Rule()))
+        assertEquals(listOf("[5, 6]" to 3), bins(listOf(5.0, 5.0, 5.0), HistogramBins.Rule()))
+        assertEquals(emptyList<Pair<String, Int>>(), bins(emptyList(), HistogramBins.Rule()))
+    }
+
+    @Test
+    fun histogramFollowsTheRangesOfTheFile() {
+        assertEquals(
+            listOf("≤ 11" to 2, "(11, 13]" to 2, "(13, 14]" to 0, "> 14" to 1),
+            bins(few, HistogramBins.Rule(width = 2.0, underflow = HistogramBins.Limit(11.0), overflow = HistogramBins.Limit(14.0))),
+        )
+        assertEquals(
+            listOf("< 11" to 1, "[11, 13)" to 2, "[13, 15)" to 1, "≥ 15" to 1),
+            bins(few, HistogramBins.Rule(2.0, null, HistogramBins.Limit(11.0), HistogramBins.Limit(15.0), closedLeft = true)),
+        )
+        // A value on a border counts once: below it, or above it when ranges are closed at the left.
+        assertEquals(listOf("[0, 1]" to 2, "(1, 2]" to 1), bins(listOf(0.0, 1.0, 2.0), HistogramBins.Rule(count = 2)))
+        assertEquals(listOf("[0, 1)" to 1, "[1, 2]" to 2), bins(listOf(0.0, 1.0, 2.0), HistogramBins.Rule(count = 2, closedLeft = true)))
+        // The number of bins includes those at the ends.
+        assertEquals(4, bins(few, HistogramBins.Rule(count = 4, underflow = HistogramBins.Limit(11.0), overflow = HistogramBins.Limit(14.0))).size)
+        assertEquals("(1.67, 3.33]", bins(listOf(0.0, 5.0), HistogramBins.Rule(count = 3))[1].first)
+        // Adding up tenths leaves no trace in the labels.
+        assertEquals("(0.3, 0.4]", bins(listOf(0.0, 0.7), HistogramBins.Rule(width = 0.1))[3].first)
+        // A tiny width does not make millions of columns.
+        assertTrue(bins(listOf(0.0, 1e9), HistogramBins.Rule(width = 1.0)).size <= 1001)
+        // Automatic limits are three deviations from the mean, here past all values.
+        assertEquals(few.size, bins(few, HistogramBins.Rule(underflow = HistogramBins.Limit(null), overflow = HistogramBins.Limit(null))).sumOf { it.second })
+    }
+
+    @Test
+    fun histogramCountsEveryValueOnce() {
+        val random = Random(13)
+        repeat(300) {
+            val values = List(random.nextInt(1, 60)) { random.nextInt(-50, 50) / 4.0 }
+            val rule = HistogramBins.Rule(
+                width = if (random.nextBoolean()) random.nextInt(1, 9) / 4.0 else null,
+                count = if (random.nextBoolean()) random.nextInt(1, 12) else null,
+                underflow = if (random.nextBoolean()) HistogramBins.Limit(random.nextInt(-60, 60) / 4.0) else null,
+                overflow = if (random.nextBoolean()) HistogramBins.Limit(random.nextInt(-60, 60) / 4.0) else null,
+                closedLeft = random.nextBoolean(),
+            )
+            assertEquals(values.size, bins(values, rule).sumOf { it.second })
+        }
+    }
+
+    @Test
+    fun readsOffice2016ChartsFromCellsOfAHiddenSheet() {
+        val sheet = (OfficeReader.read(resource("chartex.xlsx")) as Workbook).sheets.single()
+        val charts = sheet.charts.map { it.chart }
+        assertEquals(6, charts.size)
+
+        val waterfall = charts[0].plots.single()
+        assertEquals("Dòng tiền", charts[0].title?.text)
+        assertEquals(ChartType.WATERFALL, waterfall.type)
+        assertEquals(listOf(120.0, 60.0, 35.0, -25.0, 190.0, -80.0, -30.0, 80.0), waterfall.series[0].values)
+        assertEquals("Hoàn tiền", waterfall.categories[3])
+        assertEquals("#,##0\" tr\"", waterfall.series[0].formatCode)
+        assertEquals(setOf(0, 4, 7), waterfall.totals)
+        assertTrue(waterfall.connectorLines)
+        val (up, down, total) = waterfall.changeColors
+        assertEquals(listOf(total, up, up, down, total, down, down, total), waterfall.series[0].pointColors)
+        assertEquals(3, setOf(up, down, total).size)
+
+        val histogram = charts[1].plots.single()
+        assertEquals(ChartType.BAR, histogram.type)
+        assertEquals(25.0, histogram.series[0].values.sumOf { it!! }, 0.0)
+        assertTrue(histogram.categories[0].startsWith("[10, "))
+
+        // Causes that appear more than once are added up, the largest first, with the share so far as a line.
+        val (bars, line) = charts[2].plots
+        assertEquals(listOf("Giao trễ", "Hỏng", "Sai màu", "Thiếu", "Khác"), bars.categories)
+        assertEquals(listOf(69.0, 25.0, 9.0, 6.0, 4.0), bars.series[0].values)
+        assertEquals(ChartType.LINE, line.type)
+        assertEquals(69.0 / 113, line.series[0].values[0]!!, 1e-9)
+        assertEquals(1.0, line.series[0].values.last()!!, 1e-9)
+        assertFalse(line.showInLegend)
+        assertEquals(1.0, charts[2].axes.single { it.id == line.valueAxisId }.max!!, 0.0)
+
+        assertEquals(ChartType.FUNNEL, charts[3].plots.single().type)
+        assertEquals(listOf("< 15", "[15, 20)", "[20, 25)", "[25, 30)", "[30, 35)", "≥ 35"), charts[4].plots.single().categories)
+        assertEquals(ChartType.UNSUPPORTED, charts[5].plots.single().type)
+        assertEquals("treemap", charts[5].plots.single().sourceName)
+    }
+
+    @Test
+    fun readsOffice2016ChartsWhileEditing() {
+        OpcPackage(resource("chartex.xlsx")).use { pkg ->
+            val parsed = XlsxParser(pkg, pkg.mainPart()!!).parseEditable()
+            assertEquals(ChartType.WATERFALL, parsed.workbook.sheets[0].charts[0].chart.plots.single().type)
+            assertEquals(1, parsed.hiddenSheets.size)
+        }
+    }
+
+    @Test
+    fun readsOffice2016ChartsFromDocx() {
+        val doc = OfficeReader.read(resource("chartex.docx")) as WordDocument
+        val inlines = doc.blocks.filterIsInstance<WordParagraph>().flatMap { it.inlines }
+        val charts = inlines.filterIsInstance<WordInline.ChartObject>().map { it.chart }
+        assertEquals(listOf(ChartType.WATERFALL, ChartType.BAR, ChartType.BAR), charts.map { it.plots[0].type })
+        assertEquals(0xFFC00000.toInt(), charts[0].plots[0].changeColors[1])
+        assertEquals(6, charts[2].plots[0].categories.size)
+        // A kind that is not drawn shows the picture Word saved of it.
+        assertEquals(1, inlines.filterIsInstance<WordInline.Image>().size)
+    }
+
+    @Test
+    fun readsOffice2016ChartsFromPptx() {
+        val slides = (OfficeReader.read(resource("chartex.pptx")) as Presentation).slides
+        val types = slides.take(2).flatMap { s -> s.elements.map { (it as ChartElement).chart.plots[0].type } }
+        assertEquals(listOf(ChartType.WATERFALL, ChartType.FUNNEL, ChartType.BAR, ChartType.BAR), types)
+        assertTrue(slides[2].elements[0] is PictureElement)
+        assertEquals("treemap", (slides[2].elements[1] as ChartElement).chart.plots.single().sourceName)
     }
 }

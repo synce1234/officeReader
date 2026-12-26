@@ -5,10 +5,11 @@ import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
-import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.chart.ChartParts
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.Numbering
 import com.officeviewer.internal.xml.XElement
+import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
@@ -338,8 +339,13 @@ internal class PptxParser(
         when {
             uri.endsWith("/table") -> data.child("tbl")?.let { out.add(table(it, t, part, ctx).also { tb -> tb.source = source }) }
             uri.endsWith("/diagram") -> smartArt(data, part, ctx, t, out, source.path)
-            uri.endsWith("/chart") -> data.child("chart")?.relAttr("id")?.let { id ->
-                chart(pkg.relTarget(part, id), ctx)?.let { out.add(ChartElement(t, it).also { c -> c.source = source }) }
+            uri.endsWith("/chart") || uri.endsWith("/chartex") -> {
+                val chart = ChartParts.read(pkg, pkg.relTarget(part, data.child("chart")?.relAttr("id")), ctx.colors, slides = true)
+                // Office's own picture of a chart is better than only the name of its kind.
+                val saved = if (chart != null && !ChartParts.isUnsupported(chart)) null
+                else image(part, e.child(Xml.CHART_FALLBACK)?.descendants("blip")?.firstOrNull()?.relAttr("embed"))
+                if (saved != null) out.add(PictureElement(t, saved).also { it.source = source })
+                else chart?.let { out.add(ChartElement(t, it).also { c -> c.source = source }) }
             }
             else -> data.descendants("pic").firstOrNull()?.let { pic ->
                 // OLE objects carry a preview picture.
@@ -347,19 +353,6 @@ internal class PptxParser(
                     out.add(PictureElement(t, it).also { p -> p.source = source })
                 }
             }
-        }
-    }
-
-    /**
-     * A chart part, with the slide's colors. Text the chart gives no size for follows the
-     * presentation's 18pt default, as PowerPoint draws it. A chart that cannot be read is left out.
-     */
-    private fun chart(chartPart: String?, ctx: Ctx): Chart? {
-        val root = pkg.xml(chartPart ?: return null) ?: return null
-        return try {
-            ChartParser(ctx.colors, defaultTextPt = 18f, defaultTitlePt = 21.6f).parse(root)
-        } catch (e: Exception) {
-            null
         }
     }
 

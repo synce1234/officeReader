@@ -7,10 +7,11 @@ import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
-import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.chart.ChartParts
 import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.internal.edit.WordList
 import com.officeviewer.internal.edit.WordStructure
+import com.officeviewer.internal.xml.Xml
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
@@ -991,12 +992,7 @@ internal class DocxParser(
         private fun chart(id: String): Chart? {
             val target = pkg.relTarget(part, id) ?: return null
             return drawingCache.getOrPut(target) {
-                val root = pkg.xml(target) ?: return null
-                try {
-                    ChartParser(ColorResolver(theme)).parse(root)
-                } catch (e: Exception) {
-                    null
-                }
+                ChartParts.read(pkg, target, ColorResolver(theme))
             } as Chart?
         }
 
@@ -1016,7 +1012,9 @@ internal class DocxParser(
             }
             // A chart (c:chart), a SmartArt diagram (dgm:relIds), else a picture.
             val gd = container.descendants("graphicData").firstOrNull()
-            val chart = gd?.child("chart")?.relAttr("id")?.let { chart(it) }
+            val saved = image(d.child(Xml.CHART_FALLBACK)?.descendants("blip")?.firstOrNull()?.relAttr("embed"))
+            // Office's own picture of a chart is better than only the name of its kind.
+            val chart = gd?.child("chart")?.relAttr("id")?.let { chart(it) }?.takeUnless { saved != null && ChartParts.isUnsupported(it) }
             val diagram = if (chart == null) {
                 gd?.child("relIds")?.let { diagram(it, w, h) }
             } else {
@@ -1026,7 +1024,7 @@ internal class DocxParser(
                 null
             } else {
                 val blip = container.descendants("blip").firstOrNull()
-                blip?.let { image(it.relAttr("embed")) } ?: return
+                blip?.let { image(it.relAttr("embed")) } ?: saved ?: return
             }
             if (w <= 0f || h <= 0f) return
 

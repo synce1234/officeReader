@@ -15,7 +15,9 @@ import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Theme
-import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.chart.ChartCells
+import com.officeviewer.internal.chart.ChartExParser
+import com.officeviewer.internal.chart.ChartParts
 import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.model.Chart
 import com.officeviewer.internal.edit.FormulaShifter
@@ -32,10 +34,12 @@ import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
+import com.officeviewer.model.SheetChart
 import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import org.xmlpull.v1.XmlPullParser
+import java.util.IdentityHashMap
 import java.util.concurrent.CancellationException
 
 /** Parsed XLSX workbook plus lightweight metadata captured only when opening in edit mode. */
@@ -98,12 +102,17 @@ internal class XlsxParser(
         val activeTab = wb.path("bookViews", "workbookView")?.intAttr("activeTab") ?: 0
         val entries = ArrayList<Entry>()
         val hidden = ArrayList<Entry>()
+        val skipped = HashMap<String, Entry>()
         wb.child("sheets")?.children("sheet")?.forEachIndexed { index, s ->
             val isHidden = s.attr("state") == "hidden" || s.attr("state") == "veryHidden"
-            if (isHidden && !captureEdit) return@forEachIndexed
             val rel = pkg.rels(main)[s.relAttr("id")] ?: return@forEachIndexed
             if (!rel.type.endsWith("/worksheet")) return@forEachIndexed
-            (if (isHidden) hidden else entries).add(Entry(s.attr("name") ?: "Sheet${index + 1}", rel.target, index == activeTab, index))
+            val entry = Entry(s.attr("name") ?: "Sheet${index + 1}", rel.target, index == activeTab, index)
+            when {
+                !isHidden -> entries.add(entry)
+                captureEdit -> hidden.add(entry)
+                else -> skipped[entry.name.lowercase()] = entry
+            }
         }
         // Progress counts the bytes of the shared strings and the worksheets, the parts that take time.
         totalBytes = (listOfNotNull(stringsPart) + (entries + hidden).map { it.part }).sumOf { pkg.size(it) }.coerceAtLeast(1)
@@ -129,8 +138,18 @@ internal class XlsxParser(
             val editCapture = if (captureEdit) captures[i] else null
             sheets[i] = readSheet(e.name, e.part, preview.takeIf { progress != null }, editCapture)
         }
-        val book = Workbook(OfficeFormat.XLSX, sheets.map { it!! }, active)
         val hiddenSheets = hidden.mapIndexed { i, e -> readSheet(e.name, e.part, null, captures[entries.size + i]) }
+        val read = HashMap<String, Sheet?>()
+        for (s in sheets.map { it!! } + hiddenSheets) read[s.name.lowercase()] = s
+        val formats = IdentityHashMap<CellStyle, String?>()
+        styles.forEachIndexed { i, st -> formats[st] = xfFormats.getOrNull(i) }
+        val cells = XlsxChartCells(
+            // A sheet that is not shown is only read when a chart needs it.
+            sheet = { name -> read.getOrPut(name.lowercase()) { skipped[name.lowercase()]?.let { readSheet(it.name, it.part) } } },
+            names = wb.child("definedNames")?.children("definedName").orEmpty().associate { (it.attr("name") ?: "").lowercase() to it.text },
+            format = { formats[it] },
+        )
+        val book = Workbook(OfficeFormat.XLSX, withCharts(sheets.map { it!! }, cells), active)
         val all = entries + hidden
         val names = if (!captureEdit) emptyList() else wb.child("definedNames")?.children("definedName").orEmpty().map { d ->
             val local = d.intAttr("localSheetId")
@@ -963,13 +982,32 @@ internal class XlsxParser(
         }
     }
 
-    /** A chart part; a chart that cannot be read is left out rather than failing the workbook. */
+    /**
+     * The chart of a frame. One of the kinds without values of its own waits, as an empty chart, in [waiting]
+     * until all sheets are read: its cells may be on any of them.
+     */
     private fun readChart(part: String?): Chart? {
         val root = pkg.xml(part ?: return null) ?: return null
-        return try {
-            ChartParser(ColorResolver(theme)).parse(root)
-        } catch (e: Exception) {
-            null
+        if (!ChartExParser.isChartEx(root)) return ChartParts.read(pkg, part, ColorResolver(theme))
+        return Chart(null, emptyList(), emptyList(), null).also { waiting[it] = part }
+    }
+
+    private val waiting = IdentityHashMap<Chart, String>()
+
+    /** [sheets] with the charts that were [waiting] for the cells [cells] finds. */
+    private fun withCharts(sheets: List<Sheet>, cells: ChartCells): List<Sheet> {
+        if (waiting.isEmpty()) return sheets
+        return sheets.map { s ->
+            if (s.charts.none { it.chart in waiting }) return@map s
+            val charts = s.charts.mapNotNull { c ->
+                val part = waiting[c.chart] ?: return@mapNotNull c
+                ChartParts.read(pkg, part, ColorResolver(theme), cells = cells)
+                    ?.let { SheetChart(it, c.row, c.col, c.offsetXPt, c.offsetYPt, c.widthPt, c.heightPt, c.end) }
+            }
+            Sheet(
+                s.name, s.rows, s.columnWidthsPt, s.rowHeightsPt, s.merges, s.showGridLines, s.images, charts, s.diagrams, s.links,
+                s.comments, s.frozenRows, s.frozenCols,
+            )
         }
     }
 

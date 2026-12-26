@@ -92,6 +92,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 surface != null -> drawSurface(surface, area, px)
                 pie != null -> drawPie(chart, pie, area)
                 radars.isNotEmpty() -> drawRadar(chart, radars, area, px)
+                drawable[0].type == ChartType.FUNNEL -> drawFunnel(chart, drawable[0], area)
                 else -> Cartesian(this, chart, drawable, area, px).draw()
             }
         }
@@ -163,7 +164,11 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 LegendEntry(pie.categories.getOrNull(i) ?: "${i + 1}", s.pointColors?.getOrNull(i) ?: s.color, false, false)
             }
         }
-        return chart.plots.filter { it.type != ChartType.UNSUPPORTED }.flatMap { p ->
+        chart.plots.firstOrNull { it.type == ChartType.WATERFALL }?.let { p ->
+            val names = listOf(strings.chartIncrease, strings.chartDecrease, strings.chartTotal)
+            return names.zip(p.changeColors) { name, color -> LegendEntry(name, color, false, false) }
+        }
+        return chart.plots.filter { it.type != ChartType.UNSUPPORTED && it.showInLegend }.flatMap { p ->
             p.series.map { s ->
                 val lineLike = p.type == ChartType.LINE || p.type == ChartType.SCATTER || p.type == ChartType.RADAR && !p.filled
                 LegendEntry(s.name, s.color, lineLike && s.showLine, lineLike && s.showMarkers || p.type == ChartType.BUBBLE)
@@ -298,6 +303,36 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         close()
     }
 
+    // ---------------------------------------------------------------- funnel
+
+    /** Bars in the middle of the chart, the first at the top, with their categories at the left. */
+    private fun DrawScope.drawFunnel(chart: Chart, plot: ChartPlot, area: Rect) {
+        val ser = plot.series[0]
+        val n = ser.values.size
+        val largest = ser.values.maxOf { abs(it ?: 0.0) }
+        if (n == 0 || largest == 0.0) return
+        val names = if (chart.axes.firstOrNull { it.id == plot.categoryAxisId }?.deleted == true) {
+            emptyList()
+        } else {
+            List(n) { text(plot.categories.getOrNull(it) ?: "${it + 1}", chart.textSizePt, chart.textColor, false, area.width * 0.35f) }
+        }
+        val left = area.left + if (names.isEmpty()) 0f else names.maxOf { width(it) } + 6f
+        val band = area.height / n
+        val bar = band / (1 + (plot.gapWidthPct / 100f).coerceIn(0f, 5f))
+        val center = (left + area.right) / 2
+        // Labels that would run into each other are left out, as on other category axes.
+        val step = if (names.isEmpty()) 1 else max(1, ceil(names.maxOf { height(it) } / band).toInt())
+        for (i in 0 until n) {
+            val y = area.top + band * (i + 0.5f)
+            names.getOrNull(i)?.takeIf { i % step == 0 }?.let { drawLayout(it, left - 6f - width(it), y - height(it) / 2) }
+            val w = (abs(ser.values[i] ?: continue) / largest).toFloat() * (area.right - left)
+            val at = Offset(center - w / 2, y - bar / 2)
+            drawRect(Color(ser.pointColors?.getOrNull(i) ?: ser.color), at, Size(w, bar))
+            ser.outline?.let { drawRect(Color(it), at, Size(w, bar), style = Stroke(0.75f)) }
+            if (i % step == 0) label(chart, plot, ser, i)?.let { drawLayout(it, center - width(it) / 2, y - height(it) / 2) }
+        }
+    }
+
     private fun DrawScope.drawUnsupported(area: Rect, chart: Chart) {
         val name = chart.plots.firstOrNull()?.sourceName?.removeSuffix("Chart") ?: ""
         val l = text(strings.chartUnsupported(name), chart.textSizePt + 1f, chart.textColor, false, area.width, 3)
@@ -337,6 +372,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         /** For each series, the values it is drawn from and to, after stacking and percent scaling. */
         fun stackedValues(p: ChartPlot): List<Pair<List<Double?>, List<Double?>>> {
             val n = max(nCat, p.series.maxOfOrNull { it.values.size } ?: 0)
+            if (p.type == ChartType.WATERFALL) return p.series.map { waterfall(it.values, p.totals, n) }
             if (!stacked(p)) return p.series.map { s -> List(n) { 0.0 } to List(n) { s.values.getOrNull(it) } }
             val pos = DoubleArray(n)
             val neg = DoubleArray(n)
@@ -361,6 +397,21 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 }
                 from to to
             }
+        }
+
+        /** Each value starts where the last one ended, except that totals start from zero. */
+        fun waterfall(values: List<Double?>, totals: Set<Int>, n: Int): Pair<List<Double?>, List<Double?>> {
+            val from = ArrayList<Double?>(n)
+            val to = ArrayList<Double?>(n)
+            var level = 0.0
+            for (i in 0 until n) {
+                val v = values.getOrNull(i)
+                if (i in totals) level = 0.0
+                from.add(v?.let { level })
+                level += v ?: 0.0
+                to.add(v?.let { level })
+            }
+            return from to to
         }
 
         val stacks = plots.associateWith { stackedValues(it) }
@@ -404,7 +455,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             for (p in plots) {
                 if (isSecondary(p) != sec) continue
                 for ((from, to) in stacks.getValue(p)) {
-                    val fromCounts = stacked(p) || p.type == ChartType.BAR || p.type == ChartType.AREA
+                    val fromCounts = stacked(p) || p.type == ChartType.BAR || p.type == ChartType.WATERFALL || p.type == ChartType.AREA
                     for (v in to) if (v != null) { lo = min(lo, v); hi = max(hi, v) }
                     if (fromCounts) for (v in from) if (v != null) { lo = min(lo, v); hi = max(hi, v) }
                 }
@@ -525,13 +576,13 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
             clipRect(plot.left - 1f, plot.top - 1f, plot.right + 1f, plot.bottom + 1f) {
                 // Areas at the back, then bars, then lines and points on top.
-                for (type in listOf(ChartType.AREA, ChartType.BAR, ChartType.LINE, ChartType.SCATTER, ChartType.BUBBLE)) {
+                for (type in listOf(ChartType.AREA, ChartType.BAR, ChartType.WATERFALL, ChartType.LINE, ChartType.SCATTER, ChartType.BUBBLE)) {
                     for (p in plots.filter { it.type == type }) {
                         val s = if (isSecondary(p)) secScale!! else scale
                         val ax = if (isSecondary(p)) secValAx else primaryValAx
                         when (type) {
                             ChartType.AREA -> drawArea(p, s, ax, plot)
-                            ChartType.BAR -> drawBars(p, s, ax, plot)
+                            ChartType.BAR, ChartType.WATERFALL -> drawBars(p, s, ax, plot)
                             ChartType.LINE -> drawLines(p, s, ax, plot)
                             ChartType.BUBBLE -> drawBubbles(p, s, ax, xScale ?: scatterXScale(plot), plot)
                             else -> drawScatter(p, s, ax, xScale ?: scatterXScale(plot), plot)
@@ -670,10 +721,30 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     } else {
                         Rect(center + a0, min(v0, v1), center + a0 + barW, max(v0, v1))
                     }
+                    if (p.connectorLines) {
+                        // Level with the end of the last column, unless this one is a total of another value.
+                        val before = (0 until i).lastOrNull { toL[it] != null }
+                        if (before != null) {
+                            val a = categoryCenter(before, plot, false) + groupW / 2
+                            val y0 = valuePos(s, toL[before]!!.coerceIn(s.min, s.max), plot, ax)
+                            drawLine(Color(CONNECTOR), Offset(a, y0), Offset(r.left, if (i in p.totals) v1 else v0), 0.75f)
+                        }
+                    }
                     drawRect(Color(ser.pointColors?.getOrNull(i) ?: ser.color), r.topLeft, r.size)
-                    ser.labels?.takeIf { it.showValue }?.let { lb ->
-                        val raw = ser.values.getOrNull(i) ?: return@let
-                        val l = text(format(raw, lb.formatCode ?: ser.formatCode), chart.textSizePt, LABEL_DARK)
+                    ser.outline?.let { drawRect(Color(it), r.topLeft, r.size, style = Stroke(0.75f)) }
+                    label(chart, p, ser, i)?.let { l ->
+                        val end = if (to >= from) r.top + 2f else r.bottom - 2f - height(l)
+                        val base = if (to >= from) r.bottom - 2f - height(l) else r.top + 2f
+                        val fixed = when (ser.labels?.position.takeIf { !horizontal }) {
+                            LabelPosition.CENTER -> r.center.y - height(l) / 2
+                            LabelPosition.INSIDE_END -> end
+                            LabelPosition.INSIDE_BASE -> base
+                            else -> null
+                        }
+                        if (fixed != null) {
+                            drawLayout(l, r.center.x - width(l) / 2, fixed)
+                            return@let
+                        }
                         val inside = stacked(p)
                         if (horizontal) {
                             val x = when {
@@ -800,26 +871,31 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     /** The label of point [i], [gap] away from [o], the middle of the point. */
     private fun DrawScope.drawPointLabel(chart: Chart, plot: ChartPlot, ser: ChartSeries, i: Int, o: Offset, gap: Float) {
-        val lb = ser.labels ?: return
+        val l = label(chart, plot, ser, i) ?: return
+        val x = when (ser.labels?.position) {
+            LabelPosition.LEFT -> o.x - gap - width(l)
+            LabelPosition.CENTER, LabelPosition.ABOVE, LabelPosition.BELOW -> o.x - width(l) / 2
+            else -> o.x + gap
+        }
+        val y = when (ser.labels?.position) {
+            LabelPosition.ABOVE -> o.y - gap - height(l)
+            LabelPosition.BELOW -> o.y + gap
+            else -> o.y - height(l) / 2
+        }
+        drawLayout(l, x, y)
+    }
+
+    /** The text of the label of point [i]; null when it has none. */
+    private fun label(chart: Chart, plot: ChartPlot, ser: ChartSeries, i: Int): TextLayoutResult? {
+        val lb = ser.labels?.takeIf { i !in it.hidden } ?: return null
         val parts = listOfNotNull(
             ser.name.takeIf { lb.showSeries },
             plot.categories.getOrNull(i)?.takeIf { lb.showCategory },
             ser.values.getOrNull(i)?.takeIf { lb.showValue }?.let { format(it, lb.formatCode ?: ser.formatCode) },
             ser.bubbleSizes?.getOrNull(i)?.takeIf { lb.showBubbleSize }?.let { format(it, lb.formatCode) },
         )
-        if (parts.isEmpty()) return
-        val l = text(parts.joinToString(", "), chart.textSizePt, LABEL_DARK)
-        val x = when (lb.position) {
-            LabelPosition.LEFT -> o.x - gap - width(l)
-            LabelPosition.CENTER, LabelPosition.ABOVE, LabelPosition.BELOW -> o.x - width(l) / 2
-            else -> o.x + gap
-        }
-        val y = when (lb.position) {
-            LabelPosition.ABOVE -> o.y - gap - height(l)
-            LabelPosition.BELOW -> o.y + gap
-            else -> o.y - height(l) / 2
-        }
-        drawLayout(l, x, y)
+        if (parts.isEmpty()) return null
+        return text(parts.joinToString(", "), chart.textSizePt, LABEL_DARK)
     }
 
     // ---------------------------------------------------------------- radar
@@ -1130,6 +1206,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         const val RADAR_GAP = 3f
         const val GRID = 0xFFD9D9D9.toInt()
         const val AXIS = 0xFFD9D9D9.toInt()
+        const val CONNECTOR = 0xFFA6A6A6.toInt()
         const val LABEL_DARK = 0xFF404040.toInt()
     }
 }

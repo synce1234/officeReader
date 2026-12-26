@@ -30,7 +30,7 @@ class Chart(
 
 class ChartTitle(val text: String, val sizePt: Float = 14f, val bold: Boolean = false, val color: Int = Chart.TEXT_GRAY)
 
-enum class ChartType { BAR, LINE, AREA, PIE, DOUGHNUT, SCATTER, RADAR, BUBBLE, SURFACE, UNSUPPORTED;
+enum class ChartType { BAR, LINE, AREA, PIE, DOUGHNUT, SCATTER, RADAR, BUBBLE, SURFACE, WATERFALL, FUNNEL, UNSUPPORTED;
 
     /** Points are placed by an X and a Y value instead of by category. */
     val isXY: Boolean get() = this == SCATTER || this == BUBBLE
@@ -73,7 +73,14 @@ class ChartPlot(
     /** For [ChartType.SURFACE]: axis id of the series, which lie behind each other. */
     val seriesAxisId: Long? = null,
     val view: ChartView3D? = null,
-    /** For [ChartType.UNSUPPORTED]: the chart element's name, such as "radarChart". */
+    /** For [ChartType.WATERFALL]: points that are totals, drawn from zero instead of from where the last one ended. */
+    val totals: Set<Int> = emptySet(),
+    /** For [ChartType.WATERFALL]: lines lead from each column to the next. */
+    val connectorLines: Boolean = false,
+    /** For [ChartType.WATERFALL]: colors of increases, decreases and totals in the legend. */
+    val changeColors: List<Int> = emptyList(),
+    val showInLegend: Boolean = true,
+    /** For [ChartType.UNSUPPORTED]: the kind of chart, as the file names it, such as "treemap". */
     val sourceName: String? = null,
 )
 
@@ -108,13 +115,13 @@ class ChartSeries(
     val formatCode: String? = null,
     val xFormatCode: String? = null,
     val bubbleSizes: List<Double?>? = null,
-    /** Line around bubbles; null for none. */
+    /** Line around bubbles, bars and columns; null for none. */
     val outline: Int? = null,
     /** Fill of bubbles of negative size, when it differs from the others. */
     val negativeColor: Int? = null,
 )
 
-enum class LabelPosition { CENTER, LEFT, RIGHT, ABOVE, BELOW }
+enum class LabelPosition { CENTER, LEFT, RIGHT, ABOVE, BELOW, INSIDE_END, INSIDE_BASE }
 
 class DataLabels(
     val showValue: Boolean,
@@ -125,6 +132,8 @@ class DataLabels(
     val showBubbleSize: Boolean = false,
     /** Null for the usual place of the chart type. */
     val position: LabelPosition? = null,
+    /** Points without a label. */
+    val hidden: Set<Int> = emptySet(),
 )
 
 enum class AxisPosition { LEFT, RIGHT, TOP, BOTTOM }
