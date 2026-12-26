@@ -12,6 +12,7 @@ import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartTitle
 import com.officeviewer.model.ChartType
+import com.officeviewer.model.ChartView3D
 import com.officeviewer.model.DataLabels
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
@@ -35,7 +36,7 @@ internal class ChartParser(
         val chart = chartSpace.child("chart") ?: return Chart(null, emptyList(), emptyList(), null)
         val plotArea = chart.child("plotArea")
         val axes = plotArea?.children?.mapNotNull { axis(it) }.orEmpty()
-        val plots = plotArea?.children?.mapNotNull { plot(it) }.orEmpty()
+        val plots = plotArea?.children?.mapNotNull { plot(it, chart.child("view3D")) }.orEmpty()
 
         val autoDeleted = chart.child("autoTitleDeleted")?.boolVal() == true
         val titleEl = chart.child("title")
@@ -71,7 +72,7 @@ internal class ChartParser(
 
     // ---------------------------------------------------------------- plots
 
-    private fun plot(e: XElement): ChartPlot? {
+    private fun plot(e: XElement, view3D: XElement?): ChartPlot? {
         val type = when (e.name) {
             "barChart", "bar3DChart" -> ChartType.BAR
             "lineChart", "line3DChart", "stockChart" -> ChartType.LINE
@@ -81,7 +82,7 @@ internal class ChartParser(
             "scatterChart" -> ChartType.SCATTER
             "radarChart" -> ChartType.RADAR
             "bubbleChart" -> ChartType.BUBBLE
-            "surfaceChart", "surface3DChart" -> ChartType.UNSUPPORTED
+            "surfaceChart", "surface3DChart" -> ChartType.SURFACE
             else -> return null
         }
         val axIds = e.children("axId").mapNotNull { it.attr("val")?.toLongOrNull() }
@@ -161,6 +162,9 @@ internal class ChartParser(
             )
         }
         val bar = type == ChartType.BAR
+        val surface = type == ChartType.SURFACE
+        val bandFormats = if (surface) e.child("bandFmts")?.children("bandFmt").orEmpty() else emptyList()
+        val wireframe = surface && e.child("wireframe")?.boolVal() == true
         return ChartPlot(
             type = type,
             series = series,
@@ -177,7 +181,36 @@ internal class ChartParser(
             showNegativeBubbles = e.child("showNegBubbles")?.boolVal() == true,
             categoryAxisId = axIds.getOrNull(0),
             valueAxisId = axIds.getOrNull(1),
+            wireframe = wireframe,
+            bandColors = if (surface) bandColors(bandFormats, wireframe) else emptyList(),
+            bandLines = bandFormats.mapNotNull { f ->
+                val line = lineOf(f.child("spPr"), null) ?: return@mapNotNull null
+                f.child("idx")?.intAttr("val")?.let { it to line }
+            }.toMap(),
+            seriesAxisId = if (surface) axIds.getOrNull(2) else null,
+            view = if (surface) view(view3D, fromAbove = e.name == "surfaceChart") else null,
             sourceName = if (type == ChartType.UNSUPPORTED) e.name else null,
+        )
+    }
+
+    /** Colors of the value ranges of a surface: the automatic ones, except where the file sets its own. */
+    private fun bandColors(formats: List<XElement>, wireframe: Boolean): List<Int?> {
+        val own = formats.associate { (it.child("idx")?.intAttr("val") ?: -1) to it.child("spPr") }
+        // The automatic colors start over after 24.
+        val n = ((own.keys.maxOrNull() ?: 0).coerceIn(0, MAX_BANDS - 1) / 24 + 1) * 24
+        return List(n) { i -> if (wireframe) lineOf(own[i], defaultColor(i)) else fillOf(own[i], defaultColor(i)) }
+    }
+
+    /** c:view3D; a surface seen [fromAbove] is one without height, unless the file turns it. */
+    private fun view(e: XElement?, fromAbove: Boolean): ChartView3D {
+        fun value(name: String) = e?.child(name)?.attr("val")?.removeSuffix("%")?.toFloatOrNull()
+        return ChartView3D(
+            rotX = (value("rotX") ?: if (fromAbove) 90f else 15f).coerceIn(-90f, 90f),
+            rotY = value("rotY") ?: if (fromAbove) 0f else 20f,
+            // The file holds twice the angle Office shows.
+            fieldOfView = (value("perspective") ?: if (fromAbove) 0f else 30f).coerceIn(0f, 240f) / 2,
+            heightPct = value("hPercent")?.coerceIn(5f, 500f),
+            depthPct = (value("depthPercent") ?: 100f).coerceIn(20f, 2000f),
         )
     }
 
@@ -251,7 +284,7 @@ internal class ChartParser(
     private fun axis(e: XElement): ChartAxis? {
         val isValue = when (e.name) {
             "valAx" -> true
-            "catAx", "dateAx" -> false
+            "catAx", "dateAx", "serAx" -> false
             else -> return null
         }
         val id = e.child("axId")?.attr("val")?.toLongOrNull() ?: return null
@@ -349,5 +382,6 @@ internal class ChartParser(
     companion object {
         private const val EMU_PER_PT = 12700f
         private const val MAX_POINTS = 100_000
+        private const val MAX_BANDS = 240
     }
 }

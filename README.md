@@ -19,7 +19,7 @@ It parses the files and draws them itself, aiming to look the way Word, Excel an
 - **Word:** real pages with headers, footers and page numbers; tables, lists, images, footnotes, endnotes, comments and tracked changes.
 - **Excel:** multiple sheets, merged cells, number formats, frozen panes, conditional formatting and comments. Large sheets show their first rows while the rest loads.
 - **PowerPoint:** themes, masters and layouts, shapes, tables, gradients, rotation and speaker notes.
-- **Charts and graphics:** column, bar, line, area, pie, doughnut and scatter charts; SmartArt; EMF and WMF pictures.
+- **Charts and graphics:** column, bar, line, area, pie, doughnut, scatter, radar, bubble and surface charts; SmartArt; EMF and WMF pictures.
 - **Find:** highlights every match and ignores case and accents, so "tieng viet" finds "Tiếng Việt".
 - **Links, text selection, copying and pinch to zoom.**
 - **Password-protected files:** Office 2007 and later (AES), and older DOC, XLS and PPT files (RC4, and XOR for DOC and XLS).
@@ -125,7 +125,7 @@ The `sample` module opens files from the device, includes example documents and 
 
 ## Limitations
 
-- Surface charts and the newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
+- The newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
 - Track changes covers text, paragraph breaks, inserted images, character formatting, headings, lists, and added or deleted table rows and columns. Word itself does not record a deleted column, so check such files in Word before relying on it there. Changes to page setup already in a file are kept but not shown.
 - Converting a DOC, XLS or PPT file drops charts, SmartArt and macros.
 - Some Excel functions, such as `VDB`, `PRICE`, `YEARFRAC` and `LET`, are not recalculated.

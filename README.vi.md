@@ -382,7 +382,7 @@ trước từng thuộc tính, "Stop If True" dừng các luật dưới):
 
 ### Biểu đồ
 
-Vẽ biểu đồ cột, thanh ngang, đường, vùng, tròn, vành khuyên, phân tán, radar và bong bóng (cả kiểu cộng dồn và cộng dồn 100%,
+Vẽ biểu đồ cột, thanh ngang, đường, vùng, tròn, vành khuyên, phân tán, radar, bong bóng và bề mặt (cả kiểu cộng dồn và cộng dồn 100%,
 trục phụ bên phải) trong sheet Excel, trong trang Word (cùng dòng chữ hoặc đặt nổi) và trên slide PowerPoint. Số liệu lấy từ giá
 trị lưu sẵn trong tệp, nên biểu đồ giống lần lưu cuối. Màu, cỡ chữ, khoảng cách cột và thang trục theo tệp, còn chỗ
 nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
@@ -390,9 +390,13 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 Radar có đủ ba kiểu: đường, có điểm và tô kín. Bong bóng tính cỡ theo diện tích hay đường kính, tỉ lệ cỡ và giá trị âm như tệp ghi;
 bong bóng nhỏ luôn vẽ sau bong bóng lớn nên không bị che. Bong bóng 3-D vẽ phẳng, và thang trục tự động có thể lệch chút ít so với Excel.
 
+Biểu đồ bề mặt có đủ bốn kiểu: 3D tô màu, 3D khung dây, contour tô màu và contour chỉ có đường. Mỗi khoảng giữa hai vạch của trục giá trị
+là một dải màu, chú giải ghi đúng các khoảng đó. Góc xoay, góc nghiêng, phối cảnh, chiều sâu và màu dải theo tệp; ô trống tính là 0 như Excel.
+Lưới có hơn 100 hàng hoặc cột được lược bớt khi vẽ, nên một đỉnh rất hẹp có thể không hiện. Độ sáng tối của mặt 3D chỉ gần giống Office.
+
 ## Chưa hỗ trợ
 
-Biểu đồ bề mặt và các loại mới từ Excel 2016 (thác nước, phễu…, hiện khung
+Các loại biểu đồ mới từ Excel 2016 (thác nước, phễu…, hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
 hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và

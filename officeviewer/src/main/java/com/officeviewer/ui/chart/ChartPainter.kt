@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -27,6 +29,8 @@ import androidx.compose.ui.unit.sp
 import com.officeviewer.OfficeFonts
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.chart.AxisScale
+import com.officeviewer.internal.chart.SurfaceBands
+import com.officeviewer.internal.chart.SurfaceProjection
 import com.officeviewer.model.AxisPosition
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartAxis
@@ -34,6 +38,7 @@ import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartType
+import com.officeviewer.model.ChartView3D
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
 import com.officeviewer.ui.OfficeStrings
@@ -57,6 +62,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     private val defaultFont = OfficeFonts.resolve("Calibri")
     private val scratchPath = Path()
+    private val surfaces = SurfaceRenderer()
 
     private val cache = object : LinkedHashMap<TextKey, TextLayoutResult>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TextKey, TextLayoutResult>?) = size > 1200
@@ -74,7 +80,8 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 drawLayout(l, area.center.x - width(l) / 2, area.top)
                 area = Rect(area.left, area.top + height(l) + 4f, area.right, area.bottom)
             }
-            chart.legend?.let { area = drawLegend(chart, it, area) }
+            val surface = chart.plots.firstOrNull { it.type == ChartType.SURFACE && it.series.isNotEmpty() }?.let { Surface(chart, it, area) }
+            chart.legend?.let { area = drawLegend(chart, surface, it, area) }
             if (area.width < 10f || area.height < 10f) return@clipRect
 
             val drawable = chart.plots.filter { it.type != ChartType.UNSUPPORTED && it.series.isNotEmpty() }
@@ -82,6 +89,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val pie = drawable.firstOrNull { it.type == ChartType.PIE || it.type == ChartType.DOUGHNUT }
             when {
                 drawable.isEmpty() -> drawUnsupported(area, chart)
+                surface != null -> drawSurface(surface, area, px)
                 pie != null -> drawPie(chart, pie, area)
                 radars.isNotEmpty() -> drawRadar(chart, radars, area, px)
                 else -> Cartesian(this, chart, drawable, area, px).draw()
@@ -138,7 +146,15 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     private class LegendEntry(val label: String, val color: Int, val line: Boolean, val marker: Boolean)
 
-    private fun legendEntries(chart: Chart): List<LegendEntry> {
+    private fun legendEntries(chart: Chart, surface: Surface?, highestFirst: Boolean): List<LegendEntry> {
+        if (surface != null) {
+            val limits = surface.bands.limits
+            val entries = (0 until surface.bands.count).map { i ->
+                val label = "${format(limits[i], surface.format)}-${format(limits[i + 1], surface.format)}"
+                LegendEntry(label, surface.color(i) ?: Color.Transparent.toArgb(), surface.plot.wireframe, false)
+            }
+            return if (highestFirst) entries.reversed() else entries
+        }
         val pie = chart.plots.firstOrNull { it.type == ChartType.PIE || it.type == ChartType.DOUGHNUT }
         if (pie != null) {
             val s = pie.series.firstOrNull() ?: return emptyList()
@@ -155,10 +171,10 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         }
     }
 
-    private fun DrawScope.drawLegend(chart: Chart, pos: LegendPosition, area: Rect): Rect {
-        val entries = legendEntries(chart)
-        if (entries.isEmpty()) return area
+    private fun DrawScope.drawLegend(chart: Chart, surface: Surface?, pos: LegendPosition, area: Rect): Rect {
         val vertical = pos == LegendPosition.LEFT || pos == LegendPosition.RIGHT
+        val entries = legendEntries(chart, surface, highestFirst = vertical)
+        if (entries.isEmpty()) return area
         val maxTextW = if (vertical) area.width * 0.3f else area.width * 0.8f
         val layouts = entries.map { text(it.label, chart.legendSizePt, chart.textColor, false, maxTextW, 1) }
         val k = chart.legendSizePt / 9f
@@ -890,6 +906,203 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             }
             drawLayout(l, x, o.y + d.y * (height(l) / 2 + RADAR_GAP) - height(l) / 2)
         }
+    }
+
+    // ---------------------------------------------------------------- surface
+
+    /** A surface chart with its value axis; the legend shows the ranges of that axis too. */
+    private inner class Surface(val chart: Chart, val plot: ChartPlot, area: Rect) {
+        val view = plot.view ?: ChartView3D()
+
+        /** Seen straight from above, where values have no height. */
+        val flat = abs(view.rotX) > 89f
+        val catAx = axis(plot.categoryAxisId)
+        val valAx = axis(plot.valueAxisId)
+        val serAx = axis(plot.seriesAxisId)
+        val columns = max(plot.categories.size, plot.series.maxOf { it.values.size })
+        val scale: AxisScale
+        val format = valAx?.numberFormat?.takeIf { !valAx.sourceLinked }
+            ?: plot.series.firstNotNullOfOrNull { it.formatCode } ?: valAx?.numberFormat
+
+        init {
+            var lo = Double.POSITIVE_INFINITY
+            var hi = Double.NEGATIVE_INFINITY
+            for (s in plot.series) for (i in 0 until columns) {
+                val v = s.values.getOrNull(i) ?: 0.0
+                lo = min(lo, v)
+                hi = max(hi, v)
+            }
+            val room = area.height * 0.7f / (22f * chart.textSizePt / 9f)
+            scale = AxisScale.compute(lo, hi, valAx?.min, valAx?.max, valAx?.majorUnit, max(2, room.toInt()), headroom = false)
+        }
+
+        val bands = SurfaceBands(scale)
+
+        fun axis(id: Long?): ChartAxis? = chart.axes.firstOrNull { it.id == id }
+        fun color(band: Int): Int? = plot.bandColors.let { if (it.isEmpty()) null else it[band % it.size] }
+        fun level(v: Double): Double = scale.fraction(v).let { if (valAx?.reversed == true) 1 - it else it }
+    }
+
+    private fun DrawScope.drawSurface(s: Surface, area: Rect, px: Float) {
+        val chart = s.chart
+        val plot = s.plot
+        fun title(ax: ChartAxis?, room: Float) = ax?.takeIf { !it.deleted }?.title?.let { text(it, chart.textSizePt + 1f, chart.textColor, true, room, 2) }
+        val valTitle = if (s.flat) null else title(s.valAx, area.height)
+        val catTitle = title(s.catAx, area.width)
+        val serTitle = title(s.serAx, area.height)
+        val inner = Rect(
+            area.left + (valTitle?.let { height(it) + 3f } ?: 0f), area.top,
+            area.right - (serTitle?.let { height(it) + 3f } ?: 0f), area.bottom - (catTitle?.let { height(it) + 3f } ?: 0f),
+        )
+        if (inner.width < 10f || inner.height < 10f) return
+
+        fun labels(names: List<String>) = names.map { text(it, chart.textSizePt, chart.textColor, false, area.width * 0.25f, 1) }
+        val catLabels = if (s.catAx?.deleted == true) emptyList() else labels(List(s.columns) { plot.categories.getOrNull(it) ?: "${it + 1}" })
+        val serLabels = if (s.serAx?.deleted == true) emptyList() else labels(plot.series.map { it.name })
+        val valLabels = if (s.flat || s.valAx?.deleted == true) emptyList() else labels(s.scale.ticks.map { format(it, s.format) })
+
+        val depth = if (s.flat) 1.0 else s.view.depthPct / 100.0
+        val reverseX = s.catAx?.reversed == true
+        val reverseZ = s.serAx?.reversed == true
+        val out = DoubleArray(2)
+        lateinit var projection: SurfaceProjection
+        var box = inner
+        var scaleX = 1.0
+        var scaleY = 1.0
+        var dx = 0.0
+        var dy = 0.0
+        fun at(x: Double, y: Double, z: Double): Offset {
+            projection.project(x, y, z, out)
+            return Offset((out[0] * scaleX + dx).toFloat(), (out[1] * scaleY + dy).toFloat())
+        }
+
+        class Label(val layout: TextLayoutResult, val x: Float, val y: Float) {
+            val right get() = x + width(layout)
+            fun over(o: Label) = x < o.right && o.x < right && y < o.y + height(o.layout) * 0.8f && o.y < y + height(layout) * 0.8f
+        }
+
+        /** Labels along an edge of the box, on the side away from it; some are left out when they are too close. */
+        fun along(layouts: List<TextLayoutResult>, others: List<Label>, position: (Int) -> Offset): List<Label> {
+            if (layouts.isEmpty()) return emptyList()
+            val first = position(0)
+            val last = position(layouts.size - 1)
+            val edge = last - first
+            val length = edge.getDistance()
+            // An edge seen end-on has no room for labels.
+            if (length < 0.01f && layouts.size > 1) return others
+            var away = if (length < 0.01f) Offset(0f, 1f) else Offset(-edge.y / length, edge.x / length)
+            val middle = at(0.5, 0.5, 0.5)
+            val out1 = (first + last) / 2f - middle
+            if (away.x * out1.x + away.y * out1.y < 0) away = -away
+            val n = max(1, layouts.size - 1)
+            val stepX = abs(edge.x) / n
+            val stepY = abs(edge.y) / n
+            val step = min(
+                if (stepX < 0.01f) Float.MAX_VALUE else (layouts.maxOf { width(it) } + 4f) / stepX,
+                if (stepY < 0.01f) Float.MAX_VALUE else layouts.maxOf { height(it) } * 0.9f / stepY,
+            ).let { ceil(min(it, layouts.size.toFloat())).toInt().coerceAtLeast(1) }
+            val all = others.toMutableList()
+            for (i in layouts.indices step step) {
+                val l = layouts[i]
+                val c = position(i) + away * 4f + Offset(away.x * width(l) / 2, away.y * height(l) / 2)
+                var label = Label(l, c.x - width(l) / 2, c.y - height(l) / 2)
+                // Two edges meet at a corner of the box, where their labels go side by side.
+                all.firstOrNull { label.over(it) }?.let { label = Label(l, if (away.x < 0) it.x - width(l) - 4f else it.right + 4f, label.y) }
+                if (all.none { label.over(it) }) all.add(label)
+            }
+            return all
+        }
+
+        fun part(i: Int, n: Int, reversed: Boolean): Double {
+            val f = if (n > 1) i.toDouble() / (n - 1) else 0.5
+            return if (reversed) 1 - f else f
+        }
+
+        var placed = emptyList<Label>()
+        // Fit the box, see how far its labels stick out, and make room for them.
+        repeat(4) {
+            val high = s.view.heightPct?.let { it / 100.0 } ?: SurfaceProjection.heightFor(s.view, depth, box.width, box.height)
+            projection = SurfaceProjection(s.view, high, depth)
+            var x0 = Double.MAX_VALUE
+            var x1 = -Double.MAX_VALUE
+            var y0 = Double.MAX_VALUE
+            var y1 = -Double.MAX_VALUE
+            for (c in 0 until 8) {
+                projection.project((c and 1).toDouble(), (c shr 1 and 1).toDouble(), (c shr 2).toDouble(), out)
+                x0 = min(x0, out[0])
+                x1 = max(x1, out[0])
+                y0 = min(y0, out[1])
+                y1 = max(y1, out[1])
+            }
+            scaleX = box.width / (x1 - x0)
+            scaleY = box.height / (y1 - y0)
+            // From above the chart fills its space like any flat one.
+            if (!s.flat || s.view.rotY % 180f != 0f) {
+                scaleX = min(scaleX, scaleY)
+                scaleY = scaleX
+            }
+            dx = box.center.x - (x0 + x1) / 2 * scaleX
+            dy = box.center.y - (y0 + y1) / 2 * scaleY
+
+            val nearX = projection.nearX
+            val nearZ = projection.nearZ
+            // Values stand at the left end of the walls.
+            val valuesFront = at(1 - nearX, 0.5, nearZ).x <= at(nearX, 0.5, 1 - nearZ).x
+            // From below, the far edges of the floor are the lower ones.
+            val below = s.view.rotX < 0
+            val labelZ = if (below) 1 - nearZ else nearZ
+            val labelX = if (below) 1 - nearX else nearX
+            placed = along(catLabels, emptyList()) { at(part(it, catLabels.size, reverseX), 0.0, labelZ) }
+            placed = along(serLabels, placed) { at(labelX, 0.0, part(it, serLabels.size, reverseZ)) }
+            placed = along(valLabels, placed) { i ->
+                val y = s.level(s.scale.ticks[i])
+                if (valuesFront) at(1 - nearX, y, nearZ) else at(nearX, y, 1 - nearZ)
+            }
+            if (it < 3 && placed.isNotEmpty()) {
+                fun over(v: Float) = max(0f, v)
+                val next = Rect(
+                    box.left + over(inner.left - placed.minOf { l -> l.x }),
+                    box.top + over(inner.top - placed.minOf { l -> l.y }),
+                    box.right - over(placed.maxOf { l -> l.x + width(l.layout) } - inner.right),
+                    box.bottom - over(placed.maxOf { l -> l.y + height(l.layout) } - inner.bottom),
+                )
+                if (next.width > inner.width * 0.3f && next.height > inner.height * 0.3f) box = next
+            }
+        }
+
+        // The walls behind the surface.
+        val lineW = max(0.75f, px)
+        val farX = 1 - projection.nearX
+        val farZ = 1 - projection.nearZ
+        val nearX = projection.nearX
+        val nearZ = projection.nearZ
+        fun line(a: Offset, b: Offset) = drawLine(Color(GRID), a, b, lineW)
+        fun around(y: Double) {
+            line(at(farX, y, nearZ), at(farX, y, farZ))
+            line(at(farX, y, farZ), at(nearX, y, farZ))
+        }
+        if (!s.flat) {
+            if (s.valAx?.majorGridlines != false) for (t in s.scale.ticks) around(s.level(t))
+            around(0.0)
+            around(1.0)
+            for ((x, z) in listOf(farX to nearZ, farX to farZ, nearX to farZ)) line(at(x, 0.0, z), at(x, 1.0, z))
+        }
+        line(at(farX, 0.0, nearZ), at(nearX, 0.0, nearZ))
+        line(at(nearX, 0.0, nearZ), at(nearX, 0.0, farZ))
+        if (s.flat) around(0.0)
+
+        // The picture has some room for lines at its edges.
+        val left = box.left - 2f
+        val top = box.top - 2f
+        val place = SurfaceRenderer.Placement(
+            projection, scaleX, scaleY, dx - left, dy - top, box.width + 4f, box.height + 4f, s.flat, reverseX, reverseZ, s::level,
+        )
+        surfaces.draw(drawContext.canvas.nativeCanvas, plot, s.bands, place, left, top, px)
+
+        for (l in placed) drawLayout(l.layout, l.x, l.y)
+        valTitle?.let { drawVertical(it, area.left + height(it) / 2, box.center.y) }
+        serTitle?.let { drawVertical(it, area.right - height(it) / 2, box.center.y) }
+        catTitle?.let { drawLayout(it, box.center.x - width(it) / 2, area.bottom - height(it)) }
     }
 
     /** Adds a polyline, or for smoothed series a Catmull-Rom curve through the points. */

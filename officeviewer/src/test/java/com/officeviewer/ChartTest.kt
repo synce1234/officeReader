@@ -4,11 +4,16 @@ import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.AxisScale
 import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.chart.SurfaceBands
+import com.officeviewer.internal.chart.SurfaceGeometry
+import com.officeviewer.internal.chart.SurfaceGrid
+import com.officeviewer.internal.chart.SurfaceProjection
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartElement
 import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartType
+import com.officeviewer.model.ChartView3D
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
 import com.officeviewer.model.Presentation
@@ -16,12 +21,15 @@ import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.Workbook
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.abs
+import kotlin.random.Random
 
 class ChartTest {
     private fun resource(name: String): File = File(javaClass.classLoader!!.getResource(name)!!.toURI())
@@ -292,5 +300,111 @@ class ChartTest {
         assertEquals(listOf(listOf(ChartType.RADAR, ChartType.BUBBLE), listOf(ChartType.RADAR, ChartType.RADAR)), onSlides.map { l -> l.map { it.type } })
         assertTrue(onSlides[0][0].filled && onSlides[0][1].showNegativeBubbles)
         assertEquals(listOf(true, false), onSlides[1].map { p -> p.series.all { it.showMarkers } })
+    }
+
+    @Test
+    fun surfaceBandsFollowTheValueAxis() {
+        val bands = SurfaceBands(AxisScale(-20.0, 60.0, 20.0))
+        assertEquals(listOf(-20.0, 0.0, 20.0, 40.0, 60.0), bands.limits.toList())
+        assertEquals(listOf(0, 1, 2, 3, 3), listOf(-20.0, 0.0, 39.9, 40.0, 60.0).map { bands.of(it) })
+        assertEquals(1..2, bands.between(0.0, 40.0))
+        // Level ground on a limit shows in one band only.
+        assertEquals(1..1, bands.between(0.0, 0.0))
+        assertEquals(0..0, bands.between(-5.0, 0.0))
+        // A fixed maximum between two gridlines ends the last band.
+        assertEquals(listOf(0.0, 20.0, 40.0, 50.0), SurfaceBands(AxisScale(0.0, 50.0, 20.0)).limits.toList())
+        assertEquals(60.0, AxisScale.compute(0.0, 60.0, maxTicks = 6, headroom = false).max, 0.0)
+    }
+
+    @Test
+    fun surfaceBandsCoverATriangleExactly() {
+        fun area(p: DoubleArray, n: Int) = abs((0 until n).sumOf { val j = (it + 1) % n; p[it * 3] * p[j * 3 + 1] - p[j * 3] * p[it * 3 + 1] }) / 2
+        val random = Random(7)
+        val bands = SurfaceBands(AxisScale(0.0, 100.0, 10.0))
+        repeat(500) {
+            val t = DoubleArray(9) { random.nextDouble() * 100 }
+            val v = listOf(t[2], t[5], t[8])
+            val tmp = DoubleArray(24)
+            val out = DoubleArray(24)
+            val sum = bands.between(v.min(), v.max()).sumOf { b ->
+                val n = SurfaceGeometry.clip(t, 3, bands.limits[b], bands.limits[b + 1], tmp, out)
+                for (i in 0 until n) assertTrue(out[i * 3 + 2] in bands.limits[b] - 1e-9..bands.limits[b + 1] + 1e-9)
+                area(out, n)
+            }
+            assertEquals(area(t, 3), sum, 1e-6)
+        }
+    }
+
+    @Test
+    fun surfaceProjection() {
+        fun at(p: SurfaceProjection, x: Double, y: Double, z: Double) = DoubleArray(2).also { p.project(x, y, z, it) }
+        // From above: categories left to right, the first series at the bottom, values without height.
+        val top = SurfaceProjection(ChartView3D(90f, 0f, 0f), 1.0, 1.0)
+        assertArrayEquals(doubleArrayOf(-0.5, 0.5), at(top, 0.0, 0.0, 0.0), 1e-9)
+        assertArrayEquals(doubleArrayOf(0.5, -0.5), at(top, 1.0, 1.0, 1.0), 1e-9)
+        // Office's usual view: from the front, right and above.
+        val usual = SurfaceProjection(ChartView3D(), 0.6, 1.0)
+        assertTrue(usual.nearX == 1.0 && usual.nearZ == 0.0 && usual.eyeX > 1 && usual.eyeZ < 0)
+        assertTrue(at(usual, 0.5, 0.0, 1.0)[0] > at(usual, 0.5, 0.0, 0.0)[0])
+        assertTrue(at(usual, 0.5, 0.0, 1.0)[1] < at(usual, 0.5, 0.0, 0.0)[1])
+        // With perspective the far side looks smaller.
+        fun width(z: Double) = at(usual, 1.0, 0.5, z)[0] - at(usual, 0.0, 0.5, z)[0]
+        assertTrue(width(1.0) < width(0.0))
+        val behind = SurfaceProjection(ChartView3D(15f, 200f), 0.6, 1.0)
+        assertTrue(behind.nearX == 0.0 && behind.nearZ == 1.0)
+    }
+
+    @Test
+    fun surfaceCellsAreDrawnBackToFront() {
+        assertEquals(listOf(3, 2, 1, 0), SurfaceGeometry.backToFront(4, -5.0, false))
+        assertEquals(listOf(0, 1, 2, 3), SurfaceGeometry.backToFront(4, 5.0, false))
+        assertEquals(listOf(0, 1, 2, 3), SurfaceGeometry.backToFront(4, -5.0, true))
+        // Seen from the middle, both ends come first.
+        assertEquals(setOf(1, 2), SurfaceGeometry.backToFront(4, 0.5, false).takeLast(2).toSet())
+    }
+
+    @Test
+    fun largeSurfacesAreThinnedOut() {
+        val grid = SurfaceGrid(List(500) { r -> List(3) { c -> if (r == 499 && c == 1) null else r * 10.0 + c } }, 3, 100)
+        assertEquals(100, grid.rows)
+        assertEquals(3, grid.columns)
+        assertEquals(2.0, grid.value(0, 2), 0.0)
+        assertEquals(4992.0, grid.value(99, 2), 0.0)
+        assertEquals(0.0, grid.value(99, 1), 0.0)
+        assertEquals(2, SurfaceGrid(listOf(listOf(1.0)), 1, 100).rows)
+    }
+
+    @Test
+    fun readsSurfaceChartsFromFiles() {
+        val sheet = (OfficeReader.read(resource("surface.xlsx")) as Workbook).sheets[0]
+        val (solid, contour) = sheet.charts.map { it.chart.plots.single() }
+        assertEquals(ChartType.SURFACE, solid.type)
+        assertEquals(12, solid.series.size)
+        assertEquals(15, solid.categories.size)
+        assertEquals(listOf(15f, 20f, 15f), solid.view!!.let { listOf(it.rotX, it.rotY, it.fieldOfView) })
+        assertEquals(listOf(90f, 0f, 0f), contour.view!!.let { listOf(it.rotX, it.rotY, it.fieldOfView) })
+        assertEquals(3L, solid.seriesAxisId)
+        assertEquals(3, sheet.charts[0].chart.axes.size)
+
+        val doc = OfficeReader.read(resource("surface.docx")) as WordDocument
+        val (formatted, wire) = doc.blocks.filterIsInstance<WordParagraph>().flatMap { it.inlines }.filterIsInstance<WordInline.ChartObject>().map { it.chart.plots.single() }
+        assertEquals(0xFFFF0000.toInt(), formatted.bandColors[1])
+        assertEquals(mapOf(1 to 0xFF000000.toInt()), formatted.bandLines)
+        assertEquals(solid.bandColors[0], formatted.bandColors[0])
+        assertTrue(wire.wireframe && !formatted.wireframe)
+
+        val slides = (OfficeReader.read(resource("surface.pptx")) as Presentation).slides
+        val onSlides = slides.flatMap { it.elements }.filterIsInstance<ChartElement>().map { it.chart.plots.single() }
+        assertEquals(List(4) { ChartType.SURFACE }, onSlides.map { it.type })
+        assertEquals(listOf(90f, 35f, -20f, 0f), onSlides.map { it.view!!.rotX })
+    }
+
+    @Test
+    fun surfaceViewDefaults() {
+        fun view(name: String) = parse("<c:$name>${ser(0, "A", listOf("x", "y"), listOf(1.0, 2.0))}</c:$name>").plots.single().view!!
+        assertEquals(90f, view("surfaceChart").rotX, 0f)
+        assertEquals(0f, view("surfaceChart").fieldOfView, 0f)
+        assertEquals(15f, view("surface3DChart").rotX, 0f)
+        assertNull(view("surface3DChart").heightPct)
     }
 }

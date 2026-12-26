@@ -28,7 +28,8 @@ internal class AxisScale(val min: Double, val max: Double, val unit: Double) {
     companion object {
         /**
          * Picks bounds and a major unit for data between [dataMin] and [dataMax]. Bounds and unit the
-         * file fixes win. [maxTicks] is how many gridlines fit in the space available.
+         * file fixes win. [maxTicks] is how many gridlines fit in the space available. Only flat charts
+         * leave [headroom] past the data.
          */
         fun compute(
             dataMin: Double,
@@ -37,6 +38,7 @@ internal class AxisScale(val min: Double, val max: Double, val unit: Double) {
             fixedMax: Double? = null,
             fixedUnit: Double? = null,
             maxTicks: Int = 10,
+            headroom: Boolean = true,
         ): AxisScale {
             var lo = if (dataMin.isFinite()) dataMin else 0.0
             var hi = if (dataMax.isFinite()) dataMax else 1.0
@@ -51,9 +53,10 @@ internal class AxisScale(val min: Double, val max: Double, val unit: Double) {
             val range = hi - lo
             val unit = fixedUnit?.takeIf { it > 0 && range / it <= 1000 }
                 ?: niceUnit(range / maxTicks.coerceIn(2, 10))
+            val room = if (headroom) range * 0.05 else 0.0
             // Headroom: 5% of the range past the data, then out to the next gridline.
-            val min = fixedMin ?: if (lo == 0.0) 0.0 else floor((lo - (if (lo < 0) range * 0.05 else 0.0)) / unit) * unit
-            var mx = fixedMax ?: if (hi == 0.0) 0.0 else ceil((hi + (if (hi > 0) range * 0.05 else 0.0)) / unit) * unit
+            val min = fixedMin ?: if (lo == 0.0) 0.0 else floor((lo - (if (lo < 0) room else 0.0)) / unit) * unit
+            var mx = fixedMax ?: if (hi == 0.0) 0.0 else ceil((hi + (if (hi > 0) room else 0.0)) / unit - 1e-9) * unit
             if (mx <= min) mx = min + unit
             return AxisScale(min, mx, unit)
         }

@@ -30,7 +30,7 @@ class Chart(
 
 class ChartTitle(val text: String, val sizePt: Float = 14f, val bold: Boolean = false, val color: Int = Chart.TEXT_GRAY)
 
-enum class ChartType { BAR, LINE, AREA, PIE, DOUGHNUT, SCATTER, RADAR, BUBBLE, UNSUPPORTED;
+enum class ChartType { BAR, LINE, AREA, PIE, DOUGHNUT, SCATTER, RADAR, BUBBLE, SURFACE, UNSUPPORTED;
 
     /** Points are placed by an X and a Y value instead of by category. */
     val isXY: Boolean get() = this == SCATTER || this == BUBBLE
@@ -64,8 +64,31 @@ class ChartPlot(
     /** Axis ids: categories (X values for scatter and bubble charts) and values. */
     val categoryAxisId: Long? = null,
     val valueAxisId: Long? = null,
+    /** For [ChartType.SURFACE]: only lines are drawn, without fill. */
+    val wireframe: Boolean = false,
+    /** For [ChartType.SURFACE]: color of each value range from the lowest on, starting over after the last; null for none. */
+    val bandColors: List<Int?> = emptyList(),
+    /** For [ChartType.SURFACE]: lines around the cells, for the value ranges that have them. */
+    val bandLines: Map<Int, Int> = emptyMap(),
+    /** For [ChartType.SURFACE]: axis id of the series, which lie behind each other. */
+    val seriesAxisId: Long? = null,
+    val view: ChartView3D? = null,
     /** For [ChartType.UNSUPPORTED]: the chart element's name, such as "radarChart". */
     val sourceName: String? = null,
+)
+
+/** The side a 3-D chart is seen from. Angles are in degrees. */
+class ChartView3D(
+    /** How far from above; 90 looks straight down. */
+    val rotX: Float = 15f,
+    /** Turn around the vertical axis; larger angles show more of the chart's right side. */
+    val rotY: Float = 20f,
+    /** Angle the chart is seen in; 0 for no perspective. */
+    val fieldOfView: Float = 15f,
+    /** Height in percent of the width; null to fit the space there is. */
+    val heightPct: Float? = null,
+    /** Depth in percent of the width. */
+    val depthPct: Float = 100f,
 )
 
 class ChartSeries(
@@ -108,7 +131,7 @@ enum class AxisPosition { LEFT, RIGHT, TOP, BOTTOM }
 
 class ChartAxis(
     val id: Long,
-    /** False for category and date axes. */
+    /** False for category, date and series axes. */
     val isValue: Boolean,
     val position: AxisPosition,
     val deleted: Boolean = false,
