@@ -635,6 +635,7 @@ internal class XlsxEditSession(
         private val sheets = HashMap<String, Int>().apply { baseSheets.forEachIndexed { i, s -> putIfAbsentCompat(s.name.lowercase(), i) } }
         private val names = HashMap<Pair<String, Int>, Int>().apply { parsed.names.forEachIndexed { i, n -> putIfAbsentCompat(n.name.lowercase() to n.sheet, i) } }
 
+        override val hasTables get() = tableRanges.any { it.isNotEmpty() }
         override fun sheet(name: String) = sheets[name.lowercase()] ?: -1
         override fun name(name: String, sheet: Int): String? {
             val lower = name.lowercase()
@@ -707,7 +708,7 @@ internal class XlsxEditSession(
                 ) seeds.add(longArrayOf(e.sheet.toLong(), e.row.toLong(), e.col.toLong()))
             }
         }
-        val run = FormulaRun(cells, nowSerial(parsed.date1904), parsed.date1904)
+        val run = FormulaRun(cells, nowSerial(parsed.date1904), parsed.date1904, scope, graph::settle)
         fun put(e: FormulaGraph.Entry, value: Any) {
             computed[e.sheet][idKey(rowOrders[e.sheet][e.row], e.col)] = value
             changed.add(e.sheet)

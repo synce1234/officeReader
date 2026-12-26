@@ -136,6 +136,18 @@ class FormulaTest {
         "INDEX(A1:C5,2,3)" to "2.5", "INDEX(A1:A5,9)" to "#REF!", "SUM(INDEX(A1:C5,0,2))" to "150", "INDEX(B1:B5,MATCH(\"Cam\",A1:A5,0))" to "20",
         "LOOKUP(25,B1:B5,C1:C5)" to "2.5", "LOOKUP(2,1/(A1:A5=\"táo\"),B1:B5)" to "50", "XLOOKUP(\"Cam\",A1:A5,C1:C5)" to "2.5", "XLOOKUP(\"x\",A1:A5,C1:C5,\"không có\")" to "không có",
         "XLOOKUP(35,B1:B5,C1:C5,,-1)" to "3.5", "XLOOKUP(\"táo\",A1:A5,B1:B5,,0,-1)" to "50", "CHOOSE(2,\"a\",\"b\")" to "b", "ROWS(A1:C5)" to "5", "COLUMNS(A1:C5)" to "3", "COLUMN(C1)" to "3", "ROW(A7)" to "7",
+        "SUMPRODUCT(ROW(A2:A4))" to "9", "SUMPRODUCT(COLUMN(B1:D1)*1)" to "9",
+        // References found while working out; compared with Apache POI, which differs for heights below zero and arrays
+        "OFFSET(A1,1,1)" to "20", "OFFSET(A1,1.9,1)" to "20", "SUM(OFFSET(B1,0,0,3,1))" to "60", "SUM(OFFSET(B1:B2,1,1))" to "6", "SUM(OFFSET(B5,0,0,-3,1))" to "120", "SUM(OFFSET(B5,0,1,-2,-2))" to "100",
+        "SUM(OFFSET(B1,,,2))" to "30", "OFFSET(A1,-1,0)" to "#REF!", "OFFSET(B1,0,0,0,1)" to "#REF!", "OFFSET(5,1,1)" to "#VALUE!", "OFFSET(A1,\"x\",0)" to "#VALUE!", "OFFSET(A1,F1,0)" to "#N/A",
+        "ROWS(OFFSET(A1:C5,2,0))" to "5", "SUM(OFFSET(OFFSET(B1,1,0),1,0,2,1))" to "70", "SUM(OFFSET(B1,0,0,COUNT(B1:B9),1))" to "150", "VLOOKUP(\"cam\",OFFSET(A1,0,0,5,3),3,FALSE)" to "2.5",
+        "SUMIF(OFFSET(A1,0,0,5,1),\"táo\",B1)" to "60", "SUMIF(A1:A5,\"táo\",OFFSET(A1,0,1))" to "60", "MATCH(30,OFFSET(B1,0,0,5,1),0)" to "3", "INDEX(OFFSET(A1,0,0,5,3),2,2)" to "20",
+        "INDIRECT(\"B2\")" to "20", "INDIRECT(\"\$B\$\"&2+1)" to "30", "SUM(INDIRECT(\"B1:B3\"))" to "60", "SUM(INDIRECT(\"b:b\"))" to "150", "SUM(INDIRECT(\"2:2\"))" to "45400.5", "INDIRECT(\"'Dữ liệu'!C1\")" to "1.5",
+        "INDIRECT(\"Khongco!A1\")" to "#REF!", "INDIRECT(\"\")" to "#REF!", "INDIRECT(\"A1+1\")" to "#REF!", "INDIRECT(\"5\")" to "#REF!", "INDIRECT(\"XFE1\")" to "#REF!", "INDIRECT(\"khongten\")" to "#REF!", "INDIRECT(F1)" to "#N/A",
+        "IFERROR(INDIRECT(\"#REF!\"),\"lỗi\")" to "lỗi", "VLOOKUP(\"cam\",INDIRECT(\"A1:C5\"),2,0)" to "20", "COUNTIF(INDIRECT(\"A1:A5\"),\"táo*\")" to "3", "SUMPRODUCT(INDIRECT(\"B1:B3\")*INDIRECT(\"C1:C3\"))" to "170",
+        "INDIRECT(\"R2C2\",FALSE)" to "20", "INDIRECT(\"r2c2\",0)" to "20", "SUM(INDIRECT(\"R1C2:R3C2\",FALSE))" to "60", "SUM(INDIRECT(\"C2\",FALSE))" to "150", "INDIRECT(\"RC[-1000]\",FALSE)" to "#REF!",
+        "INDIRECT(\"'Dữ liệu'!R3C\"&3,FALSE)" to "3.5", "INDIRECT(\"B2\",FALSE)" to "#REF!", "INDIRECT(\"R2C2\")" to "#REF!", "INDIRECT(\"R1C1:R2\",FALSE)" to "#REF!", "ROW(INDIRECT(\"R[3]C\",FALSE))-ROW()" to "3",
+        "SUMPRODUCT(ROW(INDIRECT(\"1:\"&4)))" to "10", "SUM(B1:OFFSET(B1,2,0))" to "60", "SUM(B2:INDEX(B:B,4))" to "90", "SUM(INDEX(B:B,2):INDEX(C:C,3))" to "56", "SUM(INDIRECT(\"B4\"):B5)" to "90", "SUM(OFFSET(B1,1,0):C3)" to "56",
         // Logic
         "IF(B1>5,\"có\",\"không\")" to "có", "IF(B1>50,1)" to "FALSE", "IF(FALSE,1/0,2)" to "2", "IF(\"x\",1,2)" to "#VALUE!", "IFERROR(1/0,\"lỗi\")" to "lỗi", "IFNA(F1,0)" to "0", "IFNA(1/0,0)" to "#DIV/0!",
         "IFS(B1>50,\"a\",B1>5,\"b\")" to "b", "IFS(FALSE,1)" to "#N/A", "SWITCH(2,1,\"a\",2,\"b\",\"c\")" to "b", "SWITCH(9,1,\"a\",\"c\")" to "c", "AND(B1>5,C1>5)" to "FALSE", "OR(B1>5,C1>5)" to "TRUE",
@@ -206,6 +218,121 @@ class FormulaTest {
         state.set("C1", "=B1")
         state.set("B1", "7")
         assertEquals(listOf("7", "14", "21", "14", "21", "15"), listOf("C1", "D1", "E1", "C2", "D2", "D3").map { state.show(it) })
+    }
+
+    @Test
+    fun referencesFoundWhileWorkingOut() {
+        val state = open(
+            book(
+                TestSheet(
+                    "S", false, "A1" to "1", "B1" to "=A1*10|10", "C1" to "=INDIRECT(\"B\"&D1)|0", "D1" to "2", "E1" to "=C1+1|0", "F1" to "=INDIRECT(\"'\"&F2&\"'!A1\")|0",
+                    "A2" to "2", "B2" to "=A2*10|20", "C2" to "=SUM(OFFSET(\$B\$1,0,0,D1,1))|0", "F2" to "Tháng 1", "A3" to "3", "B3" to "=E3*10|30", "E3" to "=A3|3",
+                    "G1" to "=INDIRECT(\"gia\")|0", "G2" to "=SUM(INDIRECT(\"cot\"))|0", "G3" to "=INDIRECT(\"dong\")|0",
+                ),
+                TestSheet("Tháng 1", false, "A1" to "=S!A1+100|101"), TestSheet("Tháng 2", false, "A1" to "200"),
+                names = "<definedName name=\"gia\">S!\$A\$2</definedName><definedName name=\"cot\">S!\$A\$1:\$A\$3</definedName><definedName name=\"dong\">OFFSET(S!\$A\$1,1,0)</definedName>",
+            ),
+        )
+        fun show(vararg refs: String) = refs.map { state.show(it) }
+        // What they read is itself still to be worked out, by way of other cells.
+        state.set("A2", "5")
+        assertEquals(listOf("50", "51", "60", "101", "5", "9", "#REF!"), show("C1", "E1", "C2", "F1", "G1", "G2", "G3"))
+        // They turn to other cells.
+        state.set("D1", "3")
+        assertEquals(listOf("30", "31", "90"), show("C1", "E1", "C2"))
+        state.set("A3", "4")
+        assertEquals(listOf("40", "41", "100"), show("C1", "E1", "C2"))
+        state.set("F2", "Tháng 2")
+        assertEquals("200", state.show("F1"))
+        state.set("F2", "Tháng 3")
+        assertEquals("#REF!", state.show("F1"))
+        // OFFSET's reference moves with a new row, but not INDIRECT's text.
+        state.insertRow(0, 1)
+        assertEquals("=INDIRECT(\"B\"&D1)", state.raw("C1"))
+        assertEquals(listOf("50", "60"), show("C1", "C3"))
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "C1"), "<v>50</v>" in cellXml(saved, 0, "C1"))
+    }
+
+    @Test
+    fun circlesFormedByFoundReferences() {
+        val state = open(book(TestSheet("S", false, "A1" to "1", "B1" to "9", "C1" to "=INDIRECT(D1)|9", "D1" to "B1", "E1" to "=C1+1|10", "F1" to "=E1+1|11", "G1" to "=A1+1|2")))
+        state.set("D1", "E1")
+        assertEquals(listOf("#REF!", "#REF!", "#REF!"), listOf("C1", "E1", "F1").map { state.show(it) })
+        state.set("D1", "C1")
+        assertEquals("#REF!", state.show("C1"))
+        state.set("D1", "B1")
+        assertEquals(listOf("9", "10", "11"), listOf("C1", "E1", "F1").map { state.show(it) })
+        // Two that only find out about each other, and one that reads all.
+        state.set("A5", "=SUM(OFFSET(A5,1,0,2,1))")
+        state.set("A6", "=SUM(OFFSET(A6,-1,0,1,1))")
+        state.set("A8", "=SUM(OFFSET(A1,0,0,3,1))")
+        assertEquals(listOf("#REF!", "#REF!", "1"), listOf("A5", "A6", "A8").map { state.show(it) })
+        state.set("A6", "4")
+        assertEquals("4", state.show("A5"))
+        // A total of the cells above it starts from its own cell or column.
+        state.set("B2", "1")
+        state.set("B3", "=SUM(B1:OFFSET(B3,-1,0))")
+        state.set("B4", "=SUM(B1:INDEX(B:B,ROW()-1))")
+        assertEquals(listOf("10", "20"), listOf("B3", "B4").map { state.show(it) })
+        state.set("A9", "=ROW(INDIRECT(\"A9\"))")
+        assertEquals("9", state.show("A9"))
+    }
+
+    /** Formulas whose references are found while working out give what the same ones with plain references do. */
+    @Test
+    fun foundReferencesAgreeWithPlainOnes() {
+        val random = kotlin.random.Random(5)
+        var circles = 0
+        repeat(40) { round ->
+            val n = 40
+            fun formula(i: Int): Pair<String, String> {
+                if (i == 1) return "7" to "7"
+                val a = if (round % 4 == 0) 1 + random.nextInt(n) else 1 + random.nextInt(i - 1)
+                val b = if (round % 4 == 0) 1 + random.nextInt(n) else 1 + random.nextInt(i - 1)
+                val (lo, hi) = minOf(a, b) to maxOf(a, b)
+                return when (random.nextInt(6)) {
+                    0 -> "=A$a+1" to "=INDIRECT(\"A\"&$a)+1"
+                    1 -> "=A$a+1" to "=OFFSET(A$i,${a - i},0)+1"
+                    2 -> "=SUM(A$lo:A$hi)" to "=SUM(OFFSET(\$A\$1,${lo - 1},0,${hi - lo + 1},1))"
+                    3 -> "=MAX(A$lo:A$hi)-A$a" to "=MAX(INDIRECT(\"R${lo}C1:R${hi}C1\",FALSE))-A$a"
+                    4 -> "=A$a-A$b" to "=A$a-A$b"
+                    else -> "${random.nextInt(100)}".let { it to it }
+                }
+            }
+            val start = (1..n).map { formula(it) }
+            fun cells(which: (Pair<String, String>) -> String) = start.mapIndexed { i, f -> "A${i + 1}" to which(f).let { if (it[0] == '=') "$it|0" else it } }.toTypedArray()
+            val plain = open(book(TestSheet("S", false, *cells { it.first })))
+            val found = open(book(TestSheet("S", false, *cells { it.second })))
+            // All of them first, for the file's values mean nothing.
+            start.forEachIndexed { i, f ->
+                plain.set("A${i + 1}", f.first + if (f.first[0] == '=') "+0" else "")
+                found.set("A${i + 1}", f.second + if (f.first[0] == '=') "+0" else "")
+            }
+            repeat(15) {
+                val i = 1 + random.nextInt(n)
+                val f = formula(i)
+                plain.set("A$i", f.first)
+                found.set("A$i", f.second)
+                val expected = (1..n).map { plain.show("A$it") }
+                if ("#REF!" in expected) circles++
+                assertEquals("round $round", expected, (1..n).map { found.show("A$it") })
+            }
+        }
+        assertTrue("$circles with circles", circles in 30..150)
+    }
+
+    @Test
+    fun manyFoundReferences() {
+        val n = 5_000
+        val cells = arrayOf("A1" to "1", "B1" to "x") + (2..n).map { "A$it" to "=A${it - 1}+1|0" } +
+            (1..n).flatMap { listOf("C$it" to "=VLOOKUP(A$it,INDIRECT(\"A:B\"),1,FALSE)|0", "D$it" to "=OFFSET(A$it,0,2)|0", "E$it" to "=SUM(OFFSET(A$it,0,0,3,1))|0") }
+        val state = open(book(TestSheet("S", false, *cells.sortedBy { it.first.drop(1).toInt() }.toTypedArray())))
+        val times = (2..5).map { v -> System.nanoTime().let { t -> state.set("A1", "$v"); (System.nanoTime() - t) / 1_000_000 } }
+        println("${3 * n} formulas with references to find: $times ms")
+        assertEquals(listOf("${n + 4}", "${n + 4}"), listOf("C$n", "D$n").map { state.show(it) })
+        assertEquals("18", state.show("E1"))
+        assertTrue("$times ms", times.max() < 10_000)
     }
 
     @Test

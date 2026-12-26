@@ -1,6 +1,7 @@
 package com.officeviewer.internal.formula
 
 import com.officeviewer.internal.NumberFormatter
+import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.formula.FormulaError.DIV0
 import com.officeviewer.internal.formula.FormulaError.NA
 import com.officeviewer.internal.formula.FormulaError.NUM
@@ -55,7 +56,7 @@ internal object FormulaFunctions {
         "COUNTIF" to 2..2, "COUNTIFS" to 2..MANY, "SUMIF" to 2..3, "SUMIFS" to 3..MANY, "AVERAGEIF" to 2..3, "AVERAGEIFS" to 3..MANY,
         "MAXIFS" to 3..MANY, "MINIFS" to 3..MANY,
         "VLOOKUP" to 3..4, "HLOOKUP" to 3..4, "LOOKUP" to 2..3, "XLOOKUP" to 3..6, "INDEX" to 2..3, "MATCH" to 2..3,
-        "ROW" to 0..1, "COLUMN" to 0..1, "ROWS" to 1..1, "COLUMNS" to 1..1,
+        "OFFSET" to 3..5, "INDIRECT" to 1..2, "ROW" to 0..1, "COLUMN" to 0..1, "ROWS" to 1..1, "COLUMNS" to 1..1,
         "CONCAT" to 1..MANY, "CONCATENATE" to 1..MANY, "TEXTJOIN" to 3..MANY, "NETWORKDAYS" to 2..3, "WORKDAY" to 2..3,
     )
 
@@ -64,7 +65,7 @@ internal object FormulaFunctions {
 
     /** Excel's other functions, to tell them from words that are none. */
     val NOT_SUPPORTED: Set<String> = (
-        "OFFSET INDIRECT ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS TRANSPOSE FILTER SORT SORTBY " +
+        "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS TRANSPOSE FILTER SORT SORTBY " +
             "UNIQUE SEQUENCE RANDARRAY LET LAMBDA MAP REDUCE SCAN BYROW BYCOL MAKEARRAY XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
             "FORECAST FORECAST.LINEAR SLOPE INTERCEPT CORREL RSQ PEARSON COVAR COVARIANCE.P COVARIANCE.S PERCENTILE PERCENTILE.INC PERCENTILE.EXC " +
             "QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTRANK MODE MODE.SNGL MODE.MULT AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA AVEDEV DEVSQ " +
@@ -309,6 +310,15 @@ internal object FormulaFunctions {
         }
         private fun cells(i: Int): AreaGrid = Values.checked(raw(i)) as? AreaGrid ?: throw Fail(VALUE)
 
+        /** A single value for a function that would give a reference for each of several. */
+        private fun one(i: Int): Any? {
+            val x = raw(i)
+            if (at.arrays && x is Grid && (x.rows > 1 || x.cols > 1)) throw NoValue()
+            return Values.checked(Values.scalar(x, at))
+        }
+
+        private fun omitted(i: Int) = i >= args.size || (args[i] as? Formula.Constant)?.let { it.value == null } == true
+
         /** Works with whole ranges in the arguments, as few functions do. */
         private inline fun <T> arrays(block: () -> T): T {
             val before = at.arrays
@@ -398,7 +408,7 @@ internal object FormulaFunctions {
                 matching(0) { _, _, times -> k += times }
                 k.toDouble()
             }
-            "SUMIF", "AVERAGEIF" -> summed(if (args.size > 2) cells(2) else cells(0), 0, 2, name)
+            "SUMIF", "AVERAGEIF" -> summed(if (args.size > 2) like(cells(2), cells(0)) else cells(0), 0, 2, name)
             "SUMIFS", "AVERAGEIFS", "MAXIFS", "MINIFS" -> summed(cells(0), 1, args.size, name)
 
             "VLOOKUP", "HLOOKUP" -> {
@@ -432,10 +442,17 @@ internal object FormulaFunctions {
             }
             "XLOOKUP" -> xlookup()
             "INDEX" -> index()
+            "OFFSET" -> offset()
+            "INDIRECT" -> {
+                val text = Values.text(one(0))
+                at.run.found(if (args.size < 2 || Values.truth(one(1))) FormulaParser.reference(text, at) else FormulaParser.referenceR1C1(text, at))
+            }
             "ROW", "COLUMN" -> {
                 val a = if (args.isEmpty()) null else cells(0).area
-                if (a != null && !a.single && at.arrays) throw NoValue()
-                if (name == "ROW") (a?.r0 ?: at.row) + 1.0 else (a?.c0 ?: at.col) + 1.0
+                if (a != null && !a.single && at.arrays) {
+                    if (name == "ROW") (a.r1 - a.r0 + 1).let { n -> ArrayGrid(n, 1, n, 1, Array(n) { a.r0 + it + 1.0 }) }
+                    else (a.c1 - a.c0 + 1).let { n -> ArrayGrid(1, n, 1, n, Array(n) { a.c0 + it + 1.0 }) }
+                } else if (name == "ROW") (a?.r0 ?: at.row) + 1.0 else (a?.c0 ?: at.col) + 1.0
             }
             "ROWS" -> grid(0).rows.toDouble()
             "COLUMNS" -> grid(0).cols.toDouble()
@@ -643,6 +660,29 @@ internal object FormulaFunctions {
             if (!down && r.rows == 1) return r.get(0, i)
             if (r !is AreaGrid) throw NoValue()
             return if (down) r.part(i, 0, i, r.cols - 1) else r.part(0, i, r.rows - 1, i)
+        }
+
+        private fun offset(): Any {
+            val from = cells(0).area
+            fun whole(i: Int): Long = truncate(Values.number(one(i))).coerceIn(-1e9, 1e9).toLong()
+            /** First and last of the rows or columns: [size] of them, counted backwards when it is below zero. */
+            fun line(start: Long, size: Long, count: Int): Pair<Int, Int> {
+                if (size == 0L) throw Fail(REF)
+                val a = if (size > 0) start else start + size + 1
+                val b = if (size > 0) start + size - 1 else start
+                if (a < 0 || b >= count) throw Fail(REF)
+                return a.toInt() to b.toInt()
+            }
+            val (r0, r1) = line(from.r0 + whole(1), if (omitted(3)) from.r1 - from.r0 + 1L else whole(3), SheetBuilder.MAX_ROWS)
+            val (c0, c1) = line(from.c0 + whole(2), if (omitted(4)) from.c1 - from.c0 + 1L else whole(4), SheetBuilder.MAX_COLS)
+            return at.run.found(CellArea(from.sheet, r0, c0, r1, c1))
+        }
+
+        /** [g] made as large as [model], as SUMIF takes the cells it adds up; the parser has done so where it could. */
+        private fun like(g: AreaGrid, model: AreaGrid): AreaGrid {
+            if (g.rows == model.rows && g.cols == model.cols) return g
+            val a = g.area
+            return at.run.found(a.copy(r1 = min(a.r0 + model.rows, SheetBuilder.MAX_ROWS) - 1, c1 = min(a.c0 + model.cols, SheetBuilder.MAX_COLS) - 1))
         }
 
         private fun index(): Any? {

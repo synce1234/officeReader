@@ -24,6 +24,9 @@ internal class Fail(val error: FormulaError) : RuntimeException(null, null, fals
 /** Ends the work on a whole formula: its value cannot be known here, such as for a function not supported. */
 internal class NoValue : RuntimeException(null, null, false, false)
 
+/** Puts off a formula that turns out to read cells not worked out yet; see [FormulaGraph.settle]. */
+internal class NotYet : RuntimeException(null, null, false, false)
+
 /** The cells formulas are about, by the sheet's index and their place as shown. */
 internal interface FormulaCells {
     /** Double, String, Boolean, [FormulaError], or null for a blank cell; throws [NoValue] when it is not known. */
@@ -35,7 +38,17 @@ internal interface FormulaCells {
 }
 
 /** What stays the same while a workbook is recalculated. */
-internal class FormulaRun(val cells: FormulaCells, val now: Double, val date1904: Boolean) {
+internal class FormulaRun(
+    val cells: FormulaCells,
+    val now: Double,
+    val date1904: Boolean,
+    val scope: FormulaScope,
+    /** Throws [NotYet] while some of the cells are still to be worked out. */
+    val settle: (CellArea) -> Unit,
+) {
+    /** Cells that are not among [Formula.areas], because which they are is only known now. */
+    fun found(area: CellArea) = AreaGrid(area, cells, this)
+
     /** Where the values of a column's cells are first found, for lookups; see [FormulaFunctions]. */
     val lookups = HashMap<CellArea, HashMap<Any, Int>>()
 }
@@ -58,14 +71,21 @@ internal data class CellArea(val sheet: Int, val r0: Int, val c0: Int, val r1: I
     val single: Boolean get() = r0 == r1 && c0 == c1
 }
 
-internal class AreaGrid(val area: CellArea, private val cells: FormulaCells) : Grid {
+internal class AreaGrid(val area: CellArea, private val cells: FormulaCells, /** Set until the cells are known to be worked out. */ private var unsettled: FormulaRun? = null) : Grid {
     override val rows = area.r1 - area.r0 + 1
     override val cols = area.c1 - area.c0 + 1
     override val usedRows = (min(area.r1, cells.rowCount(area.sheet) - 1) - area.r0 + 1).coerceAtLeast(0)
     override val usedCols = (min(area.c1, cells.colCount(area.sheet) - 1) - area.c0 + 1).coerceAtLeast(0)
-    override fun get(r: Int, c: Int): Any? = if (r >= usedRows || c >= usedCols) null else cells.value(area.sheet, area.r0 + r, area.c0 + c)
+    override fun get(r: Int, c: Int): Any? {
+        if (r >= usedRows || c >= usedCols) return null
+        unsettled?.let {
+            it.settle(area)
+            unsettled = null
+        }
+        return cells.value(area.sheet, area.r0 + r, area.c0 + c)
+    }
 
-    fun part(r0: Int, c0: Int, r1: Int, c1: Int) = AreaGrid(CellArea(area.sheet, area.r0 + r0, area.c0 + c0, area.r0 + r1, area.c0 + c1), cells)
+    fun part(r0: Int, c0: Int, r1: Int, c1: Int) = AreaGrid(CellArea(area.sheet, area.r0 + r0, area.c0 + c0, area.r0 + r1, area.c0 + c1), cells, unsettled)
 }
 
 internal class ArrayGrid(override val rows: Int, override val cols: Int, override val usedRows: Int, override val usedCols: Int, private val data: Array<Any?>) : Grid {
@@ -75,7 +95,7 @@ internal class ArrayGrid(override val rows: Int, override val cols: Int, overrid
 /** A parsed formula: what it is worked out from, and how. */
 internal class Formula(
     private val root: Node,
-    /** All cells it may read. */
+    /** All cells it may read, but for those only known when it is worked out, as with OFFSET; it is [volatile] then. */
     val areas: List<CellArea>,
     /** Its value may change though no cell it reads did: it uses the time or chance, or cells that cannot be told beforehand. */
     val volatile: Boolean,
@@ -113,6 +133,16 @@ internal class Formula(
 
     class Reference(val area: CellArea) : Node() {
         override fun eval(at: FormulaPlace): Any = AreaGrid(area, at.run.cells)
+    }
+
+    /** From one reference to another, such as A1:INDEX(A:A,5). */
+    class Span(private val a: Node, private val b: Node) : Node() {
+        override fun eval(at: FormulaPlace): Any {
+            val p = (Values.checked(a.eval(at)) as? AreaGrid ?: throw Fail(FormulaError.VALUE)).area
+            val q = (Values.checked(b.eval(at)) as? AreaGrid ?: throw Fail(FormulaError.VALUE)).area
+            if (p.sheet != q.sheet) throw Fail(FormulaError.VALUE)
+            return at.run.found(CellArea(p.sheet, min(p.r0, q.r0), min(p.c0, q.c0), max(p.r1, q.r1), max(p.c1, q.c1)))
+        }
     }
 
     object Unknown : Node() {
@@ -306,6 +336,9 @@ internal interface FormulaScope {
 
     /** What a name stands for on [sheet], as a formula without `=`; null when there is no such name. */
     fun name(name: String, sheet: Int): String?
+
+    /** Whether there are tables, whose names are not known here. */
+    val hasTables: Boolean
 }
 
 /**
@@ -323,7 +356,8 @@ internal class FormulaParser private constructor(
     private val nested: Int,
 ) {
     private class Found {
-        val areas = LinkedHashSet<CellArea>()
+        /** The areas read, and how many times each is mentioned. */
+        val areas = LinkedHashMap<CellArea, Int>()
         var volatile = false
         var usesPlace = false
         var subtotal = false
@@ -395,6 +429,16 @@ internal class FormulaParser private constructor(
         while (true) if (eat("-")) signs.append('-') else if (eat("+")) signs.append('+') else break
         if (signs.length > MAX_DEPTH) throw Unreadable()
         var n = primary()
+        while ((n is Formula.Reference || n is Formula.Call || n is Formula.Span || n is Formula.Unknown) && eat(":")) {
+            space()
+            // "A1:Sheet2!B2" is no reference.
+            if (s.getOrElse(i + peekWord().length) { ' ' } == '!') throw Unreadable()
+            val end = primary()
+            // Only where the two are matters.
+            for (x in listOf(n, end)) forget(if (x is Formula.Call && x.name == "INDEX") x.args[0] else x)
+            found.volatile = true
+            n = Formula.Span(n, end)
+        }
         while (eat("%")) n = Formula.Unary('%', n)
         for (op in signs.reversed()) n = Formula.Unary(op, n)
         return n
@@ -544,7 +588,10 @@ internal class FormulaParser private constructor(
             )
         }
         i = e
-        if (s.getOrElse(e) { ' ' } == ':' || s.getOrElse(e) { ' ' } == '#') throw Unreadable()
+        val next = s.getOrElse(e) { ' ' }
+        if (next == '#') throw Unreadable()
+        // The first of a range that a function ends, unless it is of sheets or tables.
+        if (next == ':' && (a == null || a.row < 0 || a.col < 0) && scope.name(word, on) == null) throw Unreadable()
         if (a != null && a.row >= 0 && a.col >= 0) return area(CellArea(on, a.row, a.col, a.row, a.col))
         when (word.uppercase()) {
             "TRUE" -> return Formula.Constant(true)
@@ -559,8 +606,15 @@ internal class FormulaParser private constructor(
     }
 
     private fun area(a: CellArea): Formula.Node {
-        if (a.sheet >= 0) found.areas.add(a)
+        if (a.sheet >= 0) found.areas[a] = (found.areas[a] ?: 0) + 1
         return Formula.Reference(a)
+    }
+
+    /** Takes back that the cells of [node] are read, if it is a plain reference. */
+    private fun forget(node: Formula.Node) {
+        val a = (node as? Formula.Reference)?.area ?: return
+        val times = found.areas[a] ?: return
+        if (times == 1) found.areas.remove(a) else found.areas[a] = times - 1
     }
 
     private fun call(word: String): Formula.Node {
@@ -582,6 +636,8 @@ internal class FormulaParser private constructor(
         val counts = FormulaFunctions.ARGUMENTS[name]
             ?: return if (typed && name !in FormulaFunctions.NOT_SUPPORTED && !word.contains("_xl", ignoreCase = true)) Formula.Constant(FormulaError.NAME) else Formula.Unknown
         if (args.size !in counts) throw Unreadable()
+        // OFFSET does not read the cells it starts from, and is often given its own.
+        if (name == "OFFSET") forget(args[0])
         if ((name == "SUMIF" || name == "AVERAGEIF") && args.size == 3) {
             // The cells added up start where the third argument does, and are as many as the first has.
             val test = (args[0] as? Formula.Reference)?.area
@@ -616,7 +672,62 @@ internal class FormulaParser private constructor(
                 found.volatile = true
                 Formula.Unknown
             }
-            return Formula(root, found.areas.toList(), found.volatile, found.usesPlace, found.subtotal, found.names)
+            return Formula(root, found.areas.keys.toList(), found.volatile, found.usesPlace, found.subtotal, found.names)
+        }
+
+        /** The cells that [text] refers to, for a formula at [at]: "B2", "'Tháng 1'!A:A" or a name. */
+        fun reference(text: String, at: FormulaPlace): CellArea {
+            val scope = at.run.scope
+            val node = try {
+                FormulaParser(text, scope, at.sheet, at.row, at.col, true, Found(), 0).whole()
+            } catch (_: Unreadable) {
+                // Perhaps a part of a table, as in "Table1[Price]".
+                if ('[' in text) throw NoValue()
+                null
+            }
+            if (node is Formula.Reference) return node.area
+            if (node === Formula.Unknown || (scope.hasTables && text.trim().all { FormulaText.isWordChar(it) })) throw NoValue()
+            throw Fail(FormulaError.REF)
+        }
+
+        private const val R1C1_ROW = """R(\[-?\d{1,7}]|\d{1,7})?"""
+        private const val R1C1_COL = """C(\[-?\d{1,7}]|\d{1,7})?"""
+        private val R1C1 = Regex("($R1C1_ROW)?($R1C1_COL)?", RegexOption.IGNORE_CASE)
+
+        /** The same for a reference such as "R2C[-1]". */
+        fun referenceR1C1(text: String, at: FormulaPlace): CellArea {
+            val mark = text.lastIndexOf('!')
+            var sheet = at.sheet
+            if (mark >= 0) {
+                val name = FormulaText.sheetName(text.substring(0, mark + 1).trim())
+                if ('[' in name) throw NoValue()
+                sheet = at.run.scope.sheet(name)
+                if (sheet < 0) throw Fail(FormulaError.REF)
+            }
+            val body = text.substring(mark + 1).trim()
+            val parts = body.split(':').map { R1C1.matchEntire(it.trim()) }
+            if (body.isEmpty() || parts.size > 2 || parts.any { it == null || it.value.isEmpty() }) {
+                // Names are taken here too, but not references of the other kind.
+                if (':' in body || FormulaText.part(body) != null) throw Fail(FormulaError.REF)
+                return reference(text, at)
+            }
+            /** What one part of the reference stands for, counted from 0; -1 when it has no such part. */
+            fun place(m: MatchResult, group: Int, own: Int, count: Int): Int {
+                if (m.groupValues[group].isEmpty()) return -1
+                val n = m.groupValues[group + 1]
+                val i = if (n.isEmpty()) own else if (n[0] == '[') own + n.substring(1, n.length - 1).toInt() else n.toInt() - 1
+                return if (i in 0 until count) i else throw Fail(FormulaError.REF)
+            }
+            val rows = parts.map { place(it!!, 1, at.row, SheetBuilder.MAX_ROWS) }
+            val cols = parts.map { place(it!!, 3, at.col, SheetBuilder.MAX_COLS) }
+            if (rows.any { it < 0 } != rows.all { it < 0 } || cols.any { it < 0 } != cols.all { it < 0 }) throw Fail(FormulaError.REF)
+            val allRows = rows[0] < 0
+            val allCols = cols[0] < 0
+            return CellArea(
+                sheet,
+                if (allRows) 0 else rows.min(), if (allCols) 0 else cols.min(),
+                if (allRows) SheetBuilder.MAX_ROWS - 1 else rows.max(), if (allCols) SheetBuilder.MAX_COLS - 1 else cols.max(),
+            )
         }
     }
 }

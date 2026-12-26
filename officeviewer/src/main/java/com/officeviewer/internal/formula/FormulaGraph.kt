@@ -27,6 +27,19 @@ internal class FormulaGraph {
     private val byArea = HashMap<Int, LinkedHashMap<CellArea, Range>>()
     private var pass = 0
 
+    /** The formulas to work out in this pass. */
+    private var affected = ArrayList<Entry>()
+
+    /** What formulas turned out to read in this pass, and wait for; as [byCell] and [byArea]. */
+    private val foundCells = HashMap<Long, ArrayList<Entry>>()
+    private val foundAreas = LinkedHashMap<CellArea, Range>()
+
+    /** Of such ranges, those with nothing left to wait for. */
+    private val settled = HashSet<CellArea>()
+
+    /** The formulas that wait where the one being worked out has to. */
+    private var queue: ArrayList<Entry>? = null
+
     val volatile = LinkedHashSet<Entry>()
     val all: Collection<Entry> get() = entries.values
 
@@ -66,6 +79,43 @@ internal class FormulaGraph {
         byArea[sheet]?.values?.forEach { if (it.area.contains(row, col)) each(it) }
     }
 
+    private inline fun foundRanges(e: Entry, each: (Range) -> Unit) {
+        if (foundAreas.isNotEmpty()) for (r in foundAreas.values) if (r.area.sheet == e.sheet && r.area.contains(e.row, e.col)) each(r)
+    }
+
+    /**
+     * To be called by a formula at work before it reads cells that are not among its [Formula.areas]. If some
+     * of them are still to be worked out, itself included, it is put off with [NotYet] and tried again later.
+     */
+    fun settle(area: CellArea) {
+        if (area.single) {
+            val k = key(area.sheet, area.r0, area.c0)
+            if (entries[k]?.mark != pass) return
+            queue = foundCells.getOrPut(k) { ArrayList(1) }
+            throw NotYet()
+        }
+        if (area in settled) return
+        var range = foundAreas[area]
+        if (range == null) {
+            var waits = 0
+            if ((area.r1 - area.r0 + 1L) * (area.c1 - area.c0 + 1L) < affected.size) {
+                for (r in area.r0..area.r1) for (c in area.c0..area.c1) if (entries[key(area.sheet, r, c)]?.mark == pass) waits++
+            } else {
+                for (e in affected) if (e.mark == pass && e.sheet == area.sheet && area.contains(e.row, e.col)) waits++
+            }
+            if (waits > 0) range = Range(area).also {
+                it.waits = waits
+                foundAreas[area] = it
+            }
+        }
+        if (range == null) {
+            settled.add(area)
+            return
+        }
+        queue = range.readers
+        throw NotYet()
+    }
+
     /**
      * Has [work] work out the formulas in [changed] cells and all that depend on those cells, in order.
      * Formulas that depend on themselves go to [circular] instead.
@@ -73,6 +123,10 @@ internal class FormulaGraph {
     fun recalculate(changed: Collection<LongArray>, work: (Entry) -> Unit, circular: (Entry) -> Unit) {
         val mark = ++pass
         val affected = ArrayList<Entry>()
+        this.affected = affected
+        foundCells.clear()
+        foundAreas.clear()
+        settled.clear()
         fun reach(e: Entry) {
             if (e.mark == mark) return
             e.mark = mark
@@ -116,28 +170,47 @@ internal class FormulaGraph {
         fun done(e: Entry) {
             byCell[key(e.sheet, e.row, e.col)]?.forEach { free(it) }
             ranges(e.sheet, e.row, e.col) { r -> if (--r.waits == 0) r.readers.forEach { free(it) } }
+            if (foundCells.isNotEmpty()) foundCells.remove(key(e.sheet, e.row, e.col))?.forEach { free(it) }
+            var over: ArrayList<Range>? = null
+            foundRanges(e) { r -> if (--r.waits == 0) (over ?: ArrayList<Range>(1).also { over = it }).add(r) }
+            over?.forEach { r ->
+                foundAreas.remove(r.area)
+                settled.add(r.area)
+                r.readers.forEach { free(it) }
+            }
         }
         fun run() {
             while (ready.isNotEmpty()) {
                 val e = ready.removeFirst()
+                try {
+                    work(e)
+                } catch (_: NotYet) {
+                    e.waits = 1
+                    queue!!.add(e)
+                    continue
+                }
                 left--
                 e.mark = -mark
-                work(e)
                 done(e)
             }
         }
         run()
-        if (left == 0) return
-
-        // What still waits is in a circle or comes after one.
-        val circle = circles(affected.filter { it.mark == mark })
-        for (e in circle) {
-            left--
-            e.mark = -mark
-            circular(e)
+        // What still waits is in a circle or comes after one. Once that is settled, others may turn out to be in one.
+        while (left > 0) {
+            val waiting = affected.filter { it.mark == mark }
+            val circle = circles(waiting).ifEmpty { waiting }
+            for (e in circle) {
+                left--
+                e.mark = -mark
+                circular(e)
+            }
+            for (e in circle) done(e)
+            run()
         }
-        for (e in circle) done(e)
-        run()
+        this.affected = ArrayList()
+        foundCells.clear()
+        foundAreas.clear()
+        settled.clear()
     }
 
     /** Those of [waiting] that depend on themselves, by way of others or not (Tarjan's algorithm, without recursion). */
@@ -158,8 +231,10 @@ internal class FormulaGraph {
             stack.add(s)
             if (node is Entry) {
                 byCell[key(node.sheet, node.row, node.col)]?.forEach { if (it.mark == mark) s.next.add(it) }
+                foundCells[key(node.sheet, node.row, node.col)]?.let { s.next.addAll(it) }
                 s.self = node in s.next
                 ranges(node.sheet, node.row, node.col) { s.next.add(it) }
+                foundRanges(node) { s.next.add(it) }
             } else {
                 (node as Range).readers.forEach { if (it.mark == mark) s.next.add(it) }
             }
