@@ -24,7 +24,10 @@ internal sealed interface XlsxCellValue {
     data class Text(val text: String) : XlsxCellValue
     data class Number(val value: Double) : XlsxCellValue
     data class Bool(val value: Boolean) : XlsxCellValue
-    data class Formula(val expr: String, val cached: CachedValue? = null) : XlsxCellValue
+    data class Formula(val expr: String, val cached: CachedValue? = null, val array: ArrayRef? = null) : XlsxCellValue
+
+    /** The value that an array formula in another cell gives this one; null when it is not known. */
+    data class Filled(val value: CachedValue?) : XlsxCellValue
 }
 
 /** Optional freshly evaluated `<v>` cache for a formula cell; null omits `<v>` so Excel recalculates. */
@@ -34,6 +37,9 @@ internal sealed interface CachedValue {
     data class Str(val value: String) : CachedValue
     data class Err(val code: String) : CachedValue
 }
+
+/** The cells an array formula fills; when [dynamic], they are as many as it has values. */
+internal data class ArrayRef(val range: CellRange, val dynamic: Boolean)
 
 /** One structural row operation at 0-based visual row [at] (`delta = +1` insert, `-1` delete). */
 internal data class RowOp(val at: Int, val delta: Int)
@@ -64,6 +70,9 @@ internal class SheetPatch(
     /** New text, without `=`, of formulas that were not edited but whose references moved, in final visual coordinates. */
     val formulaTexts: Map<Long, String> = emptyMap(),
 ) {
+    /** The cell metadata of a formula that spills, known once the package has it. */
+    var spillMetadata = 0
+
     val hasLayoutWork: Boolean
         get() = merges != null || colWidths.isNotEmpty() || rowHeights.isNotEmpty() || formulaTexts.isNotEmpty()
 
@@ -167,6 +176,11 @@ internal object XlsxSheetPatcher {
 
         OpcPackage(sourceZip).use { pkg ->
             val pkgEdits = PackageEdits(pkg)
+            val spilling = sheetPatches.values.filter { p -> p.edits.values.any { it is XlsxCellValue.Formula && it.array?.dynamic == true } }
+            if (spilling.isNotEmpty()) {
+                val index = XlsxMetadata.ensure(pkg, mainPart, pkgEdits, modified)
+                for (p in spilling) p.spillMetadata = index
+            }
             // 1. Patch each modified worksheet (DOM for normal sheets or rowOps, streaming for very large cell-only sheets).
             for ((part, patch) in sheetPatches) {
                 if (!patch.hasCellWork && patch.comments.isEmpty() && patch.pictures.isEmpty()) continue
@@ -222,7 +236,7 @@ internal object XlsxSheetPatcher {
                 if (calcChain != null) {
                     deleted.add(calcChain)
                     val wbRels = OpcPatcher.relsPathFor(mainPart)
-                    pkg.bytes(wbRels)?.let { relsBytes ->
+                    (modified[wbRels] ?: pkg.bytes(wbRels))?.let { relsBytes ->
                         val relsDoc = XmlDom.parse(relsBytes)
                         if (OpcPatcher.removeRelationshipToPart(relsDoc, mainPart, calcChain)) {
                             modified[wbRels] = XmlDom.serialize(relsDoc)
@@ -407,7 +421,7 @@ internal object XlsxSheetPatcher {
                     cells[cIdx] = cEl
                 }
                 if (styleOverride != null) cEl.setAttribute("s", styleOverride.toString())
-                if (edit != null) applyEditToCell(doc, rowEl, cEl, edit, ns, prefix)
+                if (edit != null) applyEditToCell(doc, rowEl, cEl, edit, ns, prefix, patch.spillMetadata)
             }
         }
 
@@ -757,8 +771,11 @@ internal object XlsxSheetPatcher {
         edit: XlsxCellValue,
         ns: String,
         prefix: String?,
+        spillMetadata: Int,
     ) {
-        // Keep `s` (style index) and any unknown attributes completely intact!
+        // Keep `s` (style index) and any unknown attributes completely intact, but not what is said of the old formula and value.
+        cEl.removeAttribute("cm")
+        cEl.removeAttribute("vm")
         XmlDom.removeChildren(cEl, "f")
         XmlDom.removeChildren(cEl, "v")
         XmlDom.removeChildren(cEl, "is")
@@ -798,9 +815,15 @@ internal object XlsxSheetPatcher {
                 val expr = edit.expr.removePrefix("=")
                 if (needsXmlSpacePreserve(expr)) XmlDom.setXmlSpacePreserve(fEl)
                 fEl.textContent = expr
+                edit.array?.let {
+                    fEl.setAttribute("t", "array")
+                    fEl.setAttribute("ref", formatRange(it.range))
+                    if (it.dynamic) cEl.setAttribute("cm", spillMetadata.toString())
+                }
                 insertChild(fEl)
                 applyCachedValue(doc, cEl, edit.cached, ns, prefix)
             }
+            is XlsxCellValue.Filled -> applyCachedValue(doc, cEl, edit.value, ns, prefix)
         }
     }
 
@@ -813,6 +836,8 @@ internal object XlsxSheetPatcher {
     ) {
         XmlDom.removeChildren(cEl, "v")
         XmlDom.removeChildren(cEl, "is")
+        // What more there was to the old value, such as which error #VALUE! stands for.
+        cEl.removeAttribute("vm")
         val extLst = XmlDom.firstChild(cEl, "extLst")
         fun insertV(text: String) {
             val vEl = XmlDom.createElement(doc, ns, prefix, "v")
@@ -914,7 +939,7 @@ internal object XlsxSheetPatcher {
                     val (ed, s) = pair
                     if (ed is XlsxCellValue.Clear && s == null) continue
                     val attrs = if (s != null) listOf("s" to s.toString()) else emptyList()
-                    writeStreamCell(w, cellRef(nr, nc), attrs, ed ?: XlsxCellValue.Clear)
+                    writeStreamCell(w, cellRef(nr, nc), attrs, ed ?: XlsxCellValue.Clear, spillMetadata = patch.spillMetadata)
                 }
                 w.write("</row>")
             }
@@ -937,7 +962,7 @@ internal object XlsxSheetPatcher {
                 val s = sMap?.remove(nc)
                 if (ed is XlsxCellValue.Clear && s == null) continue
                 val attrs = if (s != null) listOf("s" to s.toString()) else emptyList()
-                writeStreamCell(w, cellRef(currentRowIdx, nc), attrs, ed ?: XlsxCellValue.Clear)
+                writeStreamCell(w, cellRef(currentRowIdx, nc), attrs, ed ?: XlsxCellValue.Clear, spillMetadata = patch.spillMetadata)
             }
         }
 
@@ -1046,7 +1071,7 @@ internal object XlsxSheetPatcher {
                             val ed = cellEdit
                             if (ed != null) {
                                 if (ed !is XlsxCellValue.Clear || cellAttrs.any { it.first == "s" }) {
-                                    writeStreamCell(w, cellRefStr, cellAttrs, ed)
+                                    writeStreamCell(w, cellRefStr, cellAttrs, ed, spillMetadata = patch.spillMetadata)
                                 }
                             } else {
                                 writeBufferedUntouchedCell(
@@ -1139,8 +1164,9 @@ internal object XlsxSheetPatcher {
         return if (end < 0) null else start.range.first until end + endTag.length
     }
 
-    private fun writeFormula(w: BufferedWriter, expr: String) {
+    private fun writeFormula(w: BufferedWriter, expr: String, array: ArrayRef? = null) {
         w.write("<f")
+        if (array != null) w.write(" t=\"array\" ref=\"${formatRange(array.range)}\"")
         if (needsXmlSpacePreserve(expr)) w.write(" xml:space=\"preserve\"")
         w.write('>'.code)
         writeXmlText(w, expr)
@@ -1148,16 +1174,40 @@ internal object XlsxSheetPatcher {
     }
 
     /** With [formulaXml], that is written for the formula of [edit]. */
-    private fun writeStreamCell(w: BufferedWriter, ref: String, origAttrs: List<Pair<String, String>>, edit: XlsxCellValue, formulaXml: String? = null) {
+    private fun writeStreamCell(w: BufferedWriter, ref: String, origAttrs: List<Pair<String, String>>, edit: XlsxCellValue, formulaXml: String? = null, spillMetadata: Int = 0) {
         w.write("<c r=\"")
         w.write(ref)
         w.write('"'.code)
         for ((k, v) in origAttrs) {
-            if (k == "r" || k == "t") continue
+            if (k == "r" || k == "t" || k == "vm" || (k == "cm" && formulaXml == null)) continue
             w.write(' '.code); w.write(k); w.write("=\""); writeXmlAttr(w, v); w.write('"'.code)
+        }
+        fun type(value: CachedValue?) {
+            val t = when (value) {
+                is CachedValue.Bool -> "b"
+                is CachedValue.Str -> "str"
+                is CachedValue.Err -> "e"
+                else -> return
+            }
+            w.write(" t=\""); w.write(t); w.write('"'.code)
+        }
+        fun value(v: CachedValue?) {
+            when (v) {
+                null -> Unit
+                is CachedValue.Num -> { w.write("<v>"); w.write(formatXmlNumber(v.value)); w.write("</v>") }
+                is CachedValue.Bool -> { w.write("<v>"); w.write(if (v.value) "1" else "0"); w.write("</v>") }
+                is CachedValue.Str -> { w.write("<v>"); writeXmlText(w, v.value); w.write("</v>") }
+                is CachedValue.Err -> { w.write("<v>"); writeXmlText(w, v.code); w.write("</v>") }
+            }
         }
         when (edit) {
             XlsxCellValue.Clear -> w.write("/>")
+            is XlsxCellValue.Filled -> {
+                type(edit.value)
+                w.write('>'.code)
+                value(edit.value)
+                w.write("</c>")
+            }
             is XlsxCellValue.Text -> {
                 w.write(" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
                 writeXmlText(w, edit.text)
@@ -1174,25 +1224,12 @@ internal object XlsxSheetPatcher {
                 w.write("</v></c>")
             }
             is XlsxCellValue.Formula -> {
-                val tAttr = when (edit.cached) {
-                    is CachedValue.Bool -> "b"
-                    is CachedValue.Str -> "str"
-                    is CachedValue.Err -> "e"
-                    else -> null
-                }
-                if (tAttr != null) {
-                    w.write(" t=\""); w.write(tAttr); w.write('"'.code)
-                }
+                type(edit.cached)
+                if (edit.array?.dynamic == true) w.write(" cm=\"$spillMetadata\"")
                 val expr = edit.expr.removePrefix("=")
                 w.write('>'.code)
-                if (formulaXml != null) w.write(formulaXml) else writeFormula(w, expr)
-                when (val cv = edit.cached) {
-                    null -> Unit
-                    is CachedValue.Num -> { w.write("<v>"); w.write(formatXmlNumber(cv.value)); w.write("</v>") }
-                    is CachedValue.Bool -> { w.write("<v>"); w.write(if (cv.value) "1" else "0"); w.write("</v>") }
-                    is CachedValue.Str -> { w.write("<v>"); writeXmlText(w, cv.value); w.write("</v>") }
-                    is CachedValue.Err -> { w.write("<v>"); writeXmlText(w, cv.code); w.write("</v>") }
-                }
+                if (formulaXml != null) w.write(formulaXml) else writeFormula(w, expr, edit.array)
+                value(edit.cached)
                 w.write("</c>")
             }
         }

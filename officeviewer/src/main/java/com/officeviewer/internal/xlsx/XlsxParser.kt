@@ -52,6 +52,8 @@ internal class XlsxParseResult(
     val formulas: List<HashMap<Long, String>>,
     /** Ranges of the array formulas of each sheet, by the cell that holds the formula. */
     val arrayFormulas: List<HashMap<Long, CellRange>>,
+    /** Those of them that fill as many cells as they have values. */
+    val dynamicArrays: List<Set<Long>>,
     /** The workbook's defined names, all of them and in the file's order. */
     val names: List<XlsxName>,
     /** Formulas that depend on themselves are meant to, and are worked out in rounds. */
@@ -111,7 +113,8 @@ internal class XlsxParser(
         val active = entries.indexOfFirst { it.active }.coerceAtLeast(0)
         // The sheet shown first is read first, so a large one can be shown before the others are read.
         val sheets = arrayOfNulls<Sheet>(entries.size)
-        val captures = List(entries.size + hidden.size) { SheetEditCapture() }
+        val spilling = if (captureEdit) XlsxMetadata.dynamic(pkg, main) else emptySet()
+        val captures = List(entries.size + hidden.size) { SheetEditCapture(spilling) }
         val order = listOf(active) + entries.indices.filter { it != active }
         for (i in order) {
             val e = entries[i]
@@ -145,19 +148,21 @@ internal class XlsxParser(
             cellStyles = captures.map { it.cellStyles },
             formulas = captures.map { it.formulas },
             arrayFormulas = captures.map { it.arrays },
+            dynamicArrays = captures.map { it.dynamic },
             names = names,
             iterates = wb.child("calcPr")?.attr("iterate").let { it == "1" || it == "true" },
         )
     }
 
-    private class SheetEditCapture {
+    private class SheetEditCapture(/** Cell metadata of formulas that spill. */ private val spilling: Set<Int>) {
         val cellStyles = HashMap<Long, Int>()
         val formulas = HashMap<Long, String>()
         val arrays = HashMap<Long, CellRange>()
+        val dynamic = HashSet<Long>()
         val sharedMasters = HashMap<String, Triple<Int, Int, String>>()
 
         /** [ref] is the range of a shared formula, or without [sharedSi] that of an array formula. */
-        fun recordCell(row: Int, col: Int, styleIndex: Int, text: String?, sharedSi: String?, ref: String?) {
+        fun recordCell(row: Int, col: Int, styleIndex: Int, text: String?, sharedSi: String?, ref: String?, metadata: Int) {
             val k = XlsxSheetPatcher.cellKey(row, col)
             val formulaText = text?.let { FormulaText.shown(it) }
             if (styleIndex > 0) cellStyles[k] = styleIndex
@@ -173,7 +178,10 @@ internal class XlsxParser(
                 }
             } else if (!formulaText.isNullOrEmpty()) {
                 formulas[k] = if (formulaText.startsWith("=")) formulaText else "=$formulaText"
-                ref?.let { SheetBuilder.parseRange(it) }?.let { arrays[k] = it }
+                ref?.let { SheetBuilder.parseRange(it) }?.let {
+                    arrays[k] = it
+                    if (metadata in spilling) dynamic.add(k)
+                }
             }
         }
     }
@@ -553,6 +561,7 @@ internal class XlsxParser(
             var cellCol = -1
             var cellType: String? = null
             var cellStyle = 0
+            var cellMeta = 0
             var value: String? = null
             var inlineText: StringBuilder? = null
             var formulaText: StringBuilder? = null
@@ -581,6 +590,7 @@ internal class XlsxParser(
                                 else -> TYPES[ti]
                             }
                             cellStyle = x.attrInt(S).coerceAtLeast(0)
+                            cellMeta = if (editCapture == null) 0 else x.attrInt(CM)
                             value = null
                             inlineText = null
                             formulaText = null
@@ -653,7 +663,7 @@ internal class XlsxParser(
                         x.isName(C) -> {
                             if (cellRow >= 0) {
                                 b.addCell(cellRow, cellCol, makeCell(cellType, cellStyle, value, inlineText?.toString()))
-                                editCapture?.recordCell(cellRow, cellCol, cellStyle, formulaText?.toString(), sharedSi, sharedRef)
+                                editCapture?.recordCell(cellRow, cellCol, cellStyle, formulaText?.toString(), sharedSi, sharedRef, cellMeta)
                                 nextCol = cellCol + 1
                             }
                             cellRow = -1
@@ -746,6 +756,7 @@ internal class XlsxParser(
             var cellRef: Pair<Int, Int>? = null
             var cellType: String? = null
             var cellStyle = 0
+            var cellMeta = 0
             var value: StringBuilder? = null
             var inlineText: StringBuilder? = null
             var formulaText: StringBuilder? = null
@@ -794,6 +805,7 @@ internal class XlsxParser(
                             cellRef = p.attr("r")?.let { SheetBuilder.parseRef(it) } ?: (row to nextCol)
                             cellType = p.attr("t")
                             cellStyle = p.attr("s")?.toIntOrNull() ?: 0
+                            cellMeta = p.attr("cm")?.toIntOrNull() ?: 0
                             value = null
                             inlineText = null
                             formulaText = null
@@ -833,7 +845,7 @@ internal class XlsxParser(
                             if (ref != null) {
                                 val cell = makeCell(cellType, cellStyle, value?.toString(), inlineText?.toString())
                                 b.addCell(ref.first, ref.second, cell)
-                                editCapture?.recordCell(ref.first, ref.second, cellStyle, formulaText?.toString(), sharedSi, sharedRef)
+                                editCapture?.recordCell(ref.first, ref.second, cellStyle, formulaText?.toString(), sharedSi, sharedRef, cellMeta)
                                 nextCol = ref.second + 1
                             }
                             cellRef = null
@@ -1000,6 +1012,7 @@ internal class XlsxParser(
         private val WIDTH = ByteXmlReader.name("width")
         private val MERGE_CELL = ByteXmlReader.name("mergeCell")
         private val REF = ByteXmlReader.name("ref")
+        private val CM = ByteXmlReader.name("cm")
         private val F = ByteXmlReader.name("f")
         private val DRAWING = ByteXmlReader.name("drawing")
         private val HYPERLINK = ByteXmlReader.name("hyperlink")

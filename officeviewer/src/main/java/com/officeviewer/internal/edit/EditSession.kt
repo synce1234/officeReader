@@ -143,12 +143,22 @@ internal interface SheetEditSession : EditSession {
     val supportsColEdit: Boolean get() = false
     val supportsStyleEdit: Boolean get() = false
     fun rawCell(sheetIndex: Int, row: Int, col: Int): String
+
+    /** Gives a cell new content; null when it has that already, or is filled by an array formula ([arrayAt]). */
     fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): EditCommand?
+
+    /** The cells, more than one, that the array formula in or over a cell fills. That formula is in the first. */
+    fun arrayAt(sheetIndex: Int, row: Int, col: Int): CellRange? = null
+
+    /** Whether some of the cells in [range] are filled by array formulas, and so cannot be merged. */
+    fun hasArrays(sheetIndex: Int, range: CellRange): Boolean = false
     fun cellStyle(sheetIndex: Int, row: Int, col: Int): CellStyle = CellStyle.DEFAULT
     fun updateCellStyle(sheetIndex: Int, row: Int, col: Int, patch: CellStylePatch): EditCommand? = null
+
+    /** Inserts a row; null when it would come between the cells of an array formula entered for a range. */
     fun insertRow(sheetIndex: Int, at: Int): EditCommand? = null
 
-    /** Deletes a row; null when it has to stay, such as the header of a table. */
+    /** Deletes a row; null when it has to stay, such as the header of a table or a part of such an array. */
     fun deleteRow(sheetIndex: Int, at: Int): EditCommand? = null
     fun insertCol(sheetIndex: Int, at: Int): EditCommand? = null
     fun deleteCol(sheetIndex: Int, at: Int): EditCommand? = null

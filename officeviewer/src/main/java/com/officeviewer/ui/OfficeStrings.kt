@@ -200,6 +200,10 @@ open class OfficeStrings {
     open val mergeHint: String get() = "Drag the round handle at the corner of the cell to choose the cells to merge."
     open val mergeKeepsFirst: String get() = "Only the first value is kept. Undo to get the others back."
     open val mergeInTable: String get() = "Cells inside a table can't be merged."
+    /** Said when a cell filled by the array formula in [cell] is edited. */
+    open fun filledByArray(cell: String): String = "This cell is filled by the array formula in $cell. Edit that formula instead."
+    open val arrayFormulaOnly: String get() = "This array formula fills several cells: change the formula, or clear the cell to remove it."
+    open val arrayKeptWhole: String get() = "The cells filled by an array formula can't be split up or merged."
     open val rowKeptByTable: String get() = "A table needs its header row and at least one more row, so this row can't be deleted."
 
     // ---- Word documents being edited
@@ -423,6 +427,9 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val mergeHint get() = "Kéo chấm tròn ở góc ô để chọn vùng cần gộp."
     override val mergeKeepsFirst get() = "Chỉ giữ lại giá trị đầu tiên của vùng; hoàn tác để lấy lại các giá trị khác."
     override val mergeInTable get() = "Không gộp được ô nằm trong bảng (Table)."
+    override fun filledByArray(cell: String) = "Ô này do công thức mảng ở ô $cell điền vào. Hãy sửa công thức ở ô đó."
+    override val arrayFormulaOnly get() = "Công thức mảng này điền nhiều ô: chỉ có thể sửa công thức, hoặc xoá trống ô này để bỏ cả vùng."
+    override val arrayKeptWhole get() = "Không thể chia cắt hay gộp các ô do một công thức mảng điền vào."
     override val rowKeptByTable get() = "Bảng (Table) cần hàng tiêu đề và ít nhất một hàng nữa, nên không xoá được hàng này."
 
     override val pagesMode get() = "Trang in"

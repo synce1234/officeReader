@@ -241,7 +241,7 @@ Sau mỗi lần sửa, chỉ những công thức phụ thuộc vào ô vừa đ
 tính lại, theo đúng thứ tự; kết quả hiện ngay trên lưới và được ghi vào tệp khi lưu. Các ô còn lại giữ giá trị của tệp.
 Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
 
-- Tham chiếu sang sheet khác (`'Tháng 1'!A1`), cả cột/hàng, tên vùng của cả tệp hoặc của riêng một sheet, công thức mảng nằm trong một ô.
+- Tham chiếu sang sheet khác (`'Tháng 1'!A1`), cả cột/hàng, tên vùng của cả tệp hoặc của riêng một sheet.
   Thêm hoặc xoá hàng thì tham chiếu ở mọi sheet và trong tên vùng dời theo.
 - Hàm: điều kiện (IF, IFS, SWITCH, IFERROR, IFNA, AND, OR…), tổng hợp (SUM, AVERAGE, COUNT, SUBTOTAL, SUMPRODUCT, STDEV, RANK…),
   theo điều kiện (SUMIF(S), COUNTIF(S), AVERAGEIF(S), MAXIFS, MINIFS), tra cứu (VLOOKUP, HLOOKUP, XLOOKUP, LOOKUP, INDEX, MATCH, CHOOSE,
@@ -251,14 +251,20 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
   XNPV, XIRR, SLN, SYD, DB, DDB, EFFECT, NOMINAL). TODAY, NOW, RAND, RANDBETWEEN được tính lại sau mỗi lần sửa nội dung ô.
 - Vùng chỉ biết lúc tính (OFFSET, INDIRECT, `A1:INDEX(A:A,5)`) dùng được trong hàm khác. Như trong Excel, công thức có vùng loại này
   được tính lại sau mỗi lần sửa nội dung ô, cùng những ô phụ thuộc vào nó.
+- Mảng động: FILTER, SORT, SORTBY, UNIQUE, SEQUENCE, RANDARRAY, TRANSPOSE và mọi công thức cho nhiều giá trị (`=A1:A9*2`) tràn ra các ô
+  bên cạnh, co giãn theo kết quả. `A1#` là cả vùng tràn, `@A1:A9` là một giá trị. Có ô khác, ô gộp, bảng hay mép sheet chặn thì hiện `#SPILL!`.
+  Tệp lưu ra vẫn là mảng động trong Excel. Công thức gõ vào cho hơn 200.000 giá trị không được tính.
+- Công thức mảng kiểu cũ (Ctrl+Shift+Enter) giữ nguyên vùng của nó: sửa được công thức, xoá trống ô đầu thì bỏ cả vùng, không thêm hay xoá hàng
+  cắt ngang vùng. Không tạo mới được loại này.
+- Ô do công thức mảng điền vào không sửa riêng được; app báo ô nào chứa công thức.
 - Tham chiếu bảng (Table): `Bang1[Tiền]`, `Bang1[[Đơn giá]:[Tiền]]`, `[@SL]`, `#Headers`, `#Data`, `#Totals`, `#All`. Gõ `[@SL]` trong bảng thì
   tên bảng được thêm vào. Công thức nhắc tới bảng hoặc cột không có được lưu thành chữ, vì Excel coi tệp như vậy là hỏng.
 - Thêm, xoá hàng trong bảng thì phạm vi, bộ lọc và công thức của bảng theo đúng; hàng mới có sẵn công thức của cột. Hàng tiêu đề và hàng dữ liệu
   cuối cùng còn lại của bảng không xoá được. Hàng thêm ngay dưới bảng không thuộc về bảng.
 - Sửa ô tiêu đề là đổi tên cột, cả trong mọi công thức dùng cột đó; tên trùng được thêm số, tên trống thành `Column1`.
-- Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`. Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);
+- Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`, `#SPILL!`, `#CALC!` (hai lỗi sau được lưu là `#VALUE!`). Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);
   tệp bật tính lặp thì giữ giá trị cũ.
-- Công thức chưa tính được (hàm khác như VDB, PRICE, YEARFRAC; tệp khác; công thức mảng nhiều ô) được giữ nguyên.
+- Công thức chưa tính được (hàm khác như VDB, PRICE, YEARFRAC, LET, LAMBDA; tệp khác) được giữ nguyên.
   Nếu có ô nó dùng đã đổi thì lưới vẫn hiện giá trị cũ, còn giá trị lưu trong tệp bị bỏ để Excel tính lại.
 - Công thức gõ dở (thiếu ngoặc, thiếu vế) được lưu thành chữ.
 

@@ -232,7 +232,13 @@ internal fun WorkbookView(
     fun commitEditCell() {
         val target = editCell ?: return
         if (!editing) return
-        edit!!.setCell(index, target.first, target.second, formulaText.text.toString())
+        val text = formulaText.text.toString()
+        val (r, c) = target
+        if (edit!!.setCell(index, r, c, text) || edit.rawCell(index, r, c) == text) return
+        val array = edit.arrayAt(index, r, c) ?: return
+        val first = array.firstRow == r && array.firstCol == c
+        notice = if (first) strings.arrayFormulaOnly else strings.filledByArray("${columnName(array.firstCol)}${array.firstRow + 1}")
+        formulaText.setTextAndPlaceCursorAtEnd(edit.rawCell(index, r, c))
     }
     DisposableEffect(edit, editing, editCell, index) {
         if (edit != null && editing && editCell != null) {
@@ -315,18 +321,18 @@ internal fun WorkbookView(
                     canDeleteCol = ec < sheet.colCount,
                     onInsertRowAbove = {
                         commitEditCell()
-                        edit.insertRow(index, er)
+                        if (!edit.insertRow(index, er)) notice = strings.arrayKeptWhole
                     },
                     onInsertRowBelow = {
                         commitEditCell()
-                        if (edit.insertRow(index, er + 1)) editCell = (er + 1) to ec
+                        if (edit.insertRow(index, er + 1)) editCell = (er + 1) to ec else notice = strings.arrayKeptWhole
                     },
                     onDeleteRow = {
                         commitEditCell()
                         if (edit.deleteRow(index, er)) {
                             val newRows = (edit.document as? Workbook)?.sheets?.getOrNull(index)?.rowCount ?: 0
                             editCell = if (newRows <= 0) null else min(er, newRows - 1) to ec
-                        } else notice = strings.rowKeptByTable
+                        } else notice = if (edit.hasArrays(index, CellRange(er, 0, er, Int.MAX_VALUE))) strings.arrayKeptWhole else strings.rowKeptByTable
                     },
                     onInsertColLeft = {
                         commitEditCell()
@@ -371,7 +377,7 @@ internal fun WorkbookView(
                                     rangeEnd = null
                                     if (values > 1) notice = strings.mergeKeepsFirst
                                 }
-                                else -> notice = strings.mergeInTable
+                                else -> notice = if (edit.hasArrays(index, selection)) strings.arrayKeptWhole else strings.mergeInTable
                             }
                         }
                     },

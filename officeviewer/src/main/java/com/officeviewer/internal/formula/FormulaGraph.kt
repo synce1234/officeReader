@@ -5,7 +5,16 @@ package com.officeviewer.internal.formula
  * depend on it are worked out again, each after all it depends on.
  */
 internal class FormulaGraph {
-    class Entry(val sheet: Int, val row: Int, val col: Int, val formula: Formula, val array: Boolean) {
+    /** The cells an array formula fills: those it was given for, or with no [rows], as many as it has values. */
+    class ArraySize(val rows: Int, val cols: Int) {
+        val dynamic: Boolean get() = rows == 0
+
+        companion object {
+            val DYNAMIC = ArraySize(0, 0)
+        }
+    }
+
+    class Entry(val sheet: Int, val row: Int, val col: Int, val formula: Formula, /** Set for a formula that takes whole ranges. */ val array: ArraySize?) {
         /** How many of the changed cells it reads have not been worked out yet. */
         var waits = 0
         var mark = 0
@@ -53,7 +62,7 @@ internal class FormulaGraph {
     fun get(sheet: Int, row: Int, col: Int): Entry? = entries[key(sheet, row, col)]
 
     /** Puts a formula in a cell; null takes away the one there. */
-    fun set(sheet: Int, row: Int, col: Int, formula: Formula?, array: Boolean = false) {
+    fun set(sheet: Int, row: Int, col: Int, formula: Formula?, array: ArraySize? = null) {
         val k = key(sheet, row, col)
         entries.remove(k)?.let { old ->
             volatile.remove(old)
@@ -118,9 +127,10 @@ internal class FormulaGraph {
 
     /**
      * Has [work] work out the formulas in [changed] cells and all that depend on those cells, in order.
-     * Formulas that depend on themselves go to [circular] instead.
+     * Formulas that depend on themselves go to [circular] instead. Formulas in [areas], whose other cells have
+     * changed too, are left alone. When [again], only what these changes bear on is worked out, not chance or the time.
      */
-    fun recalculate(changed: Collection<LongArray>, work: (Entry) -> Unit, circular: (Entry) -> Unit) {
+    fun recalculate(changed: Collection<LongArray>, areas: Collection<CellArea>, again: Boolean, work: (Entry) -> Unit, circular: (Entry) -> Unit) {
         val mark = ++pass
         val affected = ArrayList<Entry>()
         this.affected = affected
@@ -140,7 +150,15 @@ internal class FormulaGraph {
                 ranges(sheet.toInt(), row.toInt(), col.toInt()) { r -> r.readers.forEach { reach(it) } }
             }
         }
-        volatile.forEach { reach(it) }
+        for (a in areas) {
+            byArea[a.sheet]?.values?.forEach { r -> if (r.area.touches(a)) r.readers.forEach { reach(it) } }
+            if ((a.r1 - a.r0 + 1L) * (a.c1 - a.c0 + 1L) < byCell.size) {
+                for (r in a.r0..a.r1) for (c in a.c0..a.c1) byCell[key(a.sheet, r, c)]?.forEach { reach(it) }
+            } else {
+                for (e in entries.values) if (e.formula.areas.any { it.single && it.touches(a) }) reach(e)
+            }
+        }
+        volatile.forEach { if (!again || it.formula.finds) reach(it) }
         var i = 0
         while (i < affected.size) {
             val e = affected[i++]

@@ -381,6 +381,11 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     internal fun rawCell(sheetIndex: Int, row: Int, col: Int): String =
         sheetSession?.rawCell(sheetIndex, row, col) ?: ""
 
+    /** The cells that one array formula, in the first of them, fills with this one; null when there is none. */
+    internal fun arrayAt(sheetIndex: Int, row: Int, col: Int): CellRange? = sheetSession?.arrayAt(sheetIndex, row, col)
+
+    internal fun hasArrays(sheetIndex: Int, range: CellRange): Boolean = sheetSession?.hasArrays(sheetIndex, range) == true
+
     internal fun cellStyle(sheetIndex: Int, row: Int, col: Int): CellStyle =
         sheetSession?.cellStyle(sheetIndex, row, col) ?: CellStyle.DEFAULT
 

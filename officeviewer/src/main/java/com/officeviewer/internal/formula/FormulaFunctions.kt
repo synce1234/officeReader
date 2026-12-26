@@ -2,6 +2,7 @@ package com.officeviewer.internal.formula
 
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.SheetBuilder
+import com.officeviewer.internal.formula.FormulaError.CALC
 import com.officeviewer.internal.formula.FormulaError.DIV0
 import com.officeviewer.internal.formula.FormulaError.NA
 import com.officeviewer.internal.formula.FormulaError.NUM
@@ -59,6 +60,7 @@ internal object FormulaFunctions {
         "VLOOKUP" to 3..4, "HLOOKUP" to 3..4, "LOOKUP" to 2..3, "XLOOKUP" to 3..6, "INDEX" to 2..3, "MATCH" to 2..3,
         "OFFSET" to 3..5, "INDIRECT" to 1..2, "ROW" to 0..1, "COLUMN" to 0..1, "ROWS" to 1..1, "COLUMNS" to 1..1,
         "CONCAT" to 1..MANY, "CONCATENATE" to 1..MANY, "TEXTJOIN" to 3..MANY, "NETWORKDAYS" to 2..3, "WORKDAY" to 2..3,
+        "FILTER" to 2..3, "SORT" to 1..4, "SORTBY" to 2..MANY, "UNIQUE" to 1..3, "SEQUENCE" to 1..4, "RANDARRAY" to 0..5, "TRANSPOSE" to 1..1,
         "NPV" to 2..MANY, "IRR" to 1..2, "MIRR" to 3..3, "XNPV" to 3..3, "XIRR" to 2..3,
     )
 
@@ -67,8 +69,8 @@ internal object FormulaFunctions {
 
     /** Excel's other functions, to tell them from words that are none. */
     val NOT_SUPPORTED: Set<String> = (
-        "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS TRANSPOSE FILTER SORT SORTBY " +
-            "UNIQUE SEQUENCE RANDARRAY LET LAMBDA MAP REDUCE SCAN BYROW BYCOL MAKEARRAY XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
+        "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS " +
+            "LET LAMBDA MAP REDUCE SCAN BYROW BYCOL MAKEARRAY XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
             "FORECAST FORECAST.LINEAR SLOPE INTERCEPT CORREL RSQ PEARSON COVAR COVARIANCE.P COVARIANCE.S PERCENTILE PERCENTILE.INC PERCENTILE.EXC " +
             "QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTRANK MODE MODE.SNGL MODE.MULT AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA AVEDEV DEVSQ " +
             "GEOMEAN HARMEAN TRIMMEAN KURT SKEW RANK.AVG NORMDIST NORMINV NORMSDIST NORMSINV NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV " +
@@ -83,7 +85,13 @@ internal object FormulaFunctions {
             "BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN"
         ).split(' ').toHashSet()
 
-    fun call(name: String, args: List<Formula.Node>, at: FormulaPlace): Any? {
+    /** Whether a function works with single values only, and so with each of an array's. */
+    fun takesSingles(name: String) = name in SINGLE || name in TESTS
+
+    fun call(name: String, args: List<Formula.Node>, at: FormulaPlace): Any? = FormulaArrays.call(name, args, at)
+
+    /** The function itself, to which [FormulaArrays.call] gives single values where it takes no others. */
+    fun plain(name: String, args: List<Formula.Node>, at: FormulaPlace): Any? {
         if (name in SINGLE) {
             return Values.each(args.map { it.eval(at) }, at) { values ->
                 values.forEach { Values.checked(it) }
@@ -91,9 +99,15 @@ internal object FormulaFunctions {
             }
         }
         return when (name) {
-            "IFERROR", "IFNA" -> Values.each(listOf(args[0].eval(at)), at) { (v) ->
-                val bad = if (name == "IFNA") v == NA else v is FormulaError
-                if (bad) Values.scalar(args[1].eval(at), at) else v
+            "IFERROR", "IFNA" -> {
+                fun bad(v: Any?) = if (name == "IFNA") v == NA else v is FormulaError
+                val x = args[0].eval(at)
+                if (at.arrays && x is Grid && (x.rows > 1 || x.cols > 1)) {
+                    val some = (0 until x.usedRows).any { r -> (0 until x.usedCols).any { c -> bad(x.get(r, c)) } }
+                    if (!some) x else Values.each(listOf(x, args[1].eval(at)), at) { (v, other) -> if (bad(v)) other else v }
+                } else {
+                    Values.scalar(x, at).let { if (bad(it)) args[1].eval(at) else it }
+                }
             }
             in TESTS -> Values.each(listOf(args[0].eval(at)), at) { (v) ->
                 when (name) {
@@ -304,6 +318,7 @@ internal object FormulaFunctions {
         private fun raw(i: Int): Any? = args[i].eval(at)
         private fun v(i: Int): Any? = Values.checked(Values.scalar(raw(i), at))
         private fun n(i: Int) = Values.number(v(i))
+        private fun n(i: Int, default: Double) = if (omitted(i)) default else n(i)
         private fun grid(i: Int): Grid = when (val x = Values.checked(raw(i))) {
             is Grid -> x
             else -> ArrayGrid(1, 1, 1, 1, arrayOf(x))
@@ -489,6 +504,13 @@ internal object FormulaFunctions {
                     d
                 }
             }
+            "TRANSPOSE" -> FormulaArrays.transpose(arrays { grid(0) })
+            "FILTER" -> arrays { FormulaArrays.filter(grid(0), grid(1)) ?: if (args.size > 2) raw(2) else CALC }
+            "SORT" -> arrays { FormulaArrays.sort(grid(0), if (omitted(1)) null else grid(1), if (omitted(2)) null else grid(2), !omitted(3) && Values.truth(v(3))) }
+            "SORTBY" -> arrays { FormulaArrays.sortBy(grid(0), (1 until args.size step 2).map { grid(it) to if (omitted(it + 1)) 1.0 else v(it + 1) }) }
+            "UNIQUE" -> arrays { FormulaArrays.unique(grid(0), !omitted(1) && Values.truth(v(1)), !omitted(2) && Values.truth(v(2))) }
+            "SEQUENCE" -> arrays { FormulaArrays.sequence(n(0, 1.0), n(1, 1.0), n(2, 1.0), n(3, 1.0)) }
+            "RANDARRAY" -> arrays { FormulaArrays.random(n(0, 1.0), n(1, 1.0), n(2, 0.0), n(3, 1.0), !omitted(4) && Values.truth(v(4))) }
             "NPV" -> FormulaFinance.npv(n(0), numbers(1 until args.size))
             "IRR" -> FormulaFinance.irr(numbers(0..0), if (args.size > 1) n(1) else 0.1)
             "MIRR" -> FormulaFinance.mirr(numbers(0..0), n(1), n(2))

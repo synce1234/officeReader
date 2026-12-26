@@ -9,7 +9,7 @@ import kotlin.math.pow
 
 /** Excel's error values. */
 internal enum class FormulaError(val code: String) {
-    NULL("#NULL!"), DIV0("#DIV/0!"), VALUE("#VALUE!"), REF("#REF!"), NAME("#NAME?"), NUM("#NUM!"), NA("#N/A");
+    NULL("#NULL!"), DIV0("#DIV/0!"), VALUE("#VALUE!"), REF("#REF!"), NAME("#NAME?"), NUM("#NUM!"), NA("#N/A"), CALC("#CALC!"), SPILL("#SPILL!");
 
     override fun toString() = code
 
@@ -35,6 +35,9 @@ internal interface FormulaCells {
     fun colCount(sheet: Int): Int
     fun isHidden(sheet: Int, row: Int): Boolean
     fun formula(sheet: Int, row: Int, col: Int): Formula?
+
+    /** The cells that the formula in a cell fills, as `A1#` stands for; null when it has none that may fill others. */
+    fun spilled(sheet: Int, row: Int, col: Int): CellArea?
 }
 
 /** What stays the same while a workbook is recalculated. */
@@ -69,6 +72,7 @@ internal interface Grid {
 internal data class CellArea(val sheet: Int, val r0: Int, val c0: Int, val r1: Int, val c1: Int) {
     fun contains(row: Int, col: Int) = row in r0..r1 && col in c0..c1
     val single: Boolean get() = r0 == r1 && c0 == c1
+    fun touches(o: CellArea) = sheet == o.sheet && r0 <= o.r1 && r1 >= o.r0 && c0 <= o.c1 && c1 >= o.c0
 }
 
 internal class AreaGrid(val area: CellArea, private val cells: FormulaCells, /** Set until the cells are known to be worked out. */ private var unsettled: FormulaRun? = null) : Grid {
@@ -103,9 +107,13 @@ internal class Formula(
     val usesPlace: Boolean,
     val isSubtotal: Boolean,
     val usesNames: Boolean,
+    /** Some of the cells it reads are only known when it is worked out. */
+    val finds: Boolean,
+    /** It has a function that gives an array. */
+    val givesArray: Boolean,
 ) {
-    /** The same but for its value, which is not to be worked out. */
-    fun withoutValue() = Formula(Unknown, areas, volatile, usesPlace, isSubtotal, usesNames)
+    /** Whether it comes to something else when whole ranges are taken, cell by cell. */
+    val needsArray: Boolean by lazy(LazyThreadSafetyMode.NONE) { ArrayShape().needsArray(root) }
 
     /** The value: Double, String, Boolean or [FormulaError]. Throws [NoValue] when it cannot be worked out. */
     fun eval(run: FormulaRun, sheet: Int, row: Int, col: Int, array: Boolean): Any {
@@ -115,11 +123,18 @@ internal class Formula(
         } catch (e: Fail) {
             e.error
         }
-        return when (v) {
-            null -> 0.0
-            is Double -> if (v.isNaN() || v.isInfinite()) FormulaError.NUM else v
-            else -> v
+        return result(v)
+    }
+
+    /** All its values, as a [Grid], or the only one. */
+    fun evalArray(run: FormulaRun, sheet: Int, row: Int, col: Int): Any {
+        val place = FormulaPlace(run, sheet, row, col, true)
+        val v = try {
+            root.eval(place)
+        } catch (e: Fail) {
+            e.error
         }
+        return if (v is Grid && (v.rows > 1 || v.cols > 1)) v else result(Values.scalar(v, place))
     }
 
     abstract class Node {
@@ -145,11 +160,25 @@ internal class Formula(
         }
     }
 
+    /** All cells that the formula in a cell fills: A1#. */
+    class Spilled(private val area: CellArea) : Node() {
+        override fun eval(at: FormulaPlace): Any {
+            val grid = AreaGrid(at.run.cells.spilled(area.sheet, area.r0, area.c0) ?: throw Fail(FormulaError.REF), at.run.cells)
+            if (grid.area.single && grid.get(0, 0) == FormulaError.SPILL) throw Fail(FormulaError.SPILL)
+            return grid
+        }
+    }
+
+    /** One value, that in the formula's own row or column: @A1:A9. */
+    class Single(val x: Node) : Node() {
+        override fun eval(at: FormulaPlace): Any? = Values.own(x.eval(at), at)
+    }
+
     object Unknown : Node() {
         override fun eval(at: FormulaPlace): Any = throw NoValue()
     }
 
-    class Unary(private val op: Char, private val x: Node) : Node() {
+    class Unary(private val op: Char, val x: Node) : Node() {
         override fun eval(at: FormulaPlace): Any? = Values.each(listOf(x.eval(at)), at) { (v) ->
             if (op == '+') return@each v
             val n = Values.number(v)
@@ -157,7 +186,7 @@ internal class Formula(
         }
     }
 
-    class Binary(private val op: String, private val a: Node, private val b: Node) : Node() {
+    class Binary(private val op: String, val a: Node, val b: Node) : Node() {
         override fun eval(at: FormulaPlace): Any? = Values.each(listOf(a.eval(at), b.eval(at)), at) { (x, y) -> apply(Values.checked(x), Values.checked(y)) }
 
         private fun apply(x: Any?, y: Any?): Any {
@@ -192,6 +221,15 @@ internal class Formula(
             e.error
         }
     }
+
+    companion object {
+        /** A value as a cell has it. */
+        fun result(v: Any?): Any = when (v) {
+            null -> 0.0
+            is Double -> if (v.isNaN() || v.isInfinite()) FormulaError.NUM else v
+            else -> v
+        }
+    }
 }
 
 /** How Excel takes one kind of value for another. */
@@ -203,7 +241,13 @@ internal object Values {
     /** One value of [v]: of a range, the cell in the formula's own row or column. */
     fun scalar(v: Any?, at: FormulaPlace): Any? {
         if (v !is Grid) return v
-        if (at.arrays || v !is AreaGrid || v.area.single) return v.get(0, 0)
+        return if (at.arrays) v.get(0, 0) else own(v, at)
+    }
+
+    /** One value of [v], in the formula's own row or column if [v] is a range. */
+    fun own(v: Any?, at: FormulaPlace): Any? {
+        if (v !is Grid) return v
+        if (v !is AreaGrid || v.area.single) return v.get(0, 0)
         val a = v.area
         return when {
             a.c0 == a.c1 && at.row in a.r0..a.r1 -> v.get(at.row - a.r0, 0)
@@ -365,6 +409,8 @@ internal class FormulaParser private constructor(
         var usesPlace = false
         var subtotal = false
         var names = false
+        var finds = false
+        var array = false
     }
 
     private class Unreadable : RuntimeException(null, null, false, false)
@@ -440,6 +486,7 @@ internal class FormulaParser private constructor(
             // Only where the two are matters.
             for (x in listOf(n, end)) forget(if (x is Formula.Call && x.name == "INDEX") x.args[0] else x)
             found.volatile = true
+            found.finds = true
             n = Formula.Span(n, end)
         }
         while (eat("%")) n = Formula.Unary('%', n)
@@ -448,6 +495,16 @@ internal class FormulaParser private constructor(
     }
 
     private fun primary(): Formula.Node {
+        val n = operand()
+        // All that the formula in the cell fills.
+        if (n is Formula.Reference && n.area.single && i < s.length && s[i] == '#') {
+            i++
+            return Formula.Spilled(n.area)
+        }
+        return n
+    }
+
+    private fun operand(): Formula.Node {
         space()
         if (i >= s.length) throw Unreadable()
         val c = s[i]
@@ -458,7 +515,12 @@ internal class FormulaParser private constructor(
             }
             c == '"' -> Formula.Constant(string())
             c == '{' -> array()
-            c == '#' -> Formula.Constant(error())
+            c == '#' -> Formula.Constant(error()).also { if (i < s.length && s[i] == '#') i++ }
+            c == '@' -> {
+                i++
+                found.usesPlace = true
+                Formula.Single(primary())
+            }
             c in '0'..'9' || c == '.' -> {
                 val rows = FormulaText.part(peekWord())
                 if (rows != null && FormulaText.secondEnd(s, i + peekWord().length, rows) > 0) reference(sheet) else Formula.Constant(number())
@@ -596,7 +658,7 @@ internal class FormulaParser private constructor(
         }
         i = e
         val next = s.getOrElse(e) { ' ' }
-        if (next == '#') throw Unreadable()
+        if (next == '#' && (a == null || a.row < 0 || a.col < 0)) throw Unreadable()
         // The first of a range that a function ends, unless it is of sheets or tables.
         if (next == ':' && (a == null || a.row < 0 || a.col < 0) && scope.name(word, on) == null) throw Unreadable()
         if (a != null && a.row >= 0 && a.col >= 0) return area(CellArea(on, a.row, a.col, a.row, a.col))
@@ -659,6 +721,17 @@ internal class FormulaParser private constructor(
             }
         }
         if (name in VOLATILE) found.volatile = true
+        if (name == "OFFSET" || name == "INDIRECT") found.finds = true
+        if (name in FormulaArrays.NAMES) found.array = true
+        // As the operators # and @ are written in files.
+        if (name == "ANCHORARRAY" && args.size == 1) {
+            val a = args[0]
+            return if (a is Formula.Reference && a.area.single) Formula.Spilled(a.area) else if (a is Formula.Constant) a else throw Unreadable()
+        }
+        if (name == "SINGLE" && args.size == 1) {
+            found.usesPlace = true
+            return Formula.Single(args[0])
+        }
         if (name in PLACED && args.isEmpty()) found.usesPlace = true
         if (name == "SUBTOTAL") found.subtotal = true
         val counts = FormulaFunctions.ARGUMENTS[name]
@@ -698,9 +771,10 @@ internal class FormulaParser private constructor(
             } catch (_: Unreadable) {
                 // What it reads is not known either, so any change may be one to it.
                 found.volatile = true
+                found.finds = true
                 Formula.Unknown
             }
-            return Formula(root, found.areas.keys.toList(), found.volatile, found.usesPlace, found.subtotal, found.names)
+            return Formula(root, found.areas.keys.toList(), found.volatile, found.usesPlace, found.subtotal, found.names, found.finds, found.array)
         }
 
         /** The cells that [text] refers to, for a formula at [at]: "B2", "'Tháng 1'!A:A" or a name. */

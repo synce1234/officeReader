@@ -201,7 +201,7 @@ internal object FormulaText {
                     plain(i, e)
                 }
                 i = e
-            } else if (c == '#') {
+            } else if (c == '#' && s.getOrNull(i + 1)?.isLetter() == true) {
                 var e = i + 1
                 while (e < s.length && (s[e].isLetterOrDigit() || s[e] == '/')) e++
                 if (e < s.length && (s[e] == '!' || s[e] == '?') && e > i + 1) e++
@@ -262,6 +262,10 @@ internal object FormulaText {
         ).split(' ').toHashSet()
     private const val PREFIX = "_xlfn."
 
+    /** Two of them have a longer one. */
+    private val SHEET_ONLY = setOf("FILTER", "SORT")
+    private const val SHEET_PREFIX = "_xlfn._xlws."
+
     /** A formula of a file as people write it. */
     fun shown(formula: String): String {
         val row = TablePart.Item.THIS_ROW
@@ -269,7 +273,150 @@ internal object FormulaText {
             mapTables(formula) { name, inner -> TablePart.parse(inner)?.takeIf { row in it.items }?.let { "${name.orEmpty()}[${it.write(file = false)}]" } }
         }
         if (!text.contains(PREFIX, ignoreCase = true)) return text
-        return mapFunctions(text) { if (it.startsWith(PREFIX, ignoreCase = true) && it.substring(PREFIX.length).uppercase() in NEWER) it.substring(PREFIX.length) else it }
+        return mapFunctions(unfold(text)) {
+            if (it.startsWith(SHEET_PREFIX, ignoreCase = true) && it.substring(SHEET_PREFIX.length).uppercase() in SHEET_ONLY) it.substring(SHEET_PREFIX.length)
+            else if (it.startsWith(PREFIX, ignoreCase = true) && it.substring(PREFIX.length).uppercase() in NEWER) it.substring(PREFIX.length) else it
+        }
+    }
+
+    // Files have the operators # and @ as functions: A1# is _xlfn.ANCHORARRAY(A1), and @A1:A9 is _xlfn.SINGLE(A1:A9).
+
+    private const val SPILLED = "_xlfn.ANCHORARRAY"
+    private const val SINGLE = "_xlfn.SINGLE"
+
+    /** Index after the bracket that closes the one at [i]. */
+    private fun close(s: String, i: Int): Int {
+        var depth = 0
+        var k = i
+        while (k < s.length) {
+            when (s[k]) {
+                '"', '\'' -> {
+                    k = quoteEnd(s, k)
+                    continue
+                }
+                '[' -> {
+                    k = bracketEnd(s, k)
+                    continue
+                }
+                '(' -> depth++
+                ')' -> if (--depth == 0) return k + 1
+            }
+            k++
+        }
+        return s.length
+    }
+
+    /** Index after the reference, name, function or part in brackets that starts at [from]; [from] itself when there is none. */
+    private fun operandEnd(s: String, from: Int): Int {
+        var i = from
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\'') {
+                i = quoteEnd(s, i)
+                if (s.getOrNull(i) != '!') return from
+                i++
+                continue
+            }
+            if (c == '(') i = close(s, i) else if (c == '[') i = bracketEnd(s, i) else if (isWordChar(c)) {
+                while (i < s.length && isWordChar(s[i])) i++
+                when (s.getOrNull(i)) {
+                    '(' -> i = close(s, i)
+                    '[' -> i = bracketEnd(s, i)
+                    '!' -> {
+                        i++
+                        continue
+                    }
+                }
+            } else return from
+            // A sheet of another workbook: [1]Sheet1!A1.
+            if (c == '[' && i < s.length && isWordChar(s[i])) continue
+            if (s.getOrNull(i) != ':') break
+            i++
+        }
+        return if (s.getOrNull(i) == '#' && s.getOrNull(i + 1)?.isLetter() != true) i + 1 else i
+    }
+
+    /** The formula with # and @ as files have them, or null when one of them is out of place. */
+    fun fold(s: String): String? {
+        if ('#' !in s && '@' !in s) return s
+        val out = StringBuilder(s.length + 24)
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            when {
+                c == '"' -> quoteEnd(s, i).let {
+                    out.append(s, i, it)
+                    i = it
+                }
+                c == '@' -> {
+                    val e = operandEnd(s, i + 1)
+                    if (e == i + 1) return null
+                    out.append(SINGLE).append('(').append(fold(s.substring(i + 1, e)) ?: return null).append(')')
+                    i = e
+                }
+                c == '#' -> {
+                    val error = FormulaError.entries.firstOrNull { s.startsWith(it.code, i, ignoreCase = true) } ?: return null
+                    val e = i + error.code.length
+                    val spilled = s.getOrNull(e) == '#'
+                    if (spilled) out.append(SPILLED).append('(').append(error.code).append(')') else out.append(s, i, e)
+                    i = if (spilled) e + 1 else e
+                }
+                c == '\'' || c == '[' || isWordChar(c) -> {
+                    var e = i
+                    while (true) {
+                        if (e < s.length && s[e] == '\'') e = quoteEnd(s, e)
+                        if (e < s.length && s[e] == '[') e = bracketEnd(s, e)
+                        while (e < s.length && isWordChar(s[e])) e++
+                        if (e < s.length && s[e] == '[') e = bracketEnd(s, e)
+                        if (s.getOrNull(e) == '!') e++ else break
+                    }
+                    if (s.getOrNull(e) == '#' && s.getOrNull(e + 1)?.isLetter() != true) {
+                        if (part(s.substring(i, e).substringAfterLast('!'))?.let { it.row >= 0 && it.col >= 0 } != true) return null
+                        out.append(SPILLED).append('(').append(s, i, e).append(')')
+                        i = e + 1
+                    } else {
+                        out.append(s, i, e)
+                        i = e
+                    }
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /** The opposite of [fold]. */
+    private fun unfold(s: String): String {
+        if (!s.contains(SPILLED, ignoreCase = true) && !s.contains(SINGLE, ignoreCase = true)) return s
+        val out = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            var e = i + 1
+            if (s[i] == '"' || s[i] == '\'') e = quoteEnd(s, i) else if (s[i] == '[') e = bracketEnd(s, i) else if (isWordChar(s[i])) {
+                while (e < s.length && isWordChar(s[e])) e++
+                val name = s.substring(i, e)
+                val end = if (s.getOrNull(e) == '(') close(s, e) else e
+                if (end - e > 2 && s[end - 1] == ')') {
+                    val inner = unfold(s.substring(e + 1, end - 1))
+                    if (name.equals(SPILLED, ignoreCase = true)) {
+                        out.append(inner).append('#')
+                        i = end
+                        continue
+                    }
+                    if (name.equals(SINGLE, ignoreCase = true)) {
+                        out.append('@').append(if (operandEnd(inner, 0) == inner.length) inner else "($inner)")
+                        i = end
+                        continue
+                    }
+                }
+            }
+            out.append(s, i, e)
+            i = e
+        }
+        return out.toString()
     }
 
     /** Whether brackets and quotes are closed and nothing is missing at the end. Excel calls a file with other formulas damaged. */
@@ -294,14 +441,15 @@ internal object FormulaText {
             }
             i++
         }
-        val last = formula.trimEnd().last()
-        return open.isEmpty() && last !in "=+-*/^&<>,;:!("
+        val text = formula.trimEnd()
+        // Errors such as #REF! end in what otherwise wants more after it.
+        return open.isEmpty() && (text.last() !in "=+-*/^&<>,;:!(@" || FormulaError.entries.any { text.endsWith(it.code, ignoreCase = true) })
     }
 
     /** The opposite of [shown]: without the prefix, Excel would not know the function. */
     fun stored(formula: String): String = mapFunctions(
         mapTables(formula) { name, inner -> TablePart.parse(inner)?.takeIf { TablePart.Item.THIS_ROW in it.items }?.let { "${name.orEmpty()}[${it.write(file = true)}]" } },
-    ) { if (it.uppercase() in NEWER) PREFIX + it.uppercase() else it }
+    ) { word -> word.uppercase().let { if (it in SHEET_ONLY) SHEET_PREFIX + it else if (it in NEWER) PREFIX + it else word } }.let { fold(it) ?: it }
 
     private inline fun mapFunctions(formula: String, change: (String) -> String): String {
         val out = StringBuilder(formula.length + 8)

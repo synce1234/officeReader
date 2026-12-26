@@ -9,6 +9,9 @@ import com.officeviewer.internal.edit.FormulaShifter
 import com.officeviewer.internal.edit.NewImage
 import com.officeviewer.internal.edit.SheetEditSession
 import com.officeviewer.internal.edit.XmlDom
+import com.officeviewer.internal.formula.CellArea
+import com.officeviewer.internal.formula.Formula
+import com.officeviewer.internal.formula.FormulaArrays
 import com.officeviewer.internal.formula.FormulaCells
 import com.officeviewer.internal.formula.FormulaError
 import com.officeviewer.internal.formula.FormulaGraph
@@ -17,6 +20,7 @@ import com.officeviewer.internal.formula.FormulaRun
 import com.officeviewer.internal.formula.FormulaScope
 import com.officeviewer.internal.formula.FormulaTable
 import com.officeviewer.internal.formula.FormulaText
+import com.officeviewer.internal.formula.Grid
 import com.officeviewer.internal.formula.NoValue
 import com.officeviewer.internal.formula.TablePart
 import com.officeviewer.model.CellKind
@@ -186,19 +190,132 @@ internal class XlsxEditSession(
     /** Cells, by sheet, row and column, whose content has changed since formulas were last worked out. */
     private val touched = ArrayList<LongArray>()
 
-    /** For each cell of an array formula, the cell that holds it and whether there are others; keyed by `idKey(rowId, col)`. */
-    private val arrayCells = Array(totalSheets) { i ->
-        HashMap<Long, Pair<Long, Boolean>>().apply {
-            for ((k, range) in parsed.arrayFormulas[i]) {
-                val holder = idKey(XlsxSheetPatcher.keyRow(k), XlsxSheetPatcher.keyCol(k))
-                val single = range.firstRow == range.lastRow && range.firstCol == range.lastCol
-                put(holder, holder to !single)
-                for (r in range.firstRow..min(range.lastRow, baseRowCounts[i] - 1)) {
-                    for (c in range.firstCol..min(range.lastCol, usedCols[i] - 1)) put(idKey(r, c), holder to !single)
+    /** An array formula of the file: its range there, and whether it was entered for that range and has to keep it. */
+    private class BaseArray(val range: CellRange, val fixed: Boolean) {
+        val rows get() = range.lastRow - range.firstRow + 1
+        val cols get() = range.lastCol - range.firstCol + 1
+        val single get() = rows == 1 && cols == 1
+    }
+
+    /** The file's array formulas, by `idKey(rowId, col)` of the cell that holds each. */
+    private val baseArrays = Array(totalSheets) { i ->
+        HashMap<Long, BaseArray>().apply {
+            for ((k, range) in parsed.arrayFormulas[i]) put(idKey(XlsxSheetPatcher.keyRow(k), XlsxSheetPatcher.keyCol(k)), BaseArray(range, k !in parsed.dynamicArrays[i]))
+        }
+    }
+
+    /** The cells of the file that such a formula fills besides its own, with the key of that one. */
+    private val filledInFile = Array(totalSheets) { i ->
+        HashMap<Long, Long>().apply {
+            for ((holder, a) in baseArrays[i]) {
+                if (a.single) continue
+                for (r in a.range.firstRow..min(a.range.lastRow, baseRowCounts[i] - 1)) for (c in a.range.firstCol..min(a.range.lastCol, usedCols[i] - 1)) {
+                    val k = idKey(r, c)
+                    if (k != holder && k !in baseFormulas[i]) put(k, holder)
                 }
             }
         }
     }
+
+    /** Array formulas entered for a range that have been cleared, which sets their cells free. */
+    private val clearedArrays = HashSet<Pair<Int, Long>>()
+
+    /**
+     * The cells that an array formula worked out here fills, from its own at ([row], [col]) on, with their
+     * [values] row by row. Those are null when other content is in the way: #SPILL!.
+     */
+    private class Spill(var row: Int, val col: Int, val rows: Int, val cols: Int, val fixed: Boolean, val values: Array<Any>?) {
+        fun contains(r: Int, c: Int) = r in row until row + rows && c in col until col + cols
+        fun value(r: Int, c: Int): Any? = if (values == null || !contains(r, c)) null else values[(r - row) * cols + c - col]
+        fun area(sheet: Int) = CellArea(sheet, row, col, row + rows - 1, col + cols - 1)
+    }
+
+    /** Array formulas worked out here that have more than one value, by `idKey(rowId, col)`. */
+    private val spills = Array(totalSheets) { HashMap<Long, Spill>() }
+
+    /** The cells they fill, as they are shown, by [XlsxSheetPatcher.cellKey]. */
+    private val filled = Array(totalSheets) { HashMap<Long, Spill>() }
+
+    /** How far down and right these go. */
+    private val filledRows = IntArray(totalSheets)
+    private val filledCols = IntArray(totalSheets)
+
+    /** The file's array formulas whose row has been deleted. */
+    private val lostArrays = Array(totalSheets) { emptySet<Long>() }
+
+    /**
+     * Which array formulas could not fill their cells, by sheet and key: those with something in the way, and those
+     * that go round in a circle. Of two that want the same cell the one worked out first has it, so that what
+     * a workbook shows is not known from its content alone.
+     */
+    private class Outcome(val blocked: Set<Pair<Int, Long>>, val stuck: Set<Pair<Int, Long>>)
+
+    private var stuckArrays: Set<Pair<Int, Long>> = emptySet()
+
+    /** What to come to when a command is undone or done again. */
+    private var expected: Outcome? = null
+
+    private fun outcome() = Outcome(
+        HashSet<Pair<Int, Long>>().apply { for (i in 0 until totalSheets) for ((k, s) in spills[i]) if (s.values == null) add(i to k) },
+        stuckArrays,
+    )
+
+    /** Has [cmd], which has just been done, come to the same arrays each time. */
+    private fun keeping(before: Outcome, cmd: EditCommand): EditCommand {
+        val after = outcome()
+        fun run(end: Outcome, action: () -> Unit) {
+            expected = end
+            try {
+                action()
+            } finally {
+                expected = null
+            }
+        }
+        return object : EditCommand {
+            override fun undo() = run(before) { cmd.undo() }
+            override fun redo() = run(after) { cmd.redo() }
+        }
+    }
+
+    private enum class Fill { /** Not filled by a formula of the file. */ NONE, /** The file's value holds. */ FILE, /** The formula has changed. */ GONE, UNKNOWN }
+
+    private fun fill(sheet: Int, k: Long): Fill {
+        val holder = filledInFile[sheet][k] ?: return Fill.NONE
+        if (holder in edits[sheet] || holder in spills[sheet] || holder in lostArrays[sheet]) return Fill.GONE
+        return when (computed[sheet][holder]) {
+            null -> Fill.FILE
+            STALE -> Fill.UNKNOWN
+            else -> Fill.GONE
+        }
+    }
+
+    /** The cells filled by one array formula, its own first, as they are shown. */
+    private class ArrayCells(val row: Int, val col: Int, val rows: Int, val cols: Int, val fixed: Boolean) {
+        val range get() = CellRange(row, col, row + rows - 1, col + cols - 1)
+    }
+
+    /** The array of the file held by [holder], if it still is as in the file. */
+    private fun fileArray(sheet: Int, holder: Long): ArrayCells? {
+        val a = baseArrays[sheet][holder]?.takeIf { !it.single } ?: return null
+        if (holder in edits[sheet] || holder in spills[sheet] || holder in lostArrays[sheet]) return null
+        if (computed[sheet][holder].let { it != null && it !== STALE }) return null
+        return ArrayCells(rowOrders[sheet].indexOf(keyRowId(holder)), keyCol(holder), a.rows, a.cols, a.fixed)
+    }
+
+    private fun arrayCells(sheet: Int, row: Int, col: Int): ArrayCells? {
+        filled[sheet][XlsxSheetPatcher.cellKey(row, col)]?.let { return ArrayCells(it.row, it.col, it.rows, it.cols, it.fixed) }
+        if (row >= rowOrders[sheet].size) return null
+        val k = idKey(rowOrders[sheet][row], col)
+        return fileArray(sheet, if (fill(sheet, k).let { it == Fill.FILE || it == Fill.UNKNOWN }) filledInFile[sheet].getValue(k) else k)
+    }
+
+    private fun allArrayCells(sheet: Int): List<ArrayCells> =
+        spills[sheet].values.filter { it.values != null }.map { ArrayCells(it.row, it.col, it.rows, it.cols, it.fixed) } + baseArrays[sheet].keys.mapNotNull { fileArray(sheet, it) }
+
+    override fun arrayAt(sheetIndex: Int, row: Int, col: Int): CellRange? =
+        if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) null else arrayCells(sheetIndex, row, col)?.range
+
+    override fun hasArrays(sheetIndex: Int, range: CellRange): Boolean = sheetIndex in 0 until sheetCount && allArrayCells(sheetIndex).any { it.range.touches(range) }
 
     private fun baseStyleIdxById(sheetIndex: Int, rowId: Int, col: Int): Int {
         if (rowId < 0) return 0
@@ -211,6 +328,7 @@ internal class XlsxEditSession(
     private fun baseRawById(sheetIndex: Int, rowId: Int, col: Int): String {
         if (rowId < 0) return ""
         val k = idKey(rowId, col)
+        if (k in filledInFile[sheetIndex]) return ""
         (movedFormulas[sheetIndex][k] ?: baseFormulas[sheetIndex][k])?.let { return it }
         val cell = baseSheets[sheetIndex].cell(rowId, col) ?: return ""
         return when {
@@ -231,6 +349,8 @@ internal class XlsxEditSession(
 
     override fun rawCell(sheetIndex: Int, row: Int, col: Int): String {
         if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return ""
+        // As in Excel, a cell filled by an array formula shows that formula.
+        arrayCells(sheetIndex, row, col)?.let { if (it.row != row || it.col != col) return rawCell(sheetIndex, it.row, it.col) }
         if (row >= rowOrders[sheetIndex].size) return ""
         val rId = rowOrders[sheetIndex][row]
         return edits[sheetIndex][idKey(rId, col)] ?: baseRawById(sheetIndex, rId, col)
@@ -245,14 +365,20 @@ internal class XlsxEditSession(
         val header = if (row < order.size) headerCells[sheetIndex to idKey(order[row], col)] else null
         clean = if (header != null) headerName(header, clean) else withTableNames(clean, sheetIndex, row, col)
         if (old == clean) return null
+        val array = arrayCells(sheetIndex, row, col)
+        if (array != null && (array.row != row || array.col != col)) return null
+        val clears = array?.fixed == true && clean.isEmpty()
+        if (array?.fixed == true && !clears && classifyInput(clean) !is XlsxCellValue.Formula) return null
         val renamed = header?.let { (t, c) -> rename(t, c, clean) }
 
         val prevRows = order.size
         val addedRowIds = if (row >= prevRows) IntArray(row - prevRows + 1) { nextRowIds[sheetIndex]-- } else EMPTY_INTS
         val targetRowId = if (row < prevRows) order[row] else addedRowIds.last()
 
+        val start = outcome()
         val cmd = object : EditCommand {
             override fun undo() {
+                if (clears) clearedArrays.remove(sheetIndex to idKey(targetRowId, col))
                 putRawById(sheetIndex, targetRowId, col, old)
                 renamed?.undo()
                 if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
@@ -262,12 +388,13 @@ internal class XlsxEditSession(
             override fun redo() {
                 for (id in addedRowIds) order.add(id)
                 renamed?.redo()
+                if (clears) clearedArrays.add(sheetIndex to idKey(targetRowId, col))
                 putRawById(sheetIndex, targetRowId, col, clean)
                 refresh(sheetIndex)
             }
         }
         cmd.redo()
-        return cmd
+        return keeping(start, cmd)
     }
 
     override fun updateCellStyle(sheetIndex: Int, row: Int, col: Int, patch: CellStylePatch): EditCommand? {
@@ -383,7 +510,7 @@ internal class XlsxEditSession(
             all = next
         }
         if ((all.firstRow == all.lastRow && all.firstCol == all.lastCol) || all in before) return null
-        if (tables.any { it.sheet == sheetIndex && it.range.touches(all) }) return null
+        if (tables.any { it.sheet == sheetIndex && it.range.touches(all) } || hasArrays(sheetIndex, all)) return null
         val after = before.filterNot { it.touches(all) } + all
 
         val order = rowOrders[sheetIndex]
@@ -403,9 +530,11 @@ internal class XlsxEditSession(
         if (changes.isNotEmpty() && rawCell(sheetIndex, all.firstRow, all.firstCol).isEmpty()) {
             changes.add(Change(order[all.firstRow], all.firstCol, "", changes.first().old))
         }
+        val start = outcome()
         val cmd = object : EditCommand {
             override fun undo() {
                 merges[sheetIndex] = before
+                touchSpills(sheetIndex)
                 for (ch in changes) putRawById(sheetIndex, ch.rowId, ch.col, ch.old)
                 if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
                 refresh(sheetIndex)
@@ -414,12 +543,13 @@ internal class XlsxEditSession(
             override fun redo() {
                 for (id in addedRowIds) order.add(id)
                 merges[sheetIndex] = after
+                touchSpills(sheetIndex)
                 for (ch in changes) putRawById(sheetIndex, ch.rowId, ch.col, ch.new)
                 refresh(sheetIndex)
             }
         }
         cmd.redo()
-        return cmd
+        return keeping(start, cmd)
     }
 
     override fun unmergeCells(sheetIndex: Int, range: CellRange): EditCommand? {
@@ -427,16 +557,23 @@ internal class XlsxEditSession(
         val before = merges[sheetIndex]
         val after = before.filterNot { it.touches(range) }
         if (after.size == before.size) return null
+        val start = outcome()
         val cmd = object : EditCommand {
             override fun undo() = put(before)
             override fun redo() = put(after)
             private fun put(list: List<CellRange>) {
                 merges[sheetIndex] = list
+                touchSpills(sheetIndex)
                 refresh(sheetIndex)
             }
         }
         cmd.redo()
-        return cmd
+        return keeping(start, cmd)
+    }
+
+    /** Merged cells are in the way of formulas that spill. */
+    private fun touchSpills(sheet: Int) {
+        for (s in spills[sheet].values) if (!s.fixed) touched.add(longArrayOf(sheet.toLong(), s.row.toLong(), s.col.toLong()))
     }
 
     private fun CellRange.touches(o: CellRange) =
@@ -485,6 +622,7 @@ internal class XlsxEditSession(
         if (sheetIndex !in 0 until sheetCount || at < 0) return null
         val order = rowOrders[sheetIndex]
         val idx = min(at, order.size)
+        if (allArrayCells(sheetIndex).any { it.fixed && idx > it.row && idx < it.row + it.rows }) return null
         val newId = nextRowIds[sheetIndex]--
         val op = RowOp(idx, +1)
         val mergesBefore = merges[sheetIndex]
@@ -503,6 +641,7 @@ internal class XlsxEditSession(
                 }
             }
         }
+        val start = outcome()
         val cmd = object : EditCommand {
             override fun undo() {
                 edits[sheetIndex].keys.removeAll(filled.keys)
@@ -523,18 +662,20 @@ internal class XlsxEditSession(
             }
         }
         cmd.redo()
-        return cmd
+        return keeping(start, cmd)
     }
 
     override fun deleteRow(sheetIndex: Int, at: Int): EditCommand? {
         if (sheetIndex !in 0 until sheetCount) return null
         val order = rowOrders[sheetIndex]
         if (at !in 0 until order.size) return null
+        if (allArrayCells(sheetIndex).any { it.fixed && it.rows > 1 && at in it.row until it.row + it.rows }) return null
         val removedId = order[at]
         val op = RowOp(at, -1)
         val mergesBefore = merges[sheetIndex]
         val mergesAfter = shiftMerges(mergesBefore, op)
         val shifted = rowShifts(sheetIndex, at = at, delta = -1, excludedRowId = removedId) ?: return null
+        val start = outcome()
         val cmd = object : EditCommand {
             override fun undo() {
                 order.insert(at, removedId)
@@ -553,7 +694,7 @@ internal class XlsxEditSession(
             }
         }
         cmd.redo()
-        return cmd
+        return keeping(start, cmd)
     }
 
     /** What inserting or deleting a row does to formulas, names and tables; null when a table cannot do without the row. */
@@ -616,7 +757,9 @@ internal class XlsxEditSession(
     private fun input(sheet: Int, k: Long, raw: String): XlsxCellValue {
         if ((sheet to k) in headerCells) return XlsxCellValue.Text(raw)
         val value = classifyInput(raw)
-        if (value !is XlsxCellValue.Formula || '[' !in raw) return value
+        if (value !is XlsxCellValue.Formula) return value
+        if (FormulaText.fold(raw) == null) return XlsxCellValue.Text(raw)
+        if ('[' !in raw) return value
         // Excel calls a file damaged when a formula mentions a table or column that is not there.
         var known = true
         FormulaText.mapTables(raw) { name, inner ->
@@ -689,7 +832,7 @@ internal class XlsxEditSession(
 
     private fun putRawById(sheetIndex: Int, rowId: Int, col: Int, raw: String) {
         val k = idKey(rowId, col)
-        if (raw == baseRawById(sheetIndex, rowId, col)) edits[sheetIndex].remove(k) else edits[sheetIndex][k] = raw
+        if (raw == baseRawById(sheetIndex, rowId, col) && (sheetIndex to k) !in clearedArrays) edits[sheetIndex].remove(k) else edits[sheetIndex][k] = raw
         computed[sheetIndex].remove(k)
         usedCols[sheetIndex] = max(usedCols[sheetIndex], col + 1)
         val row = rowOrders[sheetIndex].indexOf(rowId)
@@ -708,6 +851,7 @@ internal class XlsxEditSession(
 
     private val cells = object : FormulaCells {
         override fun value(sheet: Int, row: Int, col: Int): Any? {
+            filled[sheet][XlsxSheetPatcher.cellKey(row, col)]?.let { s -> return s.value(row, col).let { if (it === STALE) throw NoValue() else it } }
             val order = rowOrders[sheet]
             if (row >= order.size) return null
             val rId = order[row]
@@ -719,10 +863,15 @@ internal class XlsxEditSession(
                     is XlsxCellValue.Text -> v.text
                     is XlsxCellValue.Number -> v.value
                     is XlsxCellValue.Bool -> v.value
-                    is XlsxCellValue.Formula -> throw NoValue()
+                    is XlsxCellValue.Formula, is XlsxCellValue.Filled -> throw NoValue()
                 }
             }
             if (rId < 0) return null
+            when (fill(sheet, k)) {
+                Fill.GONE -> return null
+                Fill.UNKNOWN -> throw NoValue()
+                else -> Unit
+            }
             val cell = baseSheets[sheet].cell(rId, col) ?: return null
             return when (cell.kind) {
                 CellKind.BOOLEAN -> cell.text == "TRUE"
@@ -733,14 +882,21 @@ internal class XlsxEditSession(
             }
         }
 
-        override fun rowCount(sheet: Int) = rowOrders[sheet].size
-        override fun colCount(sheet: Int) = usedCols[sheet]
+        override fun rowCount(sheet: Int) = max(rowOrders[sheet].size, filledRows[sheet])
+        override fun colCount(sheet: Int) = max(usedCols[sheet], filledCols[sheet])
         override fun isHidden(sheet: Int, row: Int): Boolean {
+            if (row >= rowOrders[sheet].size) return false
             val rId = rowOrders[sheet][row]
             return rId in 0 until baseSheets[sheet].rowCount && baseSheets[sheet].rowHeightsPt[rId] == 0f && rId !in rowHeightEdits[sheet]
         }
 
         override fun formula(sheet: Int, row: Int, col: Int) = graph.get(sheet, row, col)?.formula
+
+        override fun spilled(sheet: Int, row: Int, col: Int): CellArea? {
+            if (graph.get(sheet, row, col)?.array?.dynamic != true) return null
+            val cells = arrayCells(sheet, row, col) ?: return CellArea(sheet, row, col, row, col)
+            return CellArea(sheet, row, col, row + cells.rows - 1, col + cells.cols - 1)
+        }
     }
 
     private val scope = object : FormulaScope {
@@ -764,49 +920,203 @@ internal class XlsxEditSession(
     private fun track(sheet: Int, row: Int, k: Long) {
         val col = keyCol(k)
         val edited = edits[sheet][k]
-        if (edited != null) {
-            val isFormula = input(sheet, k, edited) is XlsxCellValue.Formula
-            graph.set(sheet, row, col, if (isFormula) FormulaParser.parse(edited, scope, sheet, row, col, typed = true) else null)
-            return
-        }
-        val array = arrayCells[sheet][k]
-        val holder = array?.first ?: k
-        val text = if (holder != k && holder in edits[sheet]) null else movedFormulas[sheet][holder] ?: baseFormulas[sheet][holder]
-        val formula = text?.let { FormulaParser.parse(it, scope, sheet, row, col, typed = false) }
-        // The cells of an array formula share its values, which are left to Excel.
-        graph.set(sheet, row, col, if (array?.second == true) formula?.withoutValue() else formula, array = array != null)
+        val text = if (edited == null) movedFormulas[sheet][k] ?: baseFormulas[sheet][k] else edited.takeIf { input(sheet, k, it) is XlsxCellValue.Formula }
+        val formula = text?.let { FormulaParser.parse(it, scope, sheet, row, col, typed = edited != null) }
+        graph.set(sheet, row, col, formula, formula?.let { arraySize(sheet, k, row, col, it) })
+    }
+
+    /** The cells that the formula now in a cell fills, if it is an array formula. */
+    private fun arraySize(sheet: Int, k: Long, row: Int, col: Int, formula: Formula): FormulaGraph.ArraySize? {
+        val base = baseArrays[sheet][k]?.takeIf { (sheet to k) !in clearedArrays }
+        val edited = k in edits[sheet]
+        if (base != null && (!edited || (base.fixed && !base.single))) return if (base.fixed) FormulaGraph.ArraySize(base.rows, base.cols) else FormulaGraph.ArraySize.DYNAMIC
+        if (!edited || !formula.needsArray) return null
+        // One that took the values of its own row, as those of older files do, still does when it is changed.
+        val before = if (formula.givesArray || k in baseArrays[sheet]) null else baseFormulas[sheet][k]
+        if (before != null && FormulaParser.parse(before, scope, sheet, row, col, typed = false).needsArray) return null
+        return FormulaGraph.ArraySize.DYNAMIC
     }
 
     private fun buildGraph() {
         graph.clear()
         valueless.clear()
         for (i in 0 until totalSheets) {
-            val keys = baseFormulas[i].keys + arrayCells[i].keys + edits[i].keys
+            val keys = baseFormulas[i].keys + edits[i].keys
             if (keys.isEmpty()) continue
             val rows = buildRowIdToVisual(rowOrders[i])
             for (k in keys) {
                 track(i, rows[keyRowId(k)] ?: continue, k)
-                if (k in baseFormulas[i] && (baseSheets[i].cell(keyRowId(k), keyCol(k))?.kind ?: CellKind.EMPTY) == CellKind.EMPTY) valueless.add(i to k)
+                if (k !in baseFormulas[i]) continue
+                val kind = baseSheets[i].cell(keyRowId(k), keyCol(k))?.kind ?: CellKind.EMPTY
+                // Files have #VALUE! for #SPILL!, which goes when what is in the way does.
+                if (kind == CellKind.EMPTY || (kind == CellKind.ERROR && baseArrays[i][k]?.fixed == false)) valueless.add(i to k)
             }
         }
         graphReady = true
+    }
+
+    // ---------------------------------------------------------------------- arrays
+
+    private fun measure(sheet: Int) {
+        filledRows[sheet] = spills[sheet].values.maxOfOrNull { if (it.values == null) 0 else it.row + it.rows } ?: 0
+        filledCols[sheet] = spills[sheet].values.maxOfOrNull { if (it.values == null) 0 else it.col + it.cols } ?: 0
+    }
+
+    private fun putSpill(sheet: Int, k: Long, spill: Spill?) {
+        val old = if (spill == null) spills[sheet].remove(k) else spills[sheet].put(k, spill)
+        for ((s, put) in listOf(old to false, spill to true)) {
+            if (s?.values == null) continue
+            for (r in s.row until s.row + s.rows) for (c in s.col until s.col + s.cols) XlsxSheetPatcher.cellKey(r, c).let {
+                // After rows have moved, two may want the same cell until they are worked out again.
+                if (put) filled[sheet][it] = s else if (filled[sheet][it] === s) filled[sheet].remove(it)
+            }
+        }
+        if (old != null || spill != null) measure(sheet)
+    }
+
+    /** Finds the places of the arrays again after rows of a sheet have moved. */
+    private fun placeSpills(sheet: Int) {
+        val rows = buildRowIdToVisual(rowOrders[sheet])
+        lostArrays[sheet] = baseArrays[sheet].keys.filterTo(HashSet()) { keyRowId(it) !in rows }
+        filled[sheet].clear()
+        val all = spills[sheet].toMap()
+        spills[sheet].clear()
+        for ((k, s) in all) {
+            s.row = rows[keyRowId(k)] ?: continue
+            putSpill(sheet, k, s)
+        }
+        measure(sheet)
+    }
+
+    /** Whether a cell has content of its own, or that of another array than the one of [holder]. */
+    private fun isTaken(sheet: Int, row: Int, col: Int, holder: Long): Boolean {
+        // Even in its own cells there may be something, after rows have moved.
+        if (filled[sheet][XlsxSheetPatcher.cellKey(row, col)].let { it != null && it !== spills[sheet][holder] }) return true
+        if (row >= rowOrders[sheet].size) return false
+        val k = idKey(rowOrders[sheet][row], col)
+        edits[sheet][k]?.let { return it.isNotEmpty() }
+        if (keyRowId(k) < 0) return false
+        if (k in baseFormulas[sheet]) return true
+        return when (fill(sheet, k)) {
+            Fill.NONE -> (baseSheets[sheet].cell(keyRowId(k), col)?.kind ?: CellKind.EMPTY) != CellKind.EMPTY
+            Fill.GONE -> false
+            else -> filledInFile[sheet][k] != holder
+        }
+    }
+
+    /** The values of an array formula, and the cells they fill. */
+    private fun spillOf(e: FormulaGraph.Entry, k: Long, run: FormulaRun): Spill {
+        val size = e.array!!
+        var x: Any = e.formula.evalArray(run, e.sheet, e.row, e.col)
+        fun make(rows: Int, cols: Int, blocked: Boolean = false): Spill {
+            if (!blocked && rows.toLong() * cols > FormulaArrays.MAX_CELLS) throw NoValue()
+            val g = x as? Grid
+            val values = if (blocked) null else Array(rows * cols) { i ->
+                // In a range given for it, a single row or column is repeated, and what is over has no value.
+                val r = if (g?.rows == 1) 0 else i / cols
+                val c = if (g?.cols == 1) 0 else i % cols
+                if (g == null) x else if (r >= g.rows || c >= g.cols) FormulaError.NA else Formula.result(g.get(r, c))
+            }
+            return Spill(e.row, e.col, rows, cols, !size.dynamic, values)
+        }
+        fun readsItself(rows: Int, cols: Int) = CellArea(e.sheet, e.row, e.col, e.row + rows - 1, e.col + cols - 1).let { all -> e.formula.areas.any { it.touches(all) } }
+        if (!size.dynamic) {
+            if (readsItself(size.rows, size.cols)) x = FormulaError.REF
+            return make(size.rows, size.cols)
+        }
+        val g = x as? Grid ?: return make(1, 1)
+        if (e.row + g.rows > SheetBuilder.MAX_ROWS || e.col + g.cols > SheetBuilder.MAX_COLS) return make(1, 1, blocked = true)
+        if (readsItself(g.rows, g.cols)) {
+            x = FormulaError.REF
+            return make(1, 1)
+        }
+        val whole = make(g.rows, g.cols)
+        val range = CellRange(e.row, e.col, e.row + g.rows - 1, e.col + g.cols - 1)
+        val blocked = expected?.blocked?.contains(e.sheet to k) == true || merges[e.sheet].any { it.touches(range) } || tables.any { it.sheet == e.sheet && it.range.touches(range) } ||
+            (range.firstRow..range.lastRow).any { r -> (range.firstCol..range.lastCol).any { c -> (r != e.row || c != e.col) && isTaken(e.sheet, r, c, k) } }
+        return if (blocked) make(g.rows, g.cols, blocked = true) else whole
+    }
+
+    /** Works out an array formula. The cells whose values change with it, but for its own, are added to [out]. */
+    private fun workOutArray(e: FormulaGraph.Entry, run: FormulaRun, stuck: Boolean, out: MutableList<CellArea>) {
+        val k = idKey(rowOrders[e.sheet][e.row], e.col)
+        val old = spills[e.sheet][k]
+        val base = baseArrays[e.sheet][k]?.takeIf { !it.single && old == null }
+        val before = computed[e.sheet][k]
+        val new = try {
+            if (stuck) null else spillOf(e, k, run)
+        } catch (_: NoValue) {
+            val size = e.array!!
+            // That it is not known has to be told to the cells too, unless they still are as in the file.
+            if (k in edits[e.sheet] && size.rows * size.cols > 1) Spill(e.row, e.col, size.rows, size.cols, true, Array(size.rows * size.cols) { STALE })
+            else Spill(e.row, e.col, 1, 1, e.array.dynamic.not(), arrayOf(STALE))
+        } catch (_: StackOverflowError) {
+            Spill(e.row, e.col, 1, 1, false, arrayOf(STALE))
+        }
+        val value = if (new == null) FormulaError.REF else if (new.values == null) FormulaError.SPILL else new.values[0]
+        // From the file's values nothing is known to be the same.
+        var from: CellArea? = if (base != null && (before == null || (before === STALE) != (value === STALE))) CellArea(e.sheet, e.row, e.col, e.row + base.rows - 1, e.col + base.cols - 1) else null
+        fun add(r: Int, c: Int) {
+            from = from?.let { CellArea(e.sheet, min(it.r0, r), min(it.c0, c), max(it.r1, r), max(it.c1, c)) } ?: CellArea(e.sheet, r, c, r, c)
+        }
+        for ((one, other) in listOf(old to new, new to old)) {
+            if (one?.values == null) continue
+            for (r in one.row until one.row + one.rows) for (c in one.col until one.col + one.cols) {
+                if ((r != e.row || c != e.col) && one.value(r, c) != other?.value(r, c)) add(r, c)
+            }
+        }
+        from?.let { out.add(it) }
+        putSpill(e.sheet, k, new?.takeIf { it.rows * it.cols > 1 || it.values == null })
+        computed[e.sheet][k] = value
     }
 
     /** Works out the formulas that depend on the cells touched and on the row moved, and adds their sheets to [changed]. */
     private fun recalculate(shifts: Shifts?, changed: MutableSet<Int>) {
         if (edits.all { it.isEmpty() } && rowOps.all { it.isEmpty() }) {
             // All is as in the file again, and so are the values.
-            for (i in 0 until totalSheets) if (computed[i].isNotEmpty()) {
+            for (i in 0 until totalSheets) {
+                if (computed[i].isNotEmpty()) changed.add(i)
                 computed[i].clear()
-                changed.add(i)
+                spills[i].clear()
+                filled[i].clear()
+                lostArrays[i] = emptySet()
+                measure(i)
             }
+            stuckArrays = emptySet()
             graphReady = false
             return
         }
+        if (shifts != null && shifts.sheet >= 0) placeSpills(shifts.sheet)
         if (!graphReady || shifts != null) buildGraph() else {
             for ((sheet, row, col) in touched) track(sheet.toInt(), row.toInt(), idKey(rowOrders[sheet.toInt()][row.toInt()], col.toInt()))
         }
-        val seeds = ArrayList(touched)
+        var seeds = ArrayList(touched)
+        var areas = ArrayList<CellArea>()
+        for ((s, row, col) in touched) {
+            val sheet = s.toInt()
+            val k = idKey(rowOrders[sheet][row.toInt()], col.toInt())
+            if (graph.get(sheet, row.toInt(), col.toInt())?.array == null) {
+                // An array formula that was here leaves its cells.
+                spills[sheet][k]?.takeIf { it.values != null }?.let { areas.add(it.area(sheet)) }
+                putSpill(sheet, k, null)
+                baseArrays[sheet][k]?.let { areas.add(CellArea(sheet, row.toInt(), col.toInt(), row.toInt() + it.rows - 1, col.toInt() + it.cols - 1)) }
+            }
+            for (x in spills[sheet].values) if (!x.fixed && x.contains(row.toInt(), col.toInt())) seeds.add(longArrayOf(s, x.row.toLong(), x.col.toLong()))
+        }
+        // Those that did not come to anything may now, or have to again.
+        val end = expected
+        val again = HashSet(stuckArrays)
+        if (end != null) for (i in 0 until totalSheets) for ((k, x) in spills[i].toMap()) {
+            if (x.values == null) again.add(i to k) else if ((i to k) in end.blocked || (i to k) in end.stuck) {
+                areas.add(x.area(i))
+                putSpill(i, k, null)
+                again.add(i to k)
+            }
+        }
+        for ((i, k) in again) {
+            val row = rowOrders[i].indexOf(keyRowId(k))
+            if (row >= 0) seeds.add(longArrayOf(i.toLong(), row.toLong(), keyCol(k).toLong()))
+        }
         for ((i, k) in valueless) {
             if (k in computed[i] || k in edits[i]) continue
             val row = rowOrders[i].indexOf(keyRowId(k))
@@ -816,32 +1126,65 @@ internal class XlsxEditSession(
             for (e in graph.all) {
                 val f = e.formula
                 val here = e.sheet == shifts.sheet
-                if ((here && (e.row == shifts.at || f.usesPlace)) || (f.usesNames && shifts.movesNames) || f.areas.any { it.sheet == shifts.sheet && it.r1 >= shifts.at } ||
+                if ((here && (e.row == shifts.at || f.usesPlace || e.array != null)) || (f.usesNames && shifts.movesNames) || f.areas.any { it.sheet == shifts.sheet && it.r1 >= shifts.at } ||
                     (e.sheet to idKey(rowOrders[e.sheet][e.row], e.col)) in shifts.keys
                 ) seeds.add(longArrayOf(e.sheet.toLong(), e.row.toLong(), e.col.toLong()))
             }
         }
-        val run = FormulaRun(cells, nowSerial(parsed.date1904), parsed.date1904, scope, graph::settle)
         fun put(e: FormulaGraph.Entry, value: Any) {
             computed[e.sheet][idKey(rowOrders[e.sheet][e.row], e.col)] = value
             changed.add(e.sheet)
         }
-        graph.recalculate(
-            seeds,
-            work = { e ->
-                put(
-                    e,
-                    try {
-                        e.formula.eval(run, e.sheet, e.row, e.col, e.array)
-                    } catch (_: NoValue) {
-                        STALE
-                    } catch (_: StackOverflowError) {
-                        STALE
-                    },
-                )
-            },
-            circular = { put(it, if (parsed.iterates) STALE else FormulaError.REF) },
-        )
+        val now = nowSerial(parsed.date1904)
+        // Which cells an array fills is known only once it is worked out; what reads those comes after, in another round.
+        val stuck = HashSet(end?.stuck.orEmpty())
+        var round = 0
+        while (true) {
+            // Cells that others have left may be free for those that were blocked.
+            for (i in 0 until totalSheets) for (x in spills[i].values) {
+                if (x.values == null && x.area(i).let { all -> areas.any { it.touches(all) } }) seeds.add(longArrayOf(i.toLong(), x.row.toLong(), x.col.toLong()))
+            }
+            val out = ArrayList<CellArea>()
+            val movers = HashSet<Pair<Int, Long>>()
+            val run = FormulaRun(cells, now, parsed.date1904, scope, graph::settle)
+            graph.recalculate(
+                seeds, areas, again = round > 0,
+                work = { e ->
+                    if (e.array != null) {
+                        val key = e.sheet to idKey(rowOrders[e.sheet][e.row], e.col)
+                        val size = out.size
+                        workOutArray(e, run, key in stuck, out)
+                        if (out.size > size) movers.add(key)
+                        changed.add(e.sheet)
+                    } else {
+                        put(
+                            e,
+                            try {
+                                e.formula.eval(run, e.sheet, e.row, e.col, false)
+                            } catch (_: NoValue) {
+                                STALE
+                            } catch (_: StackOverflowError) {
+                                STALE
+                            },
+                        )
+                    }
+                },
+                circular = { e ->
+                    if (e.array != null) {
+                        val k = idKey(rowOrders[e.sheet][e.row], e.col)
+                        spills[e.sheet][k]?.takeIf { it.values != null }?.let { out.add(it.area(e.sheet)) }
+                        putSpill(e.sheet, k, null)
+                    }
+                    put(e, if (parsed.iterates) STALE else FormulaError.REF)
+                },
+            )
+            if (out.isEmpty() || round > 2 * MAX_ROUNDS) break
+            // Arrays that keep changing one another go round in a circle.
+            if (++round >= MAX_ROUNDS) stuck.addAll(movers)
+            areas = out
+            seeds = ArrayList()
+        }
+        stuckArrays = stuck
     }
 
     private fun formulaCell(value: Any, style: CellStyle, fmt: String?): SheetCell = when (value) {
@@ -855,6 +1198,8 @@ internal class XlsxEditSession(
         STALE -> null
         is Double -> CachedValue.Num(value)
         is Boolean -> CachedValue.Bool(value)
+        // Files have the newer errors as this one.
+        FormulaError.SPILL, FormulaError.CALC -> CachedValue.Err(FormulaError.VALUE.code)
         is FormulaError -> CachedValue.Err(value.code)
         else -> CachedValue.Str(value.toString())
     }
@@ -874,7 +1219,7 @@ internal class XlsxEditSession(
             return
         }
 
-        val rowCount = order.size
+        val rowCount = max(order.size, filledRows[sheetIndex])
         var maxCol = baseSheet.colCount - 1
         val touchedColsByRowId = HashMap<Int, HashSet<Int>>()
         for ((k, raw) in sheetEdits) {
@@ -900,13 +1245,15 @@ internal class XlsxEditSession(
             maxCol = max(maxCol, last)
         }
         for (c in setWidths.keys) maxCol = max(maxCol, c)
+        maxCol = max(maxCol, filledCols[sheetIndex] - 1)
         for (m in merges[sheetIndex]) maxCol = max(maxCol, min(m.lastCol, SheetBuilder.MAX_COLS - 1))
         val colCount = max(0, maxCol + 1)
         val colWidths = FloatArray(colCount) { colWidth(it) }
         val rowHeights = FloatArray(rowCount)
         val rows = arrayOfNulls<SheetRow>(rowCount)
 
-        for (vr in 0 until rowCount) {
+        java.util.Arrays.fill(rowHeights, DEFAULT_ROW_PT)
+        for (vr in 0 until order.size) {
             val rId = order[vr]
             val touchedCols = touchedColsByRowId[rId]
             if (rId >= 0 && touchedCols == null) {
@@ -959,6 +1306,8 @@ internal class XlsxEditSession(
                         is XlsxCellValue.Bool -> {
                             map[c] = SheetCell(if (typed.value) "TRUE" else "FALSE", CellKind.BOOLEAN, cellStyle)
                         }
+                        // Only made for saving.
+                        is XlsxCellValue.Filled -> Unit
                         is XlsxCellValue.Formula -> {
                             map[c] = SheetCell(typed.expr, CellKind.TEXT, cellStyle)
                         }
@@ -980,8 +1329,10 @@ internal class XlsxEditSession(
             rows[vr] = buildRow(map)
         }
 
+        showArrays(sheetIndex, rows)
+
         for ((rId, height) in rowHeightEdits[sheetIndex]) {
-            for (vr in 0 until rowCount) if (order[vr] == rId) rowHeights[vr] = height
+            for (vr in 0 until order.size) if (order[vr] == rId) rowHeights[vr] = height
         }
 
         // Shift row-dependent sheet structures cleanly for live rendering.
@@ -1028,6 +1379,35 @@ internal class XlsxEditSession(
         )
 
         replaceSheet(sheetIndex, sheet)
+    }
+
+    /** Puts in [rows] the values that array formulas give other cells, and takes out those of the file they no longer give. */
+    private fun showArrays(sheetIndex: Int, rows: Array<SheetRow?>) {
+        val order = rowOrders[sheetIndex]
+        val values = TreeMap<Int, HashMap<Int, Any?>>()
+        if (filledInFile[sheetIndex].isNotEmpty()) {
+            val rowOf = buildRowIdToVisual(order)
+            for (k in filledInFile[sheetIndex].keys) {
+                val row = rowOf[keyRowId(k)] ?: continue
+                if (k !in edits[sheetIndex] && fill(sheetIndex, k) == Fill.GONE) values.getOrPut(row) { HashMap() }[keyCol(k)] = null
+            }
+        }
+        for (s in spills[sheetIndex].values) {
+            if (s.values == null) continue
+            for (r in s.row until s.row + s.rows) for (c in s.col until s.col + s.cols) if (r != s.row || c != s.col) values.getOrPut(r) { HashMap() }[c] = s.value(r, c)
+        }
+        for ((r, cells) in values) {
+            val map = TreeMap<Int, SheetCell>()
+            rows[r]?.let { for (i in it.columns.indices) map[it.columns[i]] = it.cells[i] }
+            for ((c, value) in cells) {
+                val rId = if (r < order.size) order[r] else -1
+                val index = baseStyleIdxById(sheetIndex, rId, c)
+                val style = if (r < order.size) cellStyle(sheetIndex, r, c) else CellStyle.DEFAULT
+                if (value != null && value !== STALE) map[c] = formulaCell(value, style, parsed.xfFormats.getOrNull(index))
+                else if (style != CellStyle.DEFAULT) map[c] = SheetCell("", CellKind.EMPTY, style) else map.remove(c)
+            }
+            rows[r] = buildRow(map)
+        }
     }
 
     /** Live comments: originals mapped to their current rows with edits applied, then newly added ones. */
@@ -1125,9 +1505,26 @@ internal class XlsxEditSession(
                 val vk = XlsxSheetPatcher.cellKey(vr, vc)
                 val classified = input(i, k, raw)
                 cellValues[vk] = if (classified is XlsxCellValue.Formula) {
-                    XlsxCellValue.Formula(FormulaText.stored(classified.expr), computed[i][k]?.let { cachedValue(it) })
+                    XlsxCellValue.Formula(FormulaText.stored(classified.expr), computed[i][k]?.let { cachedValue(it) }, arrayRef(i, k, vr, vc))
                 } else {
                     classified
+                }
+            }
+            // Formulas of the file that spill may now fill other cells.
+            for ((k, a) in baseArrays[i]) {
+                if (a.fixed || k in edits[i]) continue
+                val value = computed[i][k]?.takeIf { it !== STALE } ?: continue
+                val vr = rMap[keyRowId(k)] ?: continue
+                cellValues[XlsxSheetPatcher.cellKey(vr, keyCol(k))] = XlsxCellValue.Formula(FormulaText.stored(baseRawById(i, keyRowId(k), keyCol(k))), cachedValue(value), arrayRef(i, k, vr, keyCol(k)))
+            }
+            for (k in filledInFile[i].keys) {
+                val vr = rMap[keyRowId(k)] ?: continue
+                if (k !in edits[i] && fill(i, k) == Fill.GONE) cellValues[XlsxSheetPatcher.cellKey(vr, keyCol(k))] = XlsxCellValue.Clear
+            }
+            for (s in spills[i].values) {
+                if (s.values == null) continue
+                for (r in s.row until s.row + s.rows) for (c in s.col until s.col + s.cols) {
+                    if (r != s.row || c != s.col) cellValues[XlsxSheetPatcher.cellKey(r, c)] = XlsxCellValue.Filled(cachedValue(s.value(r, c)!!))
                 }
             }
             val pictures = addedImages[i].map { SheetPicture(it.source, it.rowAfter(rowOps[i]), it.col, it.widthPt, it.heightPt) }
@@ -1160,6 +1557,14 @@ internal class XlsxEditSession(
             )
         }
         XlsxSheetPatcher.save(workingFile, target, parsed.mainPart, patches, streamThresholdBytes, extraModified)
+    }
+
+    private fun arrayRef(sheet: Int, k: Long, row: Int, col: Int): ArrayRef? {
+        val size = graph.get(sheet, row, col)?.array ?: return null
+        val s = spills[sheet][k]?.takeIf { it.values != null }
+        val rows = if (size.dynamic) s?.rows ?: 1 else size.rows
+        val cols = if (size.dynamic) s?.cols ?: 1 else size.cols
+        return ArrayRef(CellRange(row, col, row + rows - 1, col + cols - 1), size.dynamic)
     }
 
     override fun close() {
@@ -1223,6 +1628,9 @@ internal class XlsxEditSession(
     companion object {
         /** Stands for the value of a formula that can no longer be told. */
         private val STALE = Any()
+
+        /** How often arrays may change the cells that others are worked out from. */
+        private const val MAX_ROUNDS = 100
 
         private val EMPTY_INTS = IntArray(0)
         private const val DEFAULT_ROW_PT = 15f
