@@ -147,6 +147,8 @@ internal interface SheetEditSession : EditSession {
     fun cellStyle(sheetIndex: Int, row: Int, col: Int): CellStyle = CellStyle.DEFAULT
     fun updateCellStyle(sheetIndex: Int, row: Int, col: Int, patch: CellStylePatch): EditCommand? = null
     fun insertRow(sheetIndex: Int, at: Int): EditCommand? = null
+
+    /** Deletes a row; null when it has to stay, such as the header of a table. */
     fun deleteRow(sheetIndex: Int, at: Int): EditCommand? = null
     fun insertCol(sheetIndex: Int, at: Int): EditCommand? = null
     fun deleteCol(sheetIndex: Int, at: Int): EditCommand? = null

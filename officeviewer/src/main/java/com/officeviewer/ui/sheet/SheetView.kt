@@ -326,7 +326,7 @@ internal fun WorkbookView(
                         if (edit.deleteRow(index, er)) {
                             val newRows = (edit.document as? Workbook)?.sheets?.getOrNull(index)?.rowCount ?: 0
                             editCell = if (newRows <= 0) null else min(er, newRows - 1) to ec
-                        }
+                        } else notice = strings.rowKeptByTable
                     },
                     onInsertColLeft = {
                         commitEditCell()

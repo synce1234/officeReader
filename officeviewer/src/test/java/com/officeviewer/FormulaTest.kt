@@ -30,7 +30,7 @@ class FormulaTest {
     private class TestSheet(val name: String, val hidden: Boolean = false, vararg val cells: Pair<String, String>)
 
     /** Cells are given as XML after `<c r=".."`, such as `><v>1</v>`, or as a number, a text, or a formula with `=` and maybe its value after `|`. */
-    private fun book(vararg sheets: TestSheet, names: String = "", calc: String = ""): File {
+    private fun book(vararg sheets: TestSheet, names: String = "", calc: String = "", tables: Map<Int, List<String>> = emptyMap()): File {
         val file = tmp.newFile("b${System.nanoTime()}.xlsx")
         ZipOutputStream(file.outputStream()).use { z ->
             fun put(name: String, text: String) {
@@ -44,7 +44,8 @@ class FormulaTest {
             put(
                 "[Content_Types].xml",
                 """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="$ct.sheet.main+xml"/>""" +
-                    sheets.indices.joinToString("") { """<Override PartName="/xl/worksheets/sheet$it.xml" ContentType="$ct.worksheet+xml"/>""" } + "</Types>",
+                    sheets.indices.joinToString("") { """<Override PartName="/xl/worksheets/sheet$it.xml" ContentType="$ct.worksheet+xml"/>""" } +
+                    tables.flatMap { (i, l) -> l.indices.map { """<Override PartName="/xl/tables/table${i}_$it.xml" ContentType="$ct.table+xml"/>""" } }.joinToString("") + "</Types>",
             )
             put("_rels/.rels", """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="$rel/officeDocument" Target="xl/workbook.xml"/></Relationships>""")
             put(
@@ -62,10 +63,17 @@ class FormulaTest {
                 val rows = s.cells.groupBy { it.first.trimStart { c -> c.isLetter() }.toInt() }.toSortedMap()
                 put(
                     "xl/worksheets/sheet$i.xml",
-                    """<worksheet xmlns="$ns"><sheetData>""" + rows.entries.joinToString("") { (r, cells) ->
+                    """<worksheet xmlns="$ns" xmlns:r="$rel"><sheetData>""" + rows.entries.joinToString("") { (r, cells) ->
                         """<row r="$r">""" + cells.joinToString("") { (ref, x) -> "<c r=\"$ref\"" + content(x) + "</c>" } + "</row>"
-                    } + "</sheetData></worksheet>",
+                    } + "</sheetData>" + tables[i]?.let { l -> "<tableParts count=\"${l.size}\">" + l.indices.joinToString("") { "<tablePart r:id=\"t$it\"/>" } + "</tableParts>" }.orEmpty() + "</worksheet>",
                 )
+                val list = tables[i] ?: continue
+                put(
+                    "xl/worksheets/_rels/sheet$i.xml.rels",
+                    """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""" +
+                        list.indices.joinToString("") { """<Relationship Id="t$it" Type="$rel/table" Target="../tables/table${i}_$it.xml"/>""" } + "</Relationships>",
+                )
+                list.forEachIndexed { t, x -> put("xl/tables/table${i}_$t.xml", x.replace("<table ", "<table xmlns=\"$ns\" id=\"${i * 10 + t + 1}\" ")) }
             }
         }
         return file
@@ -94,6 +102,217 @@ class FormulaTest {
     private fun save(s: OfficeEditState, file: File = tmp.newFile()): File = file.also { runBlocking { assertEquals(SaveResult.Saved, s.saveTo(it)) } }
     private fun part(file: File, name: String) = ZipFile(file).use { z -> z.getInputStream(z.getEntry(name)).readBytes().decodeToString() }
     private fun cellXml(file: File, sheet: Int, ref: String) = Regex("""<c r="$ref"[^>]*?(/>|>.*?</c>)""").find(part(file, "xl/worksheets/sheet$sheet.xml"))?.value ?: ""
+
+    // ------------------------------------------------------------------ tables
+
+    private fun table(name: String, ref: String, columns: List<String>, more: String = "", filter: String = "") =
+        """<table name="$name" displayName="$name" ref="$ref"$more>$filter<tableColumns count="${columns.size}">""" + columns.withIndex().joinToString("") { (i, c) ->
+            if (c.startsWith("<")) c.replace("<tableColumn ", "<tableColumn id=\"${i + 1}\" ") else """<tableColumn id="${i + 1}" name="${esc(c)}"/>"""
+        } + "</tableColumns></table>"
+
+    /** The table of the examples in Microsoft's reference, in A1:E8, with a total row. */
+    private fun sales(vararg other: Pair<String, String>, second: Array<Pair<String, String>> = emptyArray(), names: String = ""): File {
+        val rows = listOf("Joe,North,260,0.1", "Robert,South,660,0.15", "Michelle,East,940,0.15", "Erich,West,410,0.12", "Dafna,North,800,0.15", "Rob,South,900,0.15")
+        val head = listOf("Sales Person", "Region", "Sales Amount", "% Commission", "Commission Amount")
+        val cells = head.mapIndexed { i, h -> "${'A' + i}1" to h } + rows.flatMapIndexed { r, line ->
+            line.split(',').mapIndexed { i, v -> "${'A' + i}${r + 2}" to v } + ("E${r + 2}" to "=DeptSales[[#This Row],[Sales Amount]]*DeptSales[[#This Row],[% Commission]]|0")
+        } + listOf("A8" to "Total", "C8" to "=SUBTOTAL(109,DeptSales[Sales Amount])|3970", "E8" to "=SUBTOTAL(109,DeptSales[Commission Amount])|0")
+        val columns = listOf(
+            """<tableColumn name="Sales Person" totalsRowLabel="Total"/>""", "Region", """<tableColumn name="Sales Amount" totalsRowFunction="sum"/>""", "% Commission",
+            """<tableColumn name="Commission Amount" totalsRowFunction="sum"><calculatedColumnFormula>DeptSales[[#This Row],[Sales Amount]]*DeptSales[[#This Row],[% Commission]]</calculatedColumnFormula></tableColumn>""",
+        )
+        val filter = """<autoFilter ref="A1:E7"/><sortState ref="A2:E7"><sortCondition ref="C2:C7"/></sortState>"""
+        return book(
+            TestSheet("Bán", false, *cells.toTypedArray(), *other), TestSheet("Khác", false, *second), names = names,
+            tables = mapOf(0 to listOf(table("DeptSales", "A1:E8", columns, " totalsRowCount=\"1\"", filter))),
+        )
+    }
+
+    private fun tableXml(file: File) = part(file, "xl/tables/table0_0.xml")
+
+    @Test
+    fun partsOfTables() {
+        val state = open(sales())
+        val same = listOf(
+            "DeptSales" to "A2:E7", "DeptSales[]" to "A2:E7", "DeptSales[#All]" to "A1:E8", "DeptSales[#Data]" to "A2:E7", "DeptSales[#Headers]" to "A1:E1", "DeptSales[#Totals]" to "A8:E8",
+            "DeptSales[Sales Amount]" to "C2:C7", "DeptSales[[#All],[Sales Amount]]" to "C1:C8", "DeptSales[[#Headers],[% Commission]]" to "D1", "DeptSales[[#Totals],[Region]]" to "B8",
+            "DeptSales[[#All],[Sales Amount]:[% Commission]]" to "C1:D8", "DeptSales[[#Data],[% Commission]:[Commission Amount]]" to "D2:E7", "DeptSales[[Sales Person]:[Region]]" to "A2:B7",
+            "DeptSales[ [Sales Person]:[Region] ]" to "A2:B7", "DeptSales[[#Headers], [#Data], [% Commission]]" to "D1:D7", "DeptSales[[#Data],[#Totals],[Region]]" to "B2:B8",
+            "deptsales[sales amount]" to "C2:C7", "INDIRECT(\"DeptSales[Region]\")" to "B2:B7", "DeptSales[Region]:DeptSales[% Commission]" to "B2:D7", "INDIRECT(\"DeptSales\")" to "A2:E7",
+        )
+        for ((part, plain) in same) for (sheet in 0..1) {
+            fun place(x: String) = "=ROW($x)&\"/\"&ROWS($x)&\"/\"&COLUMN($x)&\"/\"&COLUMNS($x)&\"/\"&COUNTA($x)"
+            state.set("K20", place(part), sheet)
+            state.set("L20", place(if (sheet == 0) plain else "'Bán'!$plain"), sheet)
+            assertEquals(part, state.show("L20", sheet), state.show("K20", sheet))
+        }
+        // A cell of the formula's own row.
+        state.set("G4", "=DeptSales[@[Sales Amount]]")
+        state.set("H4", "=SUM(DeptSales[@[Sales Amount]:[% Commission]])")
+        state.set("G9", "=DeptSales[@Region]")
+        state.set("G8", "=DeptSales[[#This Row],[Region]]")
+        state.set("A4", "=DeptSales[@Region]", 1)
+        assertEquals(listOf("940", "940.15", "#VALUE!", "#VALUE!", "#VALUE!"), listOf("G4", "H4", "G9", "G8").map { state.show(it) } + state.show("A4", 1))
+        state.set("G5", "=INDIRECT(\"DeptSales[Nothing]\")")
+        state.set("G6", "=VLOOKUP(\"Erich\",DeptSales,3,FALSE)+SUMIF(DeptSales[Region],\"South\",DeptSales[Sales Amount])")
+        assertEquals(listOf("#REF!", "1970"), listOf("G5", "G6").map { state.show(it) })
+    }
+
+    @Test
+    fun tablesAreWorkedOutAfterAnEdit() {
+        val state = open(sales("G1" to "=SUM(DeptSales[Commission Amount])|0", second = arrayOf("A1" to "=MAX(DeptSales[Sales Amount])|0", "A2" to "=T_all|0"), names = "<definedName name=\"T_all\">SUM(DeptSales[[#Data],[Sales Amount]])</definedName>"))
+        assertEquals("=DeptSales[@[Sales Amount]]*DeptSales[@[% Commission]]", state.raw("E2"))
+        state.set("C2", "2000")
+        assertEquals(listOf("200", "5710", "200", "200"), listOf("E2", "C8", "E8", "G1").map { state.show(it) })
+        assertEquals(listOf("2000", "5710"), listOf("A1", "A2").map { state.show(it, 1) })
+        // Typed in the table without its name.
+        state.set("E3", "=[@[sales amount]]*2")
+        assertEquals("=DeptSales[@[Sales Amount]]*2", state.raw("E3"))
+        assertEquals(listOf("1320", "1520"), listOf("E3", "G1").map { state.show(it) })
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "E3"), "<f>DeptSales[[#This Row],[Sales Amount]]*2</f><v>1320</v>" in cellXml(saved, 0, "E3"))
+        // What Excel would call a damaged file is text.
+        for (x in listOf("=[@Region]", "=Khongco[Region]", "=DeptSales[Khongco]", "=DeptSales[[#All],[#Data]]")) {
+            state.set("J1", x)
+            assertEquals(x, state.show("J1"))
+            assertFalse(x, "<f>" in cellXml(save(state), 0, "J1"))
+        }
+        assertEquals(tableXml(sales()), tableXml(saved))
+    }
+
+    @Test
+    fun columnNamesWithAnyCharacters() {
+        val names = listOf("Đơn giá", "Số #1", "a[b]", "It's", "@x", "a,b:c", "2024", "T\nU", "(mở", "nháy\"", " cách ")
+        val cells = names.flatMapIndexed { i, _ -> listOf("${'A' + i}1" to "h$i", "${'A' + i}2" to "${i + 1}") }
+        val file = book(TestSheet("S", false, *cells.toTypedArray()), tables = mapOf(0 to listOf(table("Bảng_1", "A1:K2", names).replace("T\nU", "T_x000a_U"))))
+        val written = listOf("Đơn giá", "Số '#1", "a'[b']", "It''s", "'@x", "a,b:c", "2024", "T\nU", "(mở", "nháy\"", "[ cách ]")
+        val state = open(file)
+        for ((i, x) in written.withIndex()) {
+            state.set("A5", "=Bảng_1[$x]*10")
+            assertEquals(x, "${i + 1}0", state.show("A5"))
+            assertEquals("=Bảng_1[$x]*10", state.raw("A5"))
+            val inner = if (x[0] == '[') x else "[$x]"
+            state.set("A6", "=Bảng_1[[#Data],$inner]+1")
+            assertEquals(x, "${i + 2}", state.show("A6"))
+            val again = open(save(state))
+            again.set("${'A' + i}2", "100")
+            assertEquals(x, listOf("1000", "101"), listOf(again.show("A5"), again.show("A6")))
+        }
+    }
+
+    @Test
+    fun rowsPutInAndTakenOutOfTables() {
+        val file = sales("G1" to "=SUM(DeptSales[Sales Amount])|3970", "G9" to "=COUNTA(DeptSales[[#All],[Region]])|0")
+        val state = open(file)
+        // A row in the middle gets the column's formula.
+        state.insertRow(0, 3)
+        assertEquals("=DeptSales[@[Sales Amount]]*DeptSales[@[% Commission]]", state.raw("E4"))
+        state.set("C4", "1000")
+        state.set("D4", "0.5")
+        assertEquals(listOf("500", "4970", "4970"), listOf("E4", "G1", "C9").map { state.show(it) })
+        // So does one before the total row, but not one above the table.
+        state.insertRow(0, 8)
+        state.set("C9", "30")
+        assertEquals("5000", state.show("G1"))
+        state.insertRow(0, 0)
+        assertEquals(listOf("", "5000"), listOf("E1", "G2").map { state.show(it) })
+        val saved = save(state)
+        val xml = tableXml(saved)
+        for (x in listOf("ref=\"A2:E11\"", "<autoFilter ref=\"A2:E10\"", "<sortState ref=\"A3:E10\"", "<sortCondition ref=\"C3:C10\"", "totalsRowCount=\"1\"")) assertTrue("$x in $xml", x in xml)
+        val again = open(saved)
+        again.set("C3", "1260")
+        assertEquals("6000", again.show("G2"))
+        // The last row with data.
+        again.deleteRow(0, 9)
+        assertEquals("5970", again.show("G2"))
+        // The total row may go.
+        assertTrue(again.deleteRow(0, 9))
+        assertEquals("5970", again.show("G2"))
+        again.set("J1", "=DeptSales[[#Totals],[Region]]")
+        assertEquals("#REF!", again.show("J1"))
+        tableXml(save(again)).let { assertTrue(it, "ref=\"A2:E9\"" in it && "<autoFilter ref=\"A2:E9\"" in it && "totalsRowCount" !in it) }
+        // The header and the last of the others may not.
+        assertFalse(again.deleteRow(0, 1))
+        repeat(6) { assertTrue(again.deleteRow(0, 2)) }
+        assertFalse(again.deleteRow(0, 2))
+        // All undone, all is as it was.
+        while (state.canUndo) state.undo()
+        assertEquals(tableXml(file), tableXml(save(state)))
+        assertEquals("3970", state.show("G1"))
+        while (state.canRedo) state.redo()
+        assertEquals(xml, tableXml(save(state)))
+    }
+
+    @Test
+    fun headersNameColumns() {
+        val file = sales("G1" to "=SUM(DeptSales[Sales Amount])|3970", second = arrayOf("A1" to "=T_all|0", "A2" to "=SUM(DeptSales[[#All],[Sales Amount]:[% Commission]])|0"), names = "<definedName name=\"T_all\">SUM(DeptSales[Sales Amount])</definedName>")
+        val state = open(file)
+        state.set("C1", "Tiền [đ]")
+        assertEquals("=SUM(DeptSales[Tiền '[đ']])", state.raw("G1"))
+        assertEquals("=DeptSales[@[Tiền '[đ']]]*DeptSales[@[% Commission]]", state.raw("E2"))
+        assertEquals("=SUM(DeptSales[[#All],[Tiền '[đ']]:[% Commission]])", state.raw("A2", 1))
+        state.set("C2", "1260")
+        assertEquals(listOf("4970", "126", "4970"), listOf("G1", "E2", "C8").map { state.show(it) })
+        assertEquals("4970", state.show("A1", 1))
+        // A number is text there, no two are the same, and none is blank.
+        state.set("D1", "2024")
+        state.set("B1", "tiền [đ]")
+        state.set("A1", "")
+        assertEquals(listOf("Column1", "tiền [đ]2", "2024"), listOf("A1", "B1", "D1").map { state.show(it) })
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "D1"), "<v>" !in cellXml(saved, 0, "D1") || "t=\"s" in cellXml(saved, 0, "D1"))
+        val xml = tableXml(saved)
+        assertEquals(listOf("Column1", "tiền [đ]2", "Tiền [đ]", "2024", "Commission Amount"), Regex("<tableColumn [^>]*?name=\"([^\"]*)\"").findAll(xml).map { it.groupValues[1] }.toList())
+        assertTrue(xml, "<calculatedColumnFormula>DeptSales[[#This Row],[Tiền '[đ']]]*DeptSales[[#This Row],[2024]]</calculatedColumnFormula>" in xml)
+        assertTrue("SUM(DeptSales[Tiền '[đ']])</definedName>" in part(saved, "xl/workbook.xml"))
+        assertTrue(cellXml(saved, 0, "E3"), "DeptSales[[#This Row],[Tiền '[đ']]]*DeptSales[[#This Row],[2024]]" in cellXml(saved, 0, "E3"))
+        val again = open(saved)
+        again.set("C3", "1660")
+        assertEquals(listOf("5970", "249"), listOf("G1", "E3").map { again.show(it) })
+        while (state.canUndo) state.undo()
+        assertEquals("=SUM(DeptSales[Sales Amount])", state.raw("G1"))
+        assertEquals(tableXml(file), tableXml(save(state)))
+    }
+
+    @Test
+    fun totalRowsSayWhatTheirCellsHave() {
+        val state = open(sales())
+        state.set("A8", "Tổng")
+        state.set("C8", "=MAX([Sales Amount])")
+        state.set("E8", "")
+        assertEquals("940", state.show("C8"))
+        val xml = tableXml(save(state))
+        assertTrue(xml, "totalsRowLabel=\"Tổng\"" in xml && "totalsRowFunction=\"custom\"" in xml && "<totalsRowFormula>MAX(DeptSales[Sales Amount])</totalsRowFormula>" in xml && "\"sum\"" !in xml)
+    }
+
+    @Test
+    fun tablesStayRightThroughManyChanges() {
+        val random = java.util.Random(7)
+        repeat(15) {
+            var state = open(sales("G1" to "=SUM(DeptSales[Sales Amount])|3970", "G2" to "=ROWS(DeptSales)|6", "H1" to "x"))
+            repeat(25) { step ->
+                val sheet = (state.document as Workbook).sheets[0]
+                fun find(text: String) = (0 until sheet.rowCount).first { r -> sheet.cell(r, 0)?.text == text }
+                val head = find("Sales Person")
+                val total = find("Total")
+                val at = head + random.nextInt(total - head + 1)
+                when (random.nextInt(4)) {
+                    0 -> state.insertRow(0, at)
+                    1 -> if (at in head + 1 until total) assertEquals(total - head > 2, state.deleteRow(0, at))
+                    2 -> if (at in head + 1 until total) state.setCell(0, at, 2, "${random.nextInt(100)}")
+                    else -> if (random.nextInt(3) == 0) state.undo() else if (random.nextInt(4) == 0) state = open(save(state))
+                }
+                if (step == 0) return@repeat
+                val now = (state.document as Workbook).sheets[0]
+                fun row(text: String) = (0 until now.rowCount).first { r -> now.cell(r, 0)?.text == text }
+                val rows = row("Sales Person") + 1 until row("Total")
+                // The other formulas may have gone with their rows.
+                state.set("J1", "=SUM(DeptSales[Sales Amount])&\"/\"&ROWS(DeptSales)")
+                assertEquals("${rows.sumOf { now.cell(it, 2)?.text?.toDoubleOrNull() ?: 0.0 }.toInt()}/${rows.count()}", state.show("J1"))
+                assertEquals("${rows.sumOf { now.cell(it, 2)?.text?.toDoubleOrNull() ?: 0.0 }.toInt()}", state.show("C${rows.last + 2}"))
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ functions
 

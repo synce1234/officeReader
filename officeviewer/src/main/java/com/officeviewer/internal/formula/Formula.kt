@@ -337,8 +337,11 @@ internal interface FormulaScope {
     /** What a name stands for on [sheet], as a formula without `=`; null when there is no such name. */
     fun name(name: String, sheet: Int): String?
 
-    /** Whether there are tables, whose names are not known here. */
-    val hasTables: Boolean
+    /** The table of that name, or null. */
+    fun table(name: String): FormulaTable?
+
+    /** The table a cell is in, or null. */
+    fun tableAt(sheet: Int, row: Int, col: Int): FormulaTable?
 }
 
 /**
@@ -467,11 +470,12 @@ internal class FormulaParser private constructor(
             }
             c == '[' -> {
                 val from = i
+                val own = scope.tableAt(sheet, row, col)
                 i = FormulaText.bracketEnd(s, i)
                 val e = i + peekWord().length
-                if (e >= s.length || s[e] != '!') throw Unreadable()
+                val other = e < s.length && s[e] == '!'
                 i = from
-                prefixed(e)
+                if (other) prefixed(e) else table(own)
             }
             FormulaText.isWordChar(c) -> word()
             else -> throw Unreadable()
@@ -562,7 +566,10 @@ internal class FormulaParser private constructor(
         val e = i + word.length
         val next = s.getOrElse(e) { ' ' }
         if (next == '!') return prefixed(e)
-        if (next == '[') throw Unreadable()
+        if (next == '[') {
+            i = e
+            return table(scope.table(word))
+        }
         if (next == '(') {
             i = e + 1
             return call(word)
@@ -598,11 +605,32 @@ internal class FormulaParser private constructor(
             "FALSE" -> return Formula.Constant(false)
         }
         found.names = true
-        val text = scope.name(word, on) ?: return if (typed) Formula.Constant(FormulaError.NAME) else Formula.Unknown
+        val text = scope.name(word, on) ?: return scope.table(word)?.let { part(it, TablePart(emptySet(), null, null)) } ?: if (typed) Formula.Constant(FormulaError.NAME) else Formula.Unknown
         if (nested >= MAX_NAMES) throw Unreadable()
         // A name's relative references are as seen from A1.
         val moved = FormulaShifter.offsetRelative(text.removePrefix("="), row, col)
         return FormulaParser(moved, scope, if (on >= 0) on else sheet, row, col, typed, found, nested + 1).whole()
+    }
+
+    /** The part in brackets at [i] of a table. */
+    private fun table(table: FormulaTable?): Formula.Node {
+        val e = FormulaText.bracketEnd(s, i)
+        if (s[e - 1] != ']') throw Unreadable()
+        val part = TablePart.parse(s.substring(i + 1, e - 1))
+        if (table == null || part == null) throw Unreadable()
+        i = e
+        return part(table, part)
+    }
+
+    private fun part(table: FormulaTable, part: TablePart): Formula.Node {
+        // Changes to the table change what is read, as with a name.
+        found.names = true
+        if (TablePart.Item.THIS_ROW in part.items) found.usesPlace = true
+        return when (val cells = table.find(part, sheet, row)) {
+            is CellArea -> area(cells)
+            null -> throw Unreadable()
+            else -> Formula.Constant(cells)
+        }
     }
 
     private fun area(a: CellArea): Formula.Node {
@@ -681,12 +709,12 @@ internal class FormulaParser private constructor(
             val node = try {
                 FormulaParser(text, scope, at.sheet, at.row, at.col, true, Found(), 0).whole()
             } catch (_: Unreadable) {
-                // Perhaps a part of a table, as in "Table1[Price]".
-                if ('[' in text) throw NoValue()
+                // Another workbook.
+                if ('[' in text && '!' in text) throw NoValue()
                 null
             }
             if (node is Formula.Reference) return node.area
-            if (node === Formula.Unknown || (scope.hasTables && text.trim().all { FormulaText.isWordChar(it) })) throw NoValue()
+            if (node === Formula.Unknown) throw NoValue()
             throw Fail(FormulaError.REF)
         }
 

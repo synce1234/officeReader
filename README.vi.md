@@ -250,10 +250,15 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
   EDATE, DATEDIF, NETWORKDAYS…), tài chính (PMT, PV, FV, NPER, RATE, IPMT, PPMT, CUMIPMT, CUMPRINC, NPV, IRR, MIRR,
   XNPV, XIRR, SLN, SYD, DB, DDB, EFFECT, NOMINAL). TODAY, NOW, RAND, RANDBETWEEN được tính lại sau mỗi lần sửa nội dung ô.
 - Vùng chỉ biết lúc tính (OFFSET, INDIRECT, `A1:INDEX(A:A,5)`) dùng được trong hàm khác. Như trong Excel, công thức có vùng loại này
-  được tính lại sau mỗi lần sửa nội dung ô, cùng những ô phụ thuộc vào nó. INDIRECT tới một phần của bảng có cấu trúc thì chưa tính được.
+  được tính lại sau mỗi lần sửa nội dung ô, cùng những ô phụ thuộc vào nó.
+- Tham chiếu bảng (Table): `Bang1[Tiền]`, `Bang1[[Đơn giá]:[Tiền]]`, `[@SL]`, `#Headers`, `#Data`, `#Totals`, `#All`. Gõ `[@SL]` trong bảng thì
+  tên bảng được thêm vào. Công thức nhắc tới bảng hoặc cột không có được lưu thành chữ, vì Excel coi tệp như vậy là hỏng.
+- Thêm, xoá hàng trong bảng thì phạm vi, bộ lọc và công thức của bảng theo đúng; hàng mới có sẵn công thức của cột. Hàng tiêu đề và hàng dữ liệu
+  cuối cùng còn lại của bảng không xoá được. Hàng thêm ngay dưới bảng không thuộc về bảng.
+- Sửa ô tiêu đề là đổi tên cột, cả trong mọi công thức dùng cột đó; tên trùng được thêm số, tên trống thành `Column1`.
 - Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`. Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);
   tệp bật tính lặp thì giữ giá trị cũ.
-- Công thức chưa tính được (hàm khác như VDB, PRICE, YEARFRAC; bảng có cấu trúc; tệp khác; công thức mảng nhiều ô) được giữ nguyên.
+- Công thức chưa tính được (hàm khác như VDB, PRICE, YEARFRAC; tệp khác; công thức mảng nhiều ô) được giữ nguyên.
   Nếu có ô nó dùng đã đổi thì lưới vẫn hiện giá trị cũ, còn giá trị lưu trong tệp bị bỏ để Excel tính lại.
 - Công thức gõ dở (thiếu ngoặc, thiếu vế) được lưu thành chữ.
 

@@ -126,6 +126,43 @@ internal object FormulaText {
         return if (changed) out.toString() else formula
     }
 
+    /**
+     * The formula with each reference to a table's cells replaced by what [change] returns; null leaves it. It gets
+     * the table's name, or null when there is none, as in `[@Price]`, and what is between the outer brackets.
+     * Tables of other workbooks are left out.
+     */
+    fun mapTables(formula: String, change: (table: String?, inner: String) -> String?): String {
+        if ('[' !in formula) return formula
+        val out = StringBuilder(formula.length + 8)
+        var i = 0
+        while (i < formula.length) {
+            val c = formula[i]
+            var e = i + 1
+            if (c == '"' || c == '\'') e = quoteEnd(formula, i) else if (c == '[' || isWordChar(c)) {
+                var open = i
+                while (open < formula.length && isWordChar(formula[open])) open++
+                e = open
+                if (open < formula.length && formula[open] == '[') {
+                    e = bracketEnd(formula, open)
+                    var k = e
+                    while (k < formula.length && isWordChar(formula[k])) k++
+                    val outside = (k < formula.length && formula[k] == '!') || (i > 0 && formula[i - 1] == '!')
+                    if (!outside && e - open >= 2 && formula[e - 1] == ']') {
+                        val next = change(if (open == i) null else formula.substring(i, open), formula.substring(open + 1, e - 1))
+                        if (next != null) {
+                            out.append(next)
+                            i = e
+                            continue
+                        }
+                    }
+                }
+            }
+            out.append(formula, i, e)
+            i = e
+        }
+        return out.toString()
+    }
+
     /** "Sheet1!" or "'Tháng 1'!" without its quotes and mark. */
     fun sheetName(prefix: String): String {
         val s = prefix.removeSuffix("!")
@@ -227,8 +264,12 @@ internal object FormulaText {
 
     /** A formula of a file as people write it. */
     fun shown(formula: String): String {
-        if (!formula.contains(PREFIX, ignoreCase = true)) return formula
-        return mapFunctions(formula) { if (it.startsWith(PREFIX, ignoreCase = true) && it.substring(PREFIX.length).uppercase() in NEWER) it.substring(PREFIX.length) else it }
+        val row = TablePart.Item.THIS_ROW
+        val text = if (!formula.contains(row.text, ignoreCase = true)) formula else {
+            mapTables(formula) { name, inner -> TablePart.parse(inner)?.takeIf { row in it.items }?.let { "${name.orEmpty()}[${it.write(file = false)}]" } }
+        }
+        if (!text.contains(PREFIX, ignoreCase = true)) return text
+        return mapFunctions(text) { if (it.startsWith(PREFIX, ignoreCase = true) && it.substring(PREFIX.length).uppercase() in NEWER) it.substring(PREFIX.length) else it }
     }
 
     /** Whether brackets and quotes are closed and nothing is missing at the end. Excel calls a file with other formulas damaged. */
@@ -237,14 +278,18 @@ internal object FormulaText {
         var i = 1
         while (i < formula.length) {
             when (val c = formula[i]) {
-                '"', '\'' -> if (open.lastOrNull() != ']') {
+                '"', '\'' -> {
                     // A doubled quote ends one part and starts another.
                     i = formula.indexOf(c, i + 1)
                     if (i < 0) return false
                 }
+                '[' -> {
+                    // A column's name may have any of the others in it.
+                    i = bracketEnd(formula, i) - 1
+                    if (formula[i] != ']') return false
+                }
                 '(' -> open.add(')')
                 '{' -> open.add('}')
-                '[' -> open.add(']')
                 ')', '}', ']' -> if (open.isEmpty() || open.removeAt(open.size - 1) != c) return false
             }
             i++
@@ -254,7 +299,9 @@ internal object FormulaText {
     }
 
     /** The opposite of [shown]: without the prefix, Excel would not know the function. */
-    fun stored(formula: String): String = mapFunctions(formula) { if (it.uppercase() in NEWER) PREFIX + it.uppercase() else it }
+    fun stored(formula: String): String = mapFunctions(
+        mapTables(formula) { name, inner -> TablePart.parse(inner)?.takeIf { TablePart.Item.THIS_ROW in it.items }?.let { "${name.orEmpty()}[${it.write(file = true)}]" } },
+    ) { if (it.uppercase() in NEWER) PREFIX + it.uppercase() else it }
 
     private inline fun mapFunctions(formula: String, change: (String) -> String): String {
         val out = StringBuilder(formula.length + 8)

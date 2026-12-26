@@ -200,6 +200,7 @@ open class OfficeStrings {
     open val mergeHint: String get() = "Drag the round handle at the corner of the cell to choose the cells to merge."
     open val mergeKeepsFirst: String get() = "Only the first value is kept. Undo to get the others back."
     open val mergeInTable: String get() = "Cells inside a table can't be merged."
+    open val rowKeptByTable: String get() = "A table needs its header row and at least one more row, so this row can't be deleted."
 
     // ---- Word documents being edited
     open val pagesMode: String get() = "Pages"
@@ -422,6 +423,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val mergeHint get() = "Kéo chấm tròn ở góc ô để chọn vùng cần gộp."
     override val mergeKeepsFirst get() = "Chỉ giữ lại giá trị đầu tiên của vùng; hoàn tác để lấy lại các giá trị khác."
     override val mergeInTable get() = "Không gộp được ô nằm trong bảng (Table)."
+    override val rowKeptByTable get() = "Bảng (Table) cần hàng tiêu đề và ít nhất một hàng nữa, nên không xoá được hàng này."
 
     override val pagesMode get() = "Trang in"
     override val draftMode get() = "Soạn thảo"

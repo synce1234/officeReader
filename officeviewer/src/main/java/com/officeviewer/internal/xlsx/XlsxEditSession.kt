@@ -15,8 +15,10 @@ import com.officeviewer.internal.formula.FormulaGraph
 import com.officeviewer.internal.formula.FormulaParser
 import com.officeviewer.internal.formula.FormulaRun
 import com.officeviewer.internal.formula.FormulaScope
+import com.officeviewer.internal.formula.FormulaTable
 import com.officeviewer.internal.formula.FormulaText
 import com.officeviewer.internal.formula.NoValue
+import com.officeviewer.internal.formula.TablePart
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
@@ -154,13 +156,17 @@ internal class XlsxEditSession(
     /** Heights set for rows, in points, keyed by stable row ID. */
     private val rowHeightEdits = Array(totalSheets) { HashMap<Int, Float>() }
 
-    /** Ranges of the tables (list objects) of each sheet as opened; their cells cannot be merged. */
-    private val tableRanges: List<List<CellRange>> by lazy {
-        OpcPackage(workingFile).use { pkg ->
-            parsed.sheetParts.map { part ->
-                pkg.rels(part).values.filter { !it.external && it.type.endsWith("/table") }.mapNotNull { rel ->
-                    pkg.bytes(rel.target)?.let { XmlDom.parse(it).documentElement.getAttribute("ref") }?.let { SheetBuilder.parseRange(it) }
-                }
+    private val baseTables: List<SheetTable> by lazy { OpcPackage(workingFile).use { XlsxTables.read(it, parsed.sheetParts) } }
+
+    /** The tables (list objects) of all sheets as they now are, in the order of [baseTables]; null until something changes them. */
+    private var changedTables: List<SheetTable>? = null
+    private val tables: List<SheetTable> get() = changedTables ?: baseTables
+
+    /** The table and the column that each header cell names, by the cell's sheet and `idKey(rowId, col)`. */
+    private val headerCells: Map<Pair<Int, Long>, Pair<Int, Int>> by lazy {
+        HashMap<Pair<Int, Long>, Pair<Int, Int>>().apply {
+            baseTables.forEachIndexed { t, table ->
+                if (table.headers > 0) for (c in table.columns.indices) put(table.sheet to idKey(table.range.firstRow, table.range.firstCol + c), t to c)
             }
         }
     }
@@ -232,11 +238,15 @@ internal class XlsxEditSession(
 
     override fun setCell(sheetIndex: Int, row: Int, col: Int, raw: String): EditCommand? {
         if (sheetIndex !in 0 until sheetCount || row < 0 || col < 0) return null
-        val clean = if ('\r' in raw) raw.replace("\r\n", "\n").replace('\r', '\n') else raw
+        var clean = if ('\r' in raw) raw.replace("\r\n", "\n").replace('\r', '\n') else raw
         val old = rawCell(sheetIndex, row, col)
         if (old == clean) return null
-
         val order = rowOrders[sheetIndex]
+        val header = if (row < order.size) headerCells[sheetIndex to idKey(order[row], col)] else null
+        clean = if (header != null) headerName(header, clean) else withTableNames(clean, sheetIndex, row, col)
+        if (old == clean) return null
+        val renamed = header?.let { (t, c) -> rename(t, c, clean) }
+
         val prevRows = order.size
         val addedRowIds = if (row >= prevRows) IntArray(row - prevRows + 1) { nextRowIds[sheetIndex]-- } else EMPTY_INTS
         val targetRowId = if (row < prevRows) order[row] else addedRowIds.last()
@@ -244,12 +254,14 @@ internal class XlsxEditSession(
         val cmd = object : EditCommand {
             override fun undo() {
                 putRawById(sheetIndex, targetRowId, col, old)
+                renamed?.undo()
                 if (addedRowIds.isNotEmpty()) order.truncate(prevRows)
                 refresh(sheetIndex)
             }
 
             override fun redo() {
                 for (id in addedRowIds) order.add(id)
+                renamed?.redo()
                 putRawById(sheetIndex, targetRowId, col, clean)
                 refresh(sheetIndex)
             }
@@ -371,7 +383,7 @@ internal class XlsxEditSession(
             all = next
         }
         if ((all.firstRow == all.lastRow && all.firstCol == all.lastCol) || all in before) return null
-        if (shiftMerges(tableRanges[sheetIndex], rowOps[sheetIndex]).any { it.touches(all) }) return null
+        if (tables.any { it.sheet == sheetIndex && it.range.touches(all) }) return null
         val after = before.filterNot { it.touches(all) } + all
 
         val order = rowOrders[sheetIndex]
@@ -477,9 +489,23 @@ internal class XlsxEditSession(
         val op = RowOp(idx, +1)
         val mergesBefore = merges[sheetIndex]
         val mergesAfter = shiftMerges(mergesBefore, op)
-        val shifted = Shifts(sheetIndex, at = idx, delta = +1, excludedRowId = Int.MIN_VALUE)
+        val shifted = rowShifts(sheetIndex, at = idx, delta = +1, excludedRowId = Int.MIN_VALUE) ?: return null
+        // As in Excel, a new row of a table gets the formulas its columns have.
+        val filled = HashMap<Long, String>()
+        for (t in shifted.newTables) {
+            if (t.sheet != sheetIndex || idx <= t.range.firstRow || idx !in t.firstData..t.lastData) continue
+            t.columns.forEachIndexed { c, column ->
+                val f = column.formula ?: return@forEachIndexed
+                // For which row other references are written is not known.
+                if (FormulaShifter.offsetRelative(f, 1, 1) == f) {
+                    val full = FormulaText.mapTables(FormulaText.shown(f)) { name, inner -> if (name == null) "${t.name}[$inner]" else null }
+                    filled[idKey(newId, t.range.firstCol + c)] = "=$full"
+                }
+            }
+        }
         val cmd = object : EditCommand {
             override fun undo() {
+                edits[sheetIndex].keys.removeAll(filled.keys)
                 order.removeAt(idx)
                 rowOps[sheetIndex].removeAt(rowOps[sheetIndex].lastIndex)
                 merges[sheetIndex] = mergesBefore
@@ -489,6 +515,7 @@ internal class XlsxEditSession(
 
             override fun redo() {
                 order.insert(idx, newId)
+                edits[sheetIndex].putAll(filled)
                 rowOps[sheetIndex].add(op)
                 merges[sheetIndex] = mergesAfter
                 shifted.redo()
@@ -507,7 +534,7 @@ internal class XlsxEditSession(
         val op = RowOp(at, -1)
         val mergesBefore = merges[sheetIndex]
         val mergesAfter = shiftMerges(mergesBefore, op)
-        val shifted = Shifts(sheetIndex, at = at, delta = -1, excludedRowId = removedId)
+        val shifted = rowShifts(sheetIndex, at = at, delta = -1, excludedRowId = removedId) ?: return null
         val cmd = object : EditCommand {
             override fun undo() {
                 order.insert(at, removedId)
@@ -529,16 +556,94 @@ internal class XlsxEditSession(
         return cmd
     }
 
-    /** What inserting or deleting a row does to the formulas of all sheets and to the defined names. */
-    private inner class Shifts(val sheet: Int, val at: Int, delta: Int, excludedRowId: Int) {
+    /** What inserting or deleting a row does to formulas, names and tables; null when a table cannot do without the row. */
+    private fun rowShifts(sheet: Int, at: Int, delta: Int, excludedRowId: Int): Shifts? {
+        fun shift(i: Int, text: String) = FormulaShifter.shift(text, isRow = true, at = at, delta = delta, target = baseSheets[sheet].name, own = i == sheet)
+        val next = tables.map { (if (it.sheet == sheet) it.afterRow(at, delta) else it) ?: return null }
+        return Shifts(sheet, at, excludedRowId, next, inFormula = ::shift, inFile = ::shift)
+    }
+
+    /** What giving column [column] of table [table] another name does to formulas, names and tables. */
+    private fun rename(table: Int, column: Int, name: String): Shifts {
+        val old = tables[table].columns[column].name
+        fun renamed(on: Int, text: String, file: Boolean) = if ('[' !in text) text else FormulaText.mapTables(text) { t, inner ->
+            val part = if (t != null && !t.equals(tables[table].name, ignoreCase = true)) null else TablePart.parse(inner)
+            // Without a table's name it is of the one the formula is in, which only formulas kept with the table itself have.
+            val here = t != null || on == table
+            if (part == null || !here || listOf(part.first, part.last).none { it != null && tableOf(table).column(it) == column }) null else {
+                "${t.orEmpty()}[${part.withColumns { if (tableOf(table).column(it) == column) name else it }.write(file)}]"
+            }
+        }
+        val next = tables.mapIndexed { i, t -> if (i == table) t.copy(columns = t.columns.mapIndexed { c, x -> if (c == column) x.copy(name = name) else x }) else t }
+        if (old == name) return Shifts(-1, -1, Int.MIN_VALUE, next, { _, x -> x }, { _, x -> x })
+        return Shifts(-1, -1, Int.MIN_VALUE, next, inFormula = { _, x -> renamed(-1, x, file = false) }, inFile = { on, x -> renamed(on, x, file = true) })
+    }
+
+    private var formulaTables: Pair<List<SheetTable>, List<FormulaTable>>? = null
+
+    /** The tables as formulas see them, in the order of [tables]. */
+    private fun formulaTables(): List<FormulaTable> {
+        val now = tables
+        formulaTables?.let { if (it.first === now) return it.second }
+        return now.map { it.toFormulaTable() }.also { formulaTables = now to it }
+    }
+
+    private fun tableOf(index: Int) = formulaTables()[index]
+
+    /** What a header cell becomes when given [text]: each column has a name of its own. */
+    private fun headerName(cell: Pair<Int, Int>, text: String): String {
+        val others = tables[cell.first].columns.filterIndexed { i, _ -> i != cell.second }.mapTo(HashSet()) { it.name.lowercase() }
+        val wanted = text.take(MAX_HEADER - 5).ifBlank { "Column${cell.second + 1}" }
+        var name = wanted
+        var n = 2
+        while (name.lowercase() in others) name = "$wanted${n++}"
+        return name
+    }
+
+    /** A formula typed in a cell with its references to tables written in full, as `Table1[@Price]` for `[@price]`. */
+    private fun withTableNames(raw: String, sheet: Int, row: Int, col: Int): String {
+        if (raw.length < 2 || raw[0] != '=' || '[' !in raw) return raw
+        return FormulaText.mapTables(raw) { name, inner ->
+            val table = if (name != null) scope.table(name) else scope.tableAt(sheet, row, col)
+            val part = TablePart.parse(inner)
+            if (table == null || part == null) null else {
+                "${table.name}[${part.withColumns { c -> table.columns.getOrElse(table.column(c)) { c } }.write(file = false)}]"
+            }
+        }
+    }
+
+    /** What a cell was given. A header is text, even when it looks like a number or a formula. */
+    private fun input(sheet: Int, k: Long, raw: String): XlsxCellValue {
+        if ((sheet to k) in headerCells) return XlsxCellValue.Text(raw)
+        val value = classifyInput(raw)
+        if (value !is XlsxCellValue.Formula || '[' !in raw) return value
+        // Excel calls a file damaged when a formula mentions a table or column that is not there.
+        var known = true
+        FormulaText.mapTables(raw) { name, inner ->
+            val table = name?.let { scope.table(it) }
+            val part = TablePart.parse(inner)
+            if (table == null || part == null || listOf(part.first, part.last).any { it != null && table.column(it) < 0 }) known = false
+            null
+        }
+        return if (known) value else XlsxCellValue.Text(raw)
+    }
+
+    /**
+     * A change to the tables and to the text of formulas, on all sheets, and of the defined names. [inFormula] and
+     * [inFile] give a formula's new text: of a cell, by its sheet, and of a name or table, where names have -1.
+     */
+    private inner class Shifts(
+        val sheet: Int, val at: Int, excludedRowId: Int, val newTables: List<SheetTable>,
+        inFormula: (Int, String) -> String, inFile: (Int, String) -> String,
+    ) {
         private inner class Moved(val sheet: Int, val key: Long, val edited: Boolean, val old: String, val new: String)
 
         private val formulas = ArrayList<Moved>()
         private val oldNames = nameTexts
-        private val newNames = if (nameTexts.isEmpty()) nameTexts else {
-            nameTexts.map { FormulaShifter.shift("=$it", isRow = true, at = at, delta = delta, target = baseSheets[sheet].name, own = false).substring(1) }
-        }
-        val movesNames = oldNames != newNames
+        private val newNames = if (nameTexts.isEmpty()) nameTexts else nameTexts.map { inFile(-1, "=$it").substring(1) }
+        private val oldTables = changedTables
+        private val nextTables: List<SheetTable>
+        val movesNames: Boolean
 
         init {
             for (i in 0 until totalSheets) {
@@ -548,12 +653,17 @@ internal class XlsxEditSession(
                     if (raw.length <= 1 || raw[0] != '=') return
                     val rId = keyRowId(k)
                     if ((i == sheet && rId == excludedRowId) || rId !in visibleRows) return
-                    val next = FormulaShifter.shift(raw, isRow = true, at = at, delta = delta, target = baseSheets[sheet].name, own = i == sheet)
+                    val next = inFormula(i, raw)
                     if (next != raw) formulas.add(Moved(i, k, edited, raw, next))
                 }
                 for ((k, raw) in baseFormulas[i]) visit(k, movedFormulas[i][k] ?: raw, edited = false)
                 for ((k, raw) in edits[i]) visit(k, raw, edited = true)
             }
+            nextTables = newTables.mapIndexed { t, table ->
+                fun text(f: String?) = f?.let { inFile(if (sheet < 0) t else table.sheet, "=$it").substring(1) }
+                table.copy(columns = table.columns.map { it.copy(formula = text(it.formula), totalFormula = text(it.totalFormula)) })
+            }
+            movesNames = oldNames != newNames || nextTables != tables
         }
 
         val keys: Set<Pair<Int, Long>> = formulas.mapTo(HashSet()) { it.sheet to it.key }
@@ -561,11 +671,13 @@ internal class XlsxEditSession(
         fun redo() {
             for (m in formulas) put(m, m.new)
             nameTexts = newNames
+            changedTables = nextTables
         }
 
         fun undo() {
             for (m in formulas) put(m, m.old)
             nameTexts = oldNames
+            changedTables = oldTables
         }
 
         private fun put(m: Moved, text: String) {
@@ -602,7 +714,7 @@ internal class XlsxEditSession(
             val k = idKey(rId, col)
             computed[sheet][k]?.let { if (it === STALE) throw NoValue() else return it }
             edits[sheet][k]?.let { raw ->
-                return when (val v = classifyInput(raw)) {
+                return when (val v = input(sheet, k, raw)) {
                     XlsxCellValue.Clear -> null
                     is XlsxCellValue.Text -> v.text
                     is XlsxCellValue.Number -> v.value
@@ -635,7 +747,8 @@ internal class XlsxEditSession(
         private val sheets = HashMap<String, Int>().apply { baseSheets.forEachIndexed { i, s -> putIfAbsentCompat(s.name.lowercase(), i) } }
         private val names = HashMap<Pair<String, Int>, Int>().apply { parsed.names.forEachIndexed { i, n -> putIfAbsentCompat(n.name.lowercase() to n.sheet, i) } }
 
-        override val hasTables get() = tableRanges.any { it.isNotEmpty() }
+        override fun table(name: String) = formulaTables().firstOrNull { it.name.equals(name, ignoreCase = true) }
+        override fun tableAt(sheet: Int, row: Int, col: Int) = formulaTables().firstOrNull { it.area.sheet == sheet && it.area.contains(row, col) }
         override fun sheet(name: String) = sheets[name.lowercase()] ?: -1
         override fun name(name: String, sheet: Int): String? {
             val lower = name.lowercase()
@@ -652,7 +765,7 @@ internal class XlsxEditSession(
         val col = keyCol(k)
         val edited = edits[sheet][k]
         if (edited != null) {
-            val isFormula = classifyInput(edited) is XlsxCellValue.Formula
+            val isFormula = input(sheet, k, edited) is XlsxCellValue.Formula
             graph.set(sheet, row, col, if (isFormula) FormulaParser.parse(edited, scope, sheet, row, col, typed = true) else null)
             return
         }
@@ -826,7 +939,7 @@ internal class XlsxEditSession(
                 if (value != null && value !== STALE) {
                     map[c] = formulaCell(value, cellStyle, numFmt)
                 } else if (editedRaw != null) {
-                    val typed = classifyInput(editedRaw)
+                    val typed = input(sheetIndex, k, editedRaw)
                     when (typed) {
                         XlsxCellValue.Clear -> {
                             if (styleIdx > 0 || stylePatch != null) {
@@ -979,6 +1092,19 @@ internal class XlsxEditSession(
             OpcPackage(workingFile).use { pkg -> pkg.bytes(parsed.mainPart)?.let { extraModified[parsed.mainPart] = XlsxSheetPatcher.setNames(it, movedNames) } }
         }
 
+        OpcPackage(workingFile).use { pkg ->
+            baseTables.forEachIndexed { t, old ->
+                val new = tables[t]
+                val totals = HashMap<Int, XlsxCellValue>()
+                if (new.totals > 0) for (c in old.columns.indices) {
+                    val k = idKey(old.range.lastRow, old.range.firstCol + c)
+                    val raw = edits[old.sheet][k] ?: continue
+                    totals[c] = input(old.sheet, k, raw).let { if (it is XlsxCellValue.Formula) XlsxCellValue.Formula(FormulaText.stored(it.expr), null) else it }
+                }
+                if (new != old || totals.isNotEmpty()) pkg.bytes(old.part)?.let { extraModified[old.part] = XlsxTables.patch(it, old, new, totals) }
+            }
+        }
+
         // 2. Build per-sheet surgical patches in final visual coordinates.
         val patches = HashMap<String, SheetPatch>()
         for (i in 0 until totalSheets) {
@@ -997,7 +1123,7 @@ internal class XlsxEditSession(
                 val vr = rMap[keyRowId(k)] ?: continue
                 val vc = keyCol(k)
                 val vk = XlsxSheetPatcher.cellKey(vr, vc)
-                val classified = classifyInput(raw)
+                val classified = input(i, k, raw)
                 cellValues[vk] = if (classified is XlsxCellValue.Formula) {
                     XlsxCellValue.Formula(FormulaText.stored(classified.expr), computed[i][k]?.let { cachedValue(it) })
                 } else {
@@ -1110,6 +1236,9 @@ internal class XlsxEditSession(
 
         /** A picture put on a sheet is at most this wide and high. */
         private const val MAX_IMAGE_PT = 360f
+
+        /** The most characters a table's column name has in Excel. */
+        private const val MAX_HEADER = 255
 
         private fun idKey(rowId: Int, col: Int): Long = (rowId.toLong() shl 32) or (col.toLong() and 0xFFFFFFFFL)
         private fun keyRowId(k: Long): Int = (k shr 32).toInt()
