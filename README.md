@@ -128,7 +128,7 @@ The `sample` module opens files from the device, includes example documents and 
 - Radar, bubble, surface and newer Excel 2016 chart types are not drawn, nor are charts in DOC and PPT files.
 - Track changes covers text, paragraph breaks and inserted images. Formatting and table changes are applied directly.
 - Converting a DOC, XLS or PPT file drops charts, SmartArt and macros.
-- Some Excel functions, such as `IRR` and `NPV`, are not recalculated.
+- Some Excel functions, such as `VDB`, `PRICE` and `YEARFRAC`, are not recalculated.
 
 The [Vietnamese documentation](README.vi.md) has the full list.
 

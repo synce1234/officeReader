@@ -37,7 +37,8 @@ internal object FormulaFunctions {
         "TODAY" to 0..0, "NOW" to 0..0, "DATE" to 3..3, "TIME" to 3..3, "YEAR" to 1..1, "MONTH" to 1..1, "DAY" to 1..1,
         "HOUR" to 1..1, "MINUTE" to 1..1, "SECOND" to 1..1, "WEEKDAY" to 1..2, "EDATE" to 2..2, "EOMONTH" to 2..2, "DAYS" to 2..2, "DATEDIF" to 3..3,
         "ISEVEN" to 1..1, "ISODD" to 1..1, "NOT" to 1..1, "TRUE" to 0..0, "FALSE" to 0..0, "NA" to 0..0,
-        "PMT" to 3..5, "PV" to 3..5, "FV" to 3..5,
+        "PMT" to 3..5, "PV" to 3..5, "FV" to 3..5, "NPER" to 3..5, "RATE" to 3..6, "IPMT" to 4..6, "PPMT" to 4..6, "CUMIPMT" to 6..6, "CUMPRINC" to 6..6,
+        "SLN" to 3..3, "SYD" to 4..4, "DB" to 4..5, "DDB" to 4..5, "EFFECT" to 2..2, "NOMINAL" to 2..2,
     )
 
     /** Of [SINGLE]'s kind, but told of errors too. */
@@ -58,6 +59,7 @@ internal object FormulaFunctions {
         "VLOOKUP" to 3..4, "HLOOKUP" to 3..4, "LOOKUP" to 2..3, "XLOOKUP" to 3..6, "INDEX" to 2..3, "MATCH" to 2..3,
         "OFFSET" to 3..5, "INDIRECT" to 1..2, "ROW" to 0..1, "COLUMN" to 0..1, "ROWS" to 1..1, "COLUMNS" to 1..1,
         "CONCAT" to 1..MANY, "CONCATENATE" to 1..MANY, "TEXTJOIN" to 3..MANY, "NETWORKDAYS" to 2..3, "WORKDAY" to 2..3,
+        "NPV" to 2..MANY, "IRR" to 1..2, "MIRR" to 3..3, "XNPV" to 3..3, "XIRR" to 2..3,
     )
 
     /** How many arguments each function takes. */
@@ -73,8 +75,7 @@ internal object FormulaFunctions {
             "STANDARDIZE TDIST TINV TTEST T.DIST T.INV T.TEST CHIDIST CHIINV CHITEST CHISQ.TEST FDIST FINV FTEST F.TEST ZTEST Z.TEST BINOMDIST " +
             "BINOM.DIST POISSON POISSON.DIST EXPONDIST EXPON.DIST CONFIDENCE CONFIDENCE.NORM CONFIDENCE.T PROB PERMUT PERMUTATIONA COMBIN COMBINA " +
             "GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM " +
-            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH NPV XNPV IRR XIRR MIRR NPER RATE IPMT PPMT CUMIPMT CUMPRINC " +
-            "SLN SYD DB DDB VDB EFFECT NOMINAL PDURATION RRI PRICE YIELD DISC ACCRINT DURATION TBILLPRICE DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
+            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH VDB PDURATION RRI PRICE YIELD DISC ACCRINT DURATION TBILLPRICE DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
             "DAYS360 YEARFRAC NETWORKDAYS.INTL WORKDAY.INTL NUMBERVALUE DOLLAR FIXED UNICHAR UNICODE ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
             "MIDB FINDB SEARCHB TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL TAKE DROP EXPAND CHOOSECOLS CHOOSEROWS WRAPROWS WRAPCOLS " +
             "DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML " +
@@ -248,21 +249,20 @@ internal object FormulaFunctions {
             "FALSE" -> false
             "NA" -> NA
 
-            "PMT", "PV", "FV" -> {
-                val rate = n(0)
-                val periods = n(1)
-                val a = n(2)
-                val b = n(3, 0.0)
-                val early = if (n(4, 0.0) != 0.0) 1 + rate else 1.0
-                val growth = (1 + rate).pow(periods)
-                // What one unit paid each period comes to.
-                val each = if (rate == 0.0) periods else early * (growth - 1) / rate
-                when (name) {
-                    "PMT" -> if (each == 0.0) throw Fail(NUM) else -(a * growth + b) / each
-                    "PV" -> -(b + a * each) / growth
-                    else -> -(b * growth + a * each)
-                }
-            }
+            "PMT" -> FormulaFinance.pmt(n(0), n(1), n(2), n(3, 0.0), n(4, 0.0) != 0.0)
+            "PV" -> FormulaFinance.pv(n(0), n(1), n(2), n(3, 0.0), n(4, 0.0) != 0.0)
+            "FV" -> FormulaFinance.fv(n(0), n(1), n(2), n(3, 0.0), n(4, 0.0) != 0.0)
+            "NPER" -> FormulaFinance.nper(n(0), n(1), n(2), n(3, 0.0), n(4, 0.0) != 0.0)
+            "RATE" -> FormulaFinance.rate(n(0), n(1), n(2), n(3, 0.0), n(4, 0.0) != 0.0, n(5, 0.1))
+            "IPMT" -> FormulaFinance.ipmt(n(0), n(1), n(2), n(3), n(4, 0.0), n(5, 0.0) != 0.0)
+            "PPMT" -> FormulaFinance.ppmt(n(0), n(1), n(2), n(3), n(4, 0.0), n(5, 0.0) != 0.0)
+            "CUMIPMT", "CUMPRINC" -> FormulaFinance.cumulative(n(0), whole(1), n(2), whole(3), whole(4), n(5), interest = name == "CUMIPMT")
+            "SLN" -> if (n(2) == 0.0) throw Fail(DIV0) else (n(0) - n(1)) / n(2)
+            "SYD" -> FormulaFinance.syd(n(0), n(1), n(2), n(3))
+            "DB" -> FormulaFinance.db(n(0), n(1), n(2), n(3), truncate(n(4, 12.0)))
+            "DDB" -> FormulaFinance.ddb(n(0), n(1), n(2), n(3), n(4, 2.0))
+            "EFFECT" -> FormulaFinance.effect(n(0), whole(1))
+            "NOMINAL" -> FormulaFinance.nominal(n(0), whole(1))
             else -> throw NoValue()
         }
 
@@ -489,6 +489,11 @@ internal object FormulaFunctions {
                     d
                 }
             }
+            "NPV" -> FormulaFinance.npv(n(0), numbers(1 until args.size))
+            "IRR" -> FormulaFinance.irr(numbers(0..0), if (args.size > 1) n(1) else 0.1)
+            "MIRR" -> FormulaFinance.mirr(numbers(0..0), n(1), n(2))
+            "XNPV" -> FormulaFinance.xnpv(n(0), each(1), each(2).map { truncate(it) })
+            "XIRR" -> FormulaFinance.xirr(each(0), each(1).map { truncate(it) }, if (args.size > 2) n(2) else 0.1)
             else -> aggregate(name, numbers(args.indices))
         }
 
@@ -529,6 +534,16 @@ internal object FormulaFunctions {
                 val x = raw(i)
                 if (x is Grid) visit(x) { if (it is Double) out.add(it) else if (it is FormulaError) throw Fail(it) } else out.add(Values.number(x))
             }
+            return out
+        }
+
+        /** The number in each cell of an argument, for functions that pair them with those of another. */
+        private fun each(i: Int): List<Double> {
+            val g = arrays { grid(i) }
+            // What Excel makes of a blank cell among them is not documented.
+            if (g.usedRows < g.rows || g.usedCols < g.cols) throw NoValue()
+            val out = ArrayList<Double>()
+            visit(g) { if (it == null) throw NoValue() else if (it is Double) out.add(it) else throw Fail(it as? FormulaError ?: VALUE) }
             return out
         }
 

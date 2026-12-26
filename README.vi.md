@@ -247,12 +247,13 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
   theo điều kiện (SUMIF(S), COUNTIF(S), AVERAGEIF(S), MAXIFS, MINIFS), tra cứu (VLOOKUP, HLOOKUP, XLOOKUP, LOOKUP, INDEX, MATCH, CHOOSE,
   OFFSET, INDIRECT kiểu A1 và R1C1),
   làm tròn và toán (ROUND, ROUNDUP, ROUNDDOWN, MOD…), chữ (LEFT, MID, SUBSTITUTE, TEXT, CONCAT, TEXTJOIN…), ngày giờ (DATE, YEAR,
-  EDATE, DATEDIF, NETWORKDAYS…), PMT, PV, FV. TODAY, NOW, RAND, RANDBETWEEN được tính lại sau mỗi lần sửa nội dung ô.
+  EDATE, DATEDIF, NETWORKDAYS…), tài chính (PMT, PV, FV, NPER, RATE, IPMT, PPMT, CUMIPMT, CUMPRINC, NPV, IRR, MIRR,
+  XNPV, XIRR, SLN, SYD, DB, DDB, EFFECT, NOMINAL). TODAY, NOW, RAND, RANDBETWEEN được tính lại sau mỗi lần sửa nội dung ô.
 - Vùng chỉ biết lúc tính (OFFSET, INDIRECT, `A1:INDEX(A:A,5)`) dùng được trong hàm khác. Như trong Excel, công thức có vùng loại này
   được tính lại sau mỗi lần sửa nội dung ô, cùng những ô phụ thuộc vào nó. INDIRECT tới một phần của bảng có cấu trúc thì chưa tính được.
 - Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`. Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);
   tệp bật tính lặp thì giữ giá trị cũ.
-- Công thức chưa tính được (hàm khác như IRR, NPV; bảng có cấu trúc; tệp khác; công thức mảng nhiều ô) được giữ nguyên.
+- Công thức chưa tính được (hàm khác như VDB, PRICE, YEARFRAC; bảng có cấu trúc; tệp khác; công thức mảng nhiều ô) được giữ nguyên.
   Nếu có ô nó dùng đã đổi thì lưới vẫn hiện giá trị cũ, còn giá trị lưu trong tệp bị bỏ để Excel tính lại.
 - Công thức gõ dở (thiếu ngoặc, thiếu vế) được lưu thành chữ.
 

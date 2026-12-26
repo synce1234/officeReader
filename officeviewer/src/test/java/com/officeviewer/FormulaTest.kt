@@ -183,6 +183,61 @@ class FormulaTest {
         save(state, File(out, "functions.xlsx"))
     }
 
+    private val money = arrayOf(
+        "A1" to "-70000", "B1" to "-120000", "C1" to "-10000", "D1" to "39448", "E1" to "8000", "F1" to "-100", "G1" to "-100",
+        "A2" to "12000", "B2" to "39000", "C2" to "2750", "D2" to "39508", "E2" to "9200", "F2" to "230", "G2" to "chữ",
+        "A3" to "15000", "B3" to "30000", "C3" to "4250", "D3" to "39751", "E3" to "10000", "F3" to "-132", "G3" to "60",
+        "A4" to "18000", "B4" to "21000", "C4" to "3250", "D4" to "39859", "E4" to "12000", "G5" to "70",
+        "A5" to "21000", "B5" to "37000", "C5" to "2750", "D5" to "39904", "E5" to "14500",
+        "A6" to "26000", "B6" to "46000",
+    )
+
+    private val moneyExpected = listOf(
+        // The examples in Microsoft's reference
+        "ROUND(IRR(A1:A5),3)" to "-0.021", "ROUND(IRR(A1:A6),3)" to "0.087", "ROUND(IRR(A1:A3,-10%),3)" to "-0.444", "ROUND(NPV(IRR(A1:A6),A1:A6),6)" to "0",
+        "ROUND(XIRR(C1:C5,D1:D5,0.1),8)" to "0.37336253", "ROUND(XNPV(0.09,C1:C5,D1:D5),2)" to "2086.65",
+        "ROUND(MIRR(B1:B6,0.1,0.12),2)" to "0.13", "ROUND(MIRR(B1:B4,0.1,0.12),2)" to "-0.05", "ROUND(MIRR(B1:B6,0.1,14%),2)" to "0.13",
+        "ROUND(NPV(0.1,-10000,3000,4200,6800),2)" to "1188.44", "ROUND(NPV(0.08,E1:E5)-40000,2)" to "1922.06", "ROUND(NPV(0.08,E1:E5,-9000)-40000,2)" to "-3749.47",
+        "ROUND(RATE(4*12,-200,8000),2)" to "0.01", "ROUND(RATE(4*12,-200,8000)*12,4)" to "0.0924",
+        "ROUND(NPER(0.12/12,-100,-1000,10000,1),7)" to "59.6738657", "ROUND(NPER(0.12/12,-100,-1000,10000),7)" to "60.0821229", "ROUND(NPER(0.12/12,-100,-1000),8)" to "-9.57859404",
+        "ROUND(IPMT(0.1/12,1,3*12,8000),2)" to "-66.67", "ROUND(IPMT(0.1,3,3,8000),2)" to "-292.45", "ROUND(PPMT(0.1/12,1,2*12,2000),2)" to "-75.62", "ROUND(PPMT(0.08,10,10,200000),2)" to "-27598.05",
+        "ROUND(CUMIPMT(0.09/12,30*12,125000,13,24,0),5)" to "-11135.23213", "ROUND(CUMIPMT(0.09/12,30*12,125000,1,1,0),1)" to "-937.5",
+        "ROUND(CUMPRINC(0.09/12,30*12,125000,13,24,0),7)" to "-934.1071234", "ROUND(CUMPRINC(0.09/12,30*12,125000,1,1,0),8)" to "-68.27827118",
+        "SLN(30000,7500,10)" to "2250", "ROUND(SYD(30000,7500,10,1),2)" to "4090.91", "ROUND(SYD(30000,7500,10,10),2)" to "409.09",
+        "ROUND(DB(1000000,100000,6,1,7),2)" to "186083.33", "ROUND(DB(1000000,100000,6,2,7),2)" to "259639.42", "ROUND(DB(1000000,100000,6,3,7),2)" to "176814.44", "ROUND(DB(1000000,100000,6,4,7),2)" to "120410.64",
+        "ROUND(DB(1000000,100000,6,5,7),2)" to "81999.64", "ROUND(DB(1000000,100000,6,6,7),2)" to "55841.76", "ROUND(DB(1000000,100000,6,7,7),2)" to "15845.1",
+        "ROUND(DDB(2400,300,10*365,1),2)" to "1.32", "ROUND(DDB(2400,300,10*12,1,2),2)" to "40", "ROUND(DDB(2400,300,10,1,2),2)" to "480", "ROUND(DDB(2400,300,10,2,1.5),2)" to "306", "ROUND(DDB(2400,300,10,10),2)" to "22.12",
+        "ROUND(EFFECT(0.0525,4),7)" to "0.0535427", "ROUND(NOMINAL(0.053543,4),8)" to "0.05250032",
+        // The guess chooses between two rates; no rate; both signs are needed
+        "ROUND(IRR(F1:F3),6)" to "0.1", "ROUND(IRR(F1:F3,0.3),6)" to "0.2", "IRR({10,-30,25})" to "#NUM!", "IRR(E1:E5)" to "#NUM!", "IRR(A1:A6,-1)" to "#NUM!", "ROUND(IRR({-1,3,10}),4)" to "4", "ROUND(IRR({-100,1}),6)" to "-0.99",
+        "XIRR(E1:E5,D1:D5)" to "#NUM!", "XIRR(C1:C5,D1:D4)" to "#NUM!", "XNPV(0.1,C1:C2,D4:D5)-XNPV(0.1,C1:C2,D4:D5)" to "0", "XNPV(0.1,C1:C2,{39859,39448})" to "#NUM!", "XNPV(0.1,G1:G2,D1:D2)" to "#VALUE!", "MIRR(E1:E5,0.1,0.1)" to "#DIV/0!",
+        // Text and blank cells in a range are passed over, as if the flows were next to each other
+        "ROUND(IRR(G1:G5)-IRR({-100,60,70}),9)" to "0", "ROUND(NPV(0.1,G1:G5)-NPV(0.1,-100,60,70),9)" to "0", "NPV(-1,1)" to "#DIV/0!", "NPV(0.1,\"x\")" to "#VALUE!",
+        // Arguments left out, a rate of zero, payments as periods begin
+        "RATE(10,-100,1000)" to "0", "ROUND(RATE(10,-100,900,,1),6)" to "0.024227", "RATE(0,-100,1000)" to "#NUM!", "RATE(10,100,1000)" to "#NUM!", "NPER(0,-100,1000)" to "10", "NPER(0.01,-5,1000)" to "#NUM!", "NPER(0,0,1000)" to "#NUM!",
+        "IPMT(0,1,10,1000)" to "0", "PPMT(0,1,10,1000)" to "-100", "IPMT(0.1,4,3,8000)" to "#NUM!", "IPMT(0.1,0,3,8000)" to "#NUM!", "IPMT(0.1,1,3,8000,0,1)" to "0", "ROUND(IPMT(0.1,2,3,8000,500,1),4)" to "-493.8204",
+        "ROUND(IPMT(0.1,2,3,8000,500)+PPMT(0.1,2,3,8000,500)-PMT(0.1,3,8000,500),9)" to "0", "ROUND(CUMPRINC(0.1,3,8000,1,3,0),6)" to "-8000", "ROUND(CUMPRINC(0.1,3,8000,1,3,1),6)" to "-8000", "CUMIPMT(0.1,3,8000,1,4,0)" to "#NUM!", "CUMIPMT(0.1,3,8000,1,3,2)" to "#NUM!",
+        "SLN(1,0,0)" to "#DIV/0!", "SYD(30000,7500,10,11)" to "#NUM!", "DB(1000,100,5,6)" to "#NUM!", "DDB(2400,300,10,11)" to "#NUM!", "DDB(2400,2000,3,1)" to "400", "DDB(2400,2000,3,2)" to "0", "DDB(2400,0,1,1)" to "2400",
+        "EFFECT(0,4)" to "#NUM!", "ROUND(EFFECT(0.0525,4.9),7)" to "0.0535427", "NOMINAL(0.05,0)" to "#NUM!",
+    )
+
+    @Test
+    fun functionsOfMoney() {
+        val state = open(book(TestSheet("S", false, *money)))
+        val wrong = moneyExpected.mapIndexedNotNull { i, (formula, text) ->
+            state.setCell(0, i, 30, "=$formula")
+            val shown = (state.document as Workbook).sheets[0].cell(i, 30)?.text
+            if (shown == text) null else "$formula: $shown, not $text"
+        }
+        assertEquals("", wrong.joinToString("\n"))
+        save(state, File(File("build/formula").apply { mkdirs() }, "money.xlsx"))
+        // Worked out again after a change.
+        state.set("H1", "=IRR(F1:F2)")
+        assertEquals("1.3", state.show("H1"))
+        state.set("F2", "150")
+        assertEquals("0.5", state.show("H1"))
+    }
+
     @Test
     fun newerFunctionsAreSavedWithTheirPrefix() {
         val state = open(book(TestSheet("S", false, "A1" to "5", "A2" to "=_xlfn.CONCAT(A1,\"_xlfn.IFS(\")|x")))
