@@ -44,7 +44,12 @@ internal class XlsxSheetContent(
     val columns: List<XlsxColumns> = emptyList(),
     val rows: Map<Int, XlsxRow> = emptyMap(),
     val formats: List<CondFormat> = emptyList(),
-)
+    /** The chart part of each of the sheet's charts, in their order; null for one that is left out. */
+    val charts: List<String?> = emptyList(),
+) {
+    fun with(sheet: Sheet, charts: List<String?>) =
+        XlsxSheetContent(sheet, cells, state, defaultColWidthPt, defaultRowHeightPt, columns, rows, formats, charts)
+}
 
 internal class XlsxCell(
     val row: Int,
@@ -89,6 +94,7 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
     private val styles = HashMap<Pair<CellStyle, String?>, Int>()
     private val strings = LinkedHashMap<String, Int>()
     private var stringUses = 0
+    private var chartCount = 0
 
     private fun write() {
         styleId(book.base, null)
@@ -163,6 +169,7 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
         }
         for (f in s.formats) conditionalFormat(f, w)
         links(sh, part(index), w)
+        charts(s, index, w)
         if (sh.comments.isNotEmpty()) {
             val (notes, shapes) = XlsxCommentsPatcher.create(sh.comments, index + 1)
             val name = "xl/comments${index + 1}.xml"
@@ -235,6 +242,32 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
             }
         }
         if (links.isNotEmpty()) w.write(links.joinToString("", "<hyperlinks>", "</hyperlinks>"))
+    }
+
+    /** Writes the sheet's charts, with the drawing that places them. */
+    private fun charts(s: XlsxSheetContent, index: Int, w: Writer) {
+        val charts = s.sheet.charts.zip(s.charts).mapNotNull { (at, xml) -> xml?.let { at to it } }
+        if (charts.isEmpty()) return
+        val drawing = "xl/drawings/drawing${index + 1}.xml"
+        val sb = StringBuilder("""<xdr:wsDr xmlns:xdr="$DRAWING/spreadsheetDrawing" xmlns:a="$DRAWING/main">""")
+        fun emu(pt: Float) = (pt * 12700f).toLong()
+        fun cell(name: String, col: Int, x: Float, row: Int, y: Float) =
+            "<xdr:$name><xdr:col>$col</xdr:col><xdr:colOff>${emu(x)}</xdr:colOff><xdr:row>$row</xdr:row><xdr:rowOff>${emu(y)}</xdr:rowOff></xdr:$name>"
+        charts.forEachIndexed { i, (at, xml) ->
+            val part = "xl/charts/chart${++chartCount}.xml"
+            pkg.later(part, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml", (PackageWriter.HEADER + xml).toByteArray())
+            val id = pkg.rel(drawing, "chart", part)
+            val end = at.end
+            sb.append(if (end != null) "<xdr:twoCellAnchor>" else "<xdr:oneCellAnchor>")
+            sb.append(cell("from", at.col, at.offsetXPt, at.row, at.offsetYPt))
+            sb.append(if (end != null) cell("to", end.col, end.offsetXPt, end.row, end.offsetYPt) else """<xdr:ext cx="${emu(at.widthPt)}" cy="${emu(at.heightPt)}"/>""")
+            sb.append("""<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Chart ${i + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>""")
+            sb.append("""<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="$DRAWING/chart">""")
+            sb.append("""<c:chart xmlns:c="$DRAWING/chart" xmlns:r="${PackageWriter.REL}" r:id="$id"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/>""")
+            sb.append(if (end != null) "</xdr:twoCellAnchor>" else "</xdr:oneCellAnchor>")
+        }
+        pkg.later(drawing, "application/vnd.openxmlformats-officedocument.drawing+xml", (PackageWriter.HEADER + sb + "</xdr:wsDr>").toByteArray())
+        w.write("""<drawing r:id="${pkg.rel(part(index), "drawing", drawing)}"/>""")
     }
 
     private fun ref(r: CellRange): String {
@@ -324,6 +357,7 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
     companion object {
         fun write(book: XlsxContent, target: File) = PackageWriter(target).use { XlsxExporter(book, it).write() }
 
+        private const val DRAWING = "http://schemas.openxmlformats.org/drawingml/2006"
         private const val MAIN = "xl/workbook.xml"
         private const val TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml"
         private const val NS = """xmlns="${XmlDom.SSML_NS}" xmlns:r="${PackageWriter.REL}""""

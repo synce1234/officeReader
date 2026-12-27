@@ -293,8 +293,8 @@ OfficeViewer(uri, editState = edit, convertPrompt = { request ->
 Chuyển đổi không cần giao diện (gọi ở luồng nền): `OfficeWriter.convert(source, target, password)`.
 
 Bản sao giữ chữ và định dạng, danh sách, bảng, ảnh, chú thích, bình luận, đầu/chân trang (Word); giá trị, công thức, định dạng
-số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Không giữ:
-biểu đồ, SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
+số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Biểu đồ trong XLS vẫn là biểu đồ thật, nối với các ô (xem mục "Biểu đồ"). Không giữ:
+biểu đồ trong DOC và PPT, SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
 trỏ sang tệp khác thành giá trị; ảnh đặt nổi trong DOC thành ảnh cùng dòng chữ; hình trang trí của slide master thành hình
 trên từng slide.
 
@@ -400,6 +400,13 @@ Box-and-whisker tính tứ phân vị theo kiểu ghi trong tệp (gồm hoặc 
 Biểu đồ bề mặt có đủ bốn kiểu: 3D tô màu, 3D khung dây, contour tô màu và contour chỉ có đường. Mỗi khoảng giữa hai vạch của trục giá trị
 là một dải màu, chú giải ghi đúng các khoảng đó. Góc xoay, góc nghiêng, phối cảnh, chiều sâu và màu dải theo tệp; ô trống tính là 0 như Excel.
 Lưới có hơn 100 hàng hoặc cột được lược bớt khi vẽ, nên một đỉnh rất hẹp có thể không hiện. Độ sáng tối của mặt 3D chỉ gần giống Office.
+
+Biểu đồ trong tệp XLS (kể cả trang chỉ chứa biểu đồ) hiện như trong tệp XLSX, và khi chuyển sang XLSX thì vẫn nối với các ô: đổi số trong Excel thì
+biểu đồ đổi theo. Màu để "tự động" lấy theo bảng màu của Excel 2003. Trang chỉ chứa biểu đồ thành trang tính thường có biểu đồ đó. Bản chuyển không có
+thanh sai số; màu đường là màu gần nhất trong bảng màu của tệp cũ. Biểu đồ không đọc được thì hiện khung báo và không có trong bản chuyển.
+
+Trục logarit vẽ theo lũy thừa của cơ số ghi trong tệp. Biểu đồ 3-D (trừ bề mặt) vẽ phẳng, "bánh có cột" vẽ như biểu đồ tròn thường, đường xu hướng
+và thanh sai số không được vẽ.
 
 ## Chưa hỗ trợ
 

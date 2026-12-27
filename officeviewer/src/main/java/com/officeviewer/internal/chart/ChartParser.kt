@@ -29,7 +29,10 @@ internal class ChartParser(
     defaultTitlePt: Float = 14f,
 ) : ChartFormats(colors, defaultTitlePt) {
 
+    private var date1904 = false
+
     fun parse(chartSpace: XElement): Chart {
+        date1904 = chartSpace.child("date1904")?.boolVal() == true
         baseSizePt = textSize(chartSpace)
         val chart = chartSpace.child("chart") ?: return Chart(null, emptyList(), emptyList(), null)
         val plotArea = chart.child("plotArea")
@@ -61,6 +64,7 @@ internal class ChartParser(
             legend = legend,
             background = fillOf(spPr, Chart.WHITE),
             border = lineOf(spPr, Chart.BORDER),
+            plotBackground = fillOf(plotArea?.child("spPr"), null),
             textSizePt = plotArea?.children?.firstOrNull { it.name.endsWith("Ax") && it.child("delete")?.boolVal() != true }
                 ?.let { textSize(it) } ?: baseSizePt ?: defaultTextPt,
             legendSizePt = chart.child("legend")?.let { textSize(it) } ?: baseSizePt ?: defaultTextPt,
@@ -109,7 +113,8 @@ internal class ChartParser(
             val spPr = s.child("spPr")
             val lineLike = type == ChartType.LINE || type == ChartType.SCATTER || type == ChartType.RADAR && !filled
             val auto = defaultColor(idx)
-            val color = if (lineLike) lineOf(spPr, auto) ?: auto else fillOf(spPr, auto) ?: Colors.withAlpha(auto, 0f)
+            // Points without a line between them have the color of their markers.
+            val color = if (lineLike) lineOf(spPr, auto) ?: fillOf(s.child("marker")?.child("spPr"), auto) ?: auto else fillOf(spPr, auto) ?: Colors.withAlpha(auto, 0f)
             val ln = spPr?.child("ln")
             val showLine = when {
                 ln?.child("noFill") != null -> false
@@ -151,7 +156,7 @@ internal class ChartParser(
                 xFormatCode = xFmt,
                 bubbleSizes = if (bubble) numbers(s.child("bubbleSize")).first.takeIf { it.isNotEmpty() } else null,
                 // Without a line the bubbles of one series would run into each other.
-                outline = if (bubble) lineOf(spPr, Chart.WHITE) else null,
+                outline = if (bubble) lineOf(spPr, Chart.WHITE) else if (type == ChartType.BAR) lineOf(spPr, null) else null,
                 negativeColor = if (bubble && s.child("invertIfNegative")?.boolVal() == true) {
                     s.descendants("invertSolidFillFmt").firstOrNull()?.child("spPr")?.let { fillOf(it, Chart.WHITE) } ?: Chart.WHITE
                 } else {
@@ -229,8 +234,11 @@ internal class ChartParser(
                 "r" -> LabelPosition.RIGHT
                 "t" -> LabelPosition.ABOVE
                 "b" -> LabelPosition.BELOW
+                "inEnd" -> LabelPosition.INSIDE_END
+                "inBase" -> LabelPosition.INSIDE_BASE
                 else -> null
             },
+            hidden = d.children("dLbl").filter { it.child("delete")?.boolVal() == true }.mapNotNull { it.child("idx")?.intAttr("val") }.toSet(),
         )
     }
 
@@ -261,7 +269,7 @@ internal class ChartParser(
         val num = e.child("numRef")?.child("numCache") ?: e.child("numLit") ?: return emptyList()
         val fmt = num.child("formatCode")?.text?.trim()
         return points(num) { v ->
-            v.trim().toDoubleOrNull()?.let { NumberFormatter.format(it, fmt).text } ?: v
+            v.trim().toDoubleOrNull()?.let { NumberFormatter.format(it, fmt, date1904).text } ?: v
         }.map { it ?: "" }
     }
 
@@ -297,10 +305,11 @@ internal class ChartParser(
                 "t" -> AxisPosition.TOP
                 else -> AxisPosition.BOTTOM
             },
-            deleted = e.child("delete")?.boolVal() == true,
+            deleted = e.child("delete")?.boolVal() == true || e.child("tickLblPos")?.attr("val") == "none",
             min = scaling?.child("min")?.attr("val")?.toDoubleOrNull(),
             max = scaling?.child("max")?.attr("val")?.toDoubleOrNull(),
             majorUnit = e.child("majorUnit")?.attr("val")?.toDoubleOrNull(),
+            logBase = e.child("scaling")?.child("logBase")?.attr("val")?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 2 },
             majorGridlines = e.child("majorGridlines") != null,
             numberFormat = numFmt?.attr("formatCode"),
             sourceLinked = numFmt?.attr("sourceLinked")?.let { it == "1" || it == "true" } ?: true,

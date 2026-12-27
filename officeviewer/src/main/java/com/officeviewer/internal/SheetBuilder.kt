@@ -161,6 +161,13 @@ internal class SheetBuilder(private val name: String) {
         maxCol = maxOf(maxCol, a.toCol ?: a.col)
     }
 
+    /** Height of a row as far as it is known now, in points; 0 when hidden. */
+    fun rowHeight(row: Int): Float =
+        if (row in hiddenRows) 0f else rowHeights[row] ?: maxOf(defaultRowHeightPt, (rows[row]?.maxFont ?: 0f) * 1.32f)
+
+    /** Width of a column as far as it is known now, in points; 0 when hidden. */
+    fun columnWidth(col: Int): Float = if (col in hiddenCols) 0f else colWidths[col] ?: defaultColWidthPt
+
     /** Makes room for the pictures and charts that have a size of their own, as far as [SPARE_CELLS] past their cell. */
     private fun coverAnchors() {
         fun cover(from: Int, needed: Float, limit: Int, size: (Int) -> Float): Int {
@@ -171,12 +178,8 @@ internal class SheetBuilder(private val name: String) {
         }
         for (a in anchors) {
             if (a.row !in 0 until MAX_ROWS || a.col !in 0 until MAX_COLS) continue
-            a.heightPt?.let { h ->
-                maxRow = maxOf(maxRow, cover(a.row, a.dy + h, MAX_ROWS - 1) { if (it in hiddenRows) 0f else rowHeights[it] ?: defaultRowHeightPt })
-            }
-            a.widthPt?.let { w ->
-                maxCol = maxOf(maxCol, cover(a.col, a.dx + w, MAX_COLS - 1) { if (it in hiddenCols) 0f else colWidths[it] ?: defaultColWidthPt })
-            }
+            a.heightPt?.let { h -> maxRow = maxOf(maxRow, cover(a.row, a.dy + h, MAX_ROWS - 1, ::rowHeight)) }
+            a.widthPt?.let { w -> maxCol = maxOf(maxCol, cover(a.col, a.dx + w, MAX_COLS - 1, ::columnWidth)) }
         }
     }
 
@@ -186,10 +189,8 @@ internal class SheetBuilder(private val name: String) {
         for (r in customRows.sorted()) if (r > maxRow && r <= maxRow + CUSTOM_ROWS && r !in hiddenRows) maxRow = r
         val rowCount = (maxRow + 1).coerceAtLeast(1)
         val colCount = (maxCol + 1).coerceAtLeast(1)
-        val widths = FloatArray(colCount) { c -> if (c in hiddenCols) 0f else colWidths[c] ?: defaultColWidthPt }
-        val heights = FloatArray(rowCount) { r ->
-            if (r in hiddenRows) 0f else rowHeights[r] ?: maxOf(defaultRowHeightPt, (rows[r]?.maxFont ?: 0f) * 1.32f)
-        }
+        val widths = FloatArray(colCount) { columnWidth(it) }
+        val heights = FloatArray(rowCount) { rowHeight(it) }
         val arr = arrayOfNulls<SheetRow>(rowCount)
         for ((r, cells) in rows) {
             if (r >= rowCount) continue
@@ -259,3 +260,10 @@ internal class SheetBuilder(private val name: String) {
         }
     }
 }
+
+/** The sheet with each chart replaced by what [change] makes of it; those it gives null for are left out. */
+internal fun Sheet.withCharts(change: (Chart) -> Chart?): Sheet = Sheet(
+    name, rows, columnWidthsPt, rowHeightsPt, merges, showGridLines, images,
+    charts.mapNotNull { c -> change(c.chart)?.let { SheetChart(it, c.row, c.col, c.offsetXPt, c.offsetYPt, c.widthPt, c.heightPt, c.end) } },
+    diagrams, links, comments, frozenRows, frozenCols,
+)

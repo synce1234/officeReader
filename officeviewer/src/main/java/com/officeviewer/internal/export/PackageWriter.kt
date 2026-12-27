@@ -104,7 +104,7 @@ internal class PackageWriter(target: File) : Closeable {
 
     companion object {
         const val REL = XmlDom.REL_NS
-        private const val HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" + "\n"
+        const val HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" + "\n"
 
         private val IMAGE_TYPES = mapOf(
             "png" to ("png" to "image/png"), "jpeg" to ("jpeg" to "image/jpeg"), "jpg" to ("jpeg" to "image/jpeg"),

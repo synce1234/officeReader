@@ -16,6 +16,8 @@ internal class XlsxChartCells(
     private val sheet: (String) -> Sheet?,
     private val names: Map<String, String>,
     private val format: (CellStyle) -> String?,
+    /** Whether to read hidden rows and columns, which Excel leaves out unless a chart asks for them. */
+    private val hidden: Boolean = false,
 ) : ChartCells {
 
     override fun read(formula: String, byRow: Boolean): List<ChartCell>? = levels(formula, byRow)?.lastOrNull()
@@ -46,9 +48,8 @@ internal class XlsxChartCells(
         val levels = width.toList().takeLast(MAX_LEVELS)
         val out = levels.map { ArrayList<ChartCell>() }
         for (i in if (across) r.firstCol..r.lastCol else r.firstRow..r.lastRow) {
-            // Like Excel, charts leave out rows and columns that are hidden.
             val size = if (across) s.columnWidthsPt.getOrNull(i) else s.rowHeightsPt.getOrNull(i)
-            if (size == 0f) continue
+            if (size == 0f && !hidden) continue
             levels.forEachIndexed { k, level ->
                 val c = if (across) s.cell(level, i) else s.cell(i, level)
                 val number = c?.number?.takeIf { c.kind == CellKind.NUMBER && it.isFinite() }

@@ -18,6 +18,8 @@ class Chart(
     val legendSizePt: Float = 9f,
     /** Color of axis labels, axis titles and the legend. */
     val textColor: Int = TEXT_GRAY,
+    /** Fill behind the series of charts with axes; null for none. */
+    val plotBackground: Int? = null,
 ) {
     companion object {
         const val WHITE = 0xFFFFFFFF.toInt()
@@ -187,6 +189,8 @@ class ChartAxis(
     val min: Double? = null,
     val max: Double? = null,
     val majorUnit: Double? = null,
+    /** Values are as far apart as their logarithms to this base; null for an even axis. */
+    val logBase: Double? = null,
     val majorGridlines: Boolean = false,
     val numberFormat: String? = null,
     /** True when the number format comes from the data rather than [numberFormat]. */

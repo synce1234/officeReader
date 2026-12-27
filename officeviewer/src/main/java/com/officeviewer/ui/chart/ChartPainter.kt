@@ -595,6 +595,10 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val (lo, hi) = roomForBubbles(extent(sec), plot, x = false) { isSecondary(it) == sec }
             val pct = plots.any { isSecondary(it) == sec && percent(it) }
             val labelSpace = (if (horizontal) 50f else 22f) * chart.textSizePt / 9f
+            ax?.logBase?.let { base ->
+                val least = plots.filter { isSecondary(it) == sec }.flatMap { p -> p.series.flatMap { it.values } }.filter { it != null && it > 0 }.minOfOrNull { it!! }
+                return AxisScale.logarithmic(least ?: 1.0, hi, base, ax.min, ax.max, (lengthPt / labelSpace).toInt())
+            }
             return AxisScale.compute(
                 lo, hi,
                 fixedMin = ax?.min ?: if (pct && lo >= 0) 0.0 else null,
@@ -614,6 +618,10 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             if (lo > hi) {
                 lo = 0.0
                 hi = 1.0
+            }
+            catAx?.logBase?.let { base ->
+                val least = plots.flatMap { p -> p.series.flatMap { s -> s.values.indices.mapNotNull { xOf(s, it) } } }.filter { it > 0 }.minOrNull()
+                return AxisScale.logarithmic(least ?: 1.0, hi, base, catAx.min, catAx.max, (plot.width / 50f).toInt())
             }
             val (from, to) = roomForBubbles(lo to hi, plot, x = true) { true }
             return AxisScale.compute(from, to, catAx?.min, catAx?.max, catAx?.majorUnit, max(2, (plot.width / 50f).toInt()))
@@ -672,6 +680,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             if (plot.width < 5f || plot.height < 5f) return@with
             val lineW = max(0.75f, px)
 
+            chart.plotBackground?.let { drawRect(Color(it), plot.topLeft, plot.size) }
             val grid = Color(GRID)
             if (primaryValAx?.majorGridlines != false) {
                 for (t in scale.ticks) {

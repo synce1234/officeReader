@@ -2,9 +2,13 @@ package com.officeviewer.internal.xls
 
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
+import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.CondFormat
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.SheetBuilder
+import com.officeviewer.internal.Theme
+import com.officeviewer.internal.chart.ChartCells
+import com.officeviewer.internal.chart.ChartParser
 import com.officeviewer.internal.crypto.LegacyCipher
 import com.officeviewer.internal.crypto.XorObfuscation
 import com.officeviewer.internal.crypto.withExcelPassword
@@ -16,14 +20,20 @@ import com.officeviewer.internal.export.XlsxRow
 import com.officeviewer.internal.export.XlsxSheetContent
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.internal.withCharts
+import com.officeviewer.internal.xlsx.XlsxChartCells
 import com.officeviewer.internal.xlsx.XlsxParser
 import com.officeviewer.internal.xlsx.XlsxSheetPatcher
+import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
 import com.officeviewer.model.CellHAlign
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
+import com.officeviewer.model.Chart
+import com.officeviewer.model.ChartPlot
+import com.officeviewer.model.ChartType
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
@@ -32,28 +42,28 @@ import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
 import java.nio.charset.Charset
+import java.util.IdentityHashMap
 import java.util.TreeMap
 
-/** Parses Excel 97-2003 (BIFF8) workbooks. Drawings and charts are not read. */
-internal class XlsParser(cf: CompoundFile, private val password: String? = null) {
+/** Parses Excel 97-2003 (BIFF8) workbooks. Of the drawings on sheets, only charts are read. */
+internal class XlsParser(cf: CompoundFile, private val password: String? = null) : XlsChartBook {
     private val data: ByteArray = cf.stream("Workbook") ?: cf.stream("Book")
         ?: throw OfficeReadException("Missing Workbook stream")
 
     private class Record(val type: Int, val body: ByteArray, val bounds: IntArray)
 
-    private class Font(
-        val name: String,
-        val sizePt: Float,
-        val bold: Boolean,
-        val italic: Boolean,
-        val underline: Boolean,
-        val strike: Boolean,
-        val icv: Int,
-    )
-
     private class Xf(val font: Int, val fmt: Int, val raw: ByteArray)
 
     internal companion object {
+        /** The kind of a stream of records that is a chart. */
+        private const val CHART_STREAM = 0x0020
+
+        /** Size of a chart sheet that does not say its own, in points. */
+        private const val CHART_WIDTH = 640f
+        private const val CHART_HEIGHT = 420f
+
+        private val STATES = listOf(null, "hidden", "veryHidden")
+
         /** The format of cells that have none of their own. */
         private const val DEFAULT_XF = 15
 
@@ -123,7 +133,7 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         }
     }
 
-    private class BoundSheet(val pos: Int, val name: String, val state: Int, val worksheet: Boolean)
+    private class BoundSheet(val pos: Int, val name: String, val state: Int, val worksheet: Boolean, /** A chart that is a sheet of its own. */ val chart: Boolean)
 
     /** What a sheet holds beyond what is shown, for writing it in another format. */
     private class Extras {
@@ -136,12 +146,13 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         }
     }
 
-    private val fonts = ArrayList<Font>()
+    private val fonts = ArrayList<XlsFont>()
     private val formats = HashMap<Int, String>()
     private val xfs = ArrayList<Xf>()
     private val palette = Colors.PALETTE.copyOf()
     private var sst: List<String> = emptyList()
-    private var date1904 = false
+    override var date1904 = false
+        private set
     private var activeTab = 0
     private val styleCache = HashMap<Int, CellStyle>()
 
@@ -151,27 +162,35 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         Charsets.ISO_8859_1
     }
 
+    /** Number formats by the look that comes with them, for charts. */
+    private val cellFormats = IdentityHashMap<CellStyle, String?>()
+
     private val formulas = XlsFormulas(::unicodeString, wholeLines = true)
 
     fun parse(): Workbook {
+        val all = boundSheets()
+        formulas.sheets = all.map { s -> s.name.takeIf { s.worksheet } }
         val out = ArrayList<Sheet>()
         var active = 0
-        boundSheets().forEachIndexed { index, s ->
-            if (s.state != 0 || !s.worksheet) return@forEachIndexed
+        all.forEachIndexed { index, s ->
+            if (s.state != 0 || !s.worksheet && !s.chart) return@forEachIndexed
+            val sheet = (if (s.chart) readChartSheet(s) else readSheet(s)) ?: return@forEachIndexed
             if (index == activeTab) active = out.size
-            out.add(readSheet(s))
+            out.add(sheet)
         }
         if (out.isEmpty()) throw OfficeReadException("The workbook has no visible worksheets")
-        return Workbook(OfficeFormat.XLS, out, active)
+        return Workbook(OfficeFormat.XLS, withCharts(all, out).map { it.first }, active)
     }
 
     /** The workbook with its hidden sheets, formulas and number formats, to be written as XLSX. */
     fun content(): XlsxContent {
         val all = boundSheets()
         formulas.sheets = all.map { s -> s.name.takeIf { s.worksheet } }
-        val kept = all.withIndex().filter { it.value.worksheet }
+        val chartSheets = all.filter { it.chart }.mapNotNull { s -> readChartSheet(s)?.let { s to it } }.toMap()
+        val kept = all.withIndex().filter { it.value.worksheet || it.value in chartSheets }
         if (kept.none { it.value.state == 0 }) throw OfficeReadException("The workbook has no visible worksheets")
-        val sheets = kept.map { (_, s) ->
+        val read = kept.map { (_, s) ->
+            chartSheets[s]?.let { return@map XlsxSheetContent(sheet = it, state = STATES.getOrNull(s.state)) }
             val extras = Extras()
             lateinit var builder: SheetBuilder
             val rules = ArrayList<CondFormat>()
@@ -183,7 +202,7 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
             XlsxSheetContent(
                 sheet = sheet,
                 cells = extras.cells.values.flatMap { it.values },
-                state = listOf(null, "hidden", "veryHidden").getOrNull(s.state),
+                state = STATES.getOrNull(s.state),
                 defaultColWidthPt = builder.defaultColWidthPt,
                 defaultRowHeightPt = builder.defaultRowHeightPt,
                 columns = extras.columns,
@@ -191,6 +210,7 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                 formats = rules,
             )
         }
+        val sheets = read.zip(withCharts(all, read.map { it.sheet })) { s, (sheet, charts) -> s.with(sheet, charts) }
         val places = kept.withIndex().associate { (place, s) -> s.index to place }
         return XlsxContent(
             sheets = sheets,
@@ -229,17 +249,7 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                 }
                 0x0022 -> date1904 = LE.u16(b, 0) == 1
                 0x003D -> activeTab = LE.u16(b, 10)
-                0x0031 -> fonts.add(
-                    Font(
-                        name = shortString(b, 14),
-                        sizePt = LE.u16(b, 0) / 20f,
-                        bold = LE.u16(b, 6) >= 600,
-                        italic = LE.u16(b, 2) and 0x02 != 0,
-                        underline = LE.u8(b, 10) != 0,
-                        strike = LE.u16(b, 2) and 0x08 != 0,
-                        icv = LE.u16(b, 4),
-                    ),
-                )
+                0x0031 -> fonts.add(font(b))
                 // FORMAT: u16 ifmt, u16 cch, u8 flags, characters.
                 0x041E -> formats[LE.u16(b, 0)] = unicodeString(b, LE.u16(b, 2), 5)
                 0x00E0 -> xfs.add(Xf(LE.u16(b, 0), LE.u16(b, 2), b))
@@ -256,6 +266,7 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                         name = shortString(b, 6),
                         state = LE.u8(b, 4) and 0x03,
                         worksheet = LE.u8(b, 5) == 0,
+                        chart = LE.u8(b, 5) == 2,
                     ),
                 )
                 0x00FC -> sst = readSst(rec)
@@ -265,6 +276,16 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         }
         return sheets
     }
+
+    override fun font(record: ByteArray) = XlsFont(
+        name = shortString(record, 14),
+        sizePt = LE.u16(record, 0) / 20f,
+        bold = LE.u16(record, 6) >= 600,
+        italic = LE.u16(record, 2) and 0x02 != 0,
+        underline = LE.u8(record, 10) != 0,
+        strike = LE.u16(record, 2) and 0x08 != 0,
+        icv = LE.u16(record, 4),
+    )
 
     /** Decrypts all encrypted BIFF8 record bodies after FILEPASS in-place, with [decrypt]: data, offset, length, size of the record. */
     private fun decryptWorkbook(startPos: Int, decrypt: (ByteArray, Int, Int, Int) -> Unit) {
@@ -360,7 +381,10 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
 
     // ---------------------------------------------------------------- styles
 
-    private fun color(icv: Int): Int? = if (icv >= 64) null else palette.getOrNull(icv)
+    override fun color(icv: Int): Int? = if (icv >= 64) null else palette.getOrNull(icv)
+
+    /** Font index 4 is never written, so indices above it are shifted by one. */
+    private fun fontAt(index: Int): XlsFont? = fonts.getOrNull(if (index >= 4) index - 1 else index)
 
     private fun border(dg: Int, icv: Int): BorderLine? {
         if (dg == 0) return null
@@ -374,11 +398,12 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         return BorderLine(w, color(icv) ?: Colors.BLACK, dashed)
     }
 
-    private fun style(ixfe: Int): CellStyle = styleCache.getOrPut(ixfe) {
-        val xf = xfs.getOrNull(ixfe) ?: return@getOrPut CellStyle.DEFAULT
+    private fun style(ixfe: Int): CellStyle = styleCache.getOrPut(ixfe) { readStyle(ixfe).also { cellFormats[it] = fmt(ixfe) } }
+
+    private fun readStyle(ixfe: Int): CellStyle {
+        val xf = xfs.getOrNull(ixfe) ?: return CellStyle.DEFAULT
         val b = xf.raw
-        // Font index 4 is never written, so indices above it are shifted by one.
-        val font = fonts.getOrNull(if (xf.font >= 4) xf.font - 1 else xf.font)
+        val font = fontAt(xf.font)
         val alc = LE.u8(b, 6)
         val b1 = LE.i32(b, 10)
         val b2 = LE.i32(b, 14)
@@ -386,7 +411,7 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
         val fls = (b2 ushr 26) and 0x3F
         val fore = fill and 0x7F
         val back = (fill ushr 7) and 0x7F
-        CellStyle(
+        return CellStyle(
             fontName = font?.name,
             fontSizePt = font?.sizePt ?: 10f,
             bold = font?.bold ?: false,
@@ -471,6 +496,11 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
             b.addCell(row, col, cell)
             extras?.add(XlsxCell(row, col, cell.kind, raw, cell.number, cell.style, fmt(xf)))
         }
+        // The place of the last shape, the one of the chart being read, and its records.
+        var shape: ByteArray? = null
+        var chartAt: ByteArray? = null
+        var chart: ArrayList<XlsChartRecord>? = null
+        val charts = ArrayList<Pair<ByteArray, List<XlsChartRecord>>>()
         var depth = 0
         while (pos + 4 <= data.size) {
             val (rec, next) = record(pos)
@@ -480,8 +510,20 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
             if (rec.type == 0x000A) {
                 depth--
                 if (depth <= 0) break
+                if (depth == 1) {
+                    chart?.let { records -> chartAt?.let { charts.add(it to records) } }
+                    chart = null
+                    chartAt = null
+                }
             }
-            if (depth > 1) continue // embedded chart substreams
+            if (depth > 1) {
+                if (rec.type == 0x0809) {
+                    if (depth == 2 && LE.u16(d, 2) == CHART_STREAM && chartAt != null) chart = ArrayList()
+                } else {
+                    chart?.add(XlsChartRecord(rec.type, d))
+                }
+                continue
+            }
             when (rec.type) {
                 0x0055 -> {
                     val px = kotlin.math.ceil((LE.u16(d, 0) * 7 + 5) / 8.0).toInt() * 8
@@ -514,8 +556,15 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                     extras?.rows?.put(LE.u16(d, 0), XlsxRow(h, custom = flags and 0x40 != 0, hidden = flags and 0x20 != 0))
                 }
                 0x01B8 -> hyperlink(d)?.let { (range, target) -> b.addLink(range, target) }
-                // OBJ: ftCmo subrecord (0x0015), object type 0x19 is a cell comment.
-                0x005D -> commentObjId = if (d.size >= 10 && LE.u16(d, 0) == 0x0015 && LE.u16(d, 4) == 0x19) LE.u16(d, 6) else null
+                0x00EC -> shape = XlsChart.anchor(d)
+                // OBJ: ftCmo subrecord (0x0015), object type 0x19 is a cell comment, 0x05 a chart, whose records follow.
+                0x005D -> {
+                    val type = if (d.size >= 10 && LE.u16(d, 0) == 0x0015) LE.u16(d, 4) else -1
+                    commentObjId = if (type == 0x19) LE.u16(d, 6) else null
+                    chartAt = shape.takeIf { type == 0x05 }
+                    // More of the drawing may come in CONTINUE records of the object.
+                    shape = rec.bounds.firstOrNull()?.let { XlsChart.anchor(d.copyOfRange(it, d.size)) }
+                }
                 // TXO: text of the preceding OBJ (stored in its first CONTINUE record).
                 0x01B6 -> commentObjId?.let { id ->
                     commentTexts[id] = readTxoText(rec)
@@ -624,10 +673,87 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
             b.addComment(SheetComment(n.row, n.col, n.author, text))
         }
         b.conditionalFormats.addAll(cfs.formats())
+        for ((at, records) in charts) {
+            fun x(o: Int) = LE.i16(at, o + 2).coerceIn(0, 1024) / 1024f * b.columnWidth(LE.u16(at, o))
+            fun y(o: Int) = LE.i16(at, o + 2).coerceIn(0, 256) / 256f * b.rowHeight(LE.u16(at, o))
+            b.addImage(
+                SheetBuilder.Anchor(
+                    image = null, row = LE.u16(at, 6), col = LE.u16(at, 2), dx = x(2), dy = y(6),
+                    toRow = LE.u16(at, 14), toCol = LE.u16(at, 10), toDx = x(10), toDy = y(14),
+                    widthPt = null, heightPt = null, chart = pending(XlsChart(this, records)),
+                ),
+            )
+        }
         b.date1904 = date1904
         beforeBuild(b)
         return b.build()
     }
+
+    // ---------------------------------------------------------------- charts
+
+    /** Charts on the sheets read so far. They are worked out when all sheets are: their cells may be on any. */
+    private val waiting = IdentityHashMap<Chart, XlsChart>()
+
+    private fun pending(source: XlsChart) = Chart(null, emptyList(), emptyList(), null).also { waiting[it] = source }
+
+    /** A chart that is a sheet of its own, as a sheet with nothing else on it; null when it cannot be read. */
+    private fun readChartSheet(s: BoundSheet): Sheet? {
+        if (LE.u16(data, s.pos) != 0x0809 || LE.u16(data, s.pos + 6) != CHART_STREAM) return null
+        val records = ArrayList<XlsChartRecord>()
+        var pos = record(s.pos).second
+        while (pos + 4 <= data.size) {
+            val (rec, next) = record(pos)
+            if (rec.type == 0x000A) break
+            pos = next
+            records.add(XlsChartRecord(rec.type, rec.body))
+        }
+        val source = XlsChart(this, records)
+        val (width, height) = source.size ?: (CHART_WIDTH to CHART_HEIGHT)
+        val b = SheetBuilder(s.name)
+        b.showGridLines = false
+        b.addImage(SheetBuilder.Anchor(null, 0, 0, 0f, 0f, null, null, 0f, 0f, width, height, pending(source)))
+        return b.build()
+    }
+
+    /** [sheets] with the charts that were [waiting], and the chart part of each; null for one of an unknown kind. */
+    private fun withCharts(all: List<BoundSheet>, sheets: List<Sheet>): List<Pair<Sheet, List<String?>>> {
+        if (waiting.isEmpty()) return sheets.map { it to emptyList() }
+        for (s in sheets) read[s.name.lowercase()] = s
+        // A sheet that is not shown is only read when a chart needs it.
+        findSheet = { name ->
+            read.getOrPut(name) { all.firstOrNull { it.worksheet && it.name.lowercase() == name }?.let { readSheet(it) } }
+        }
+        val parser = ChartParser(ColorResolver(Theme.DEFAULT))
+        return sheets.map { s ->
+            val parts = ArrayList<String?>()
+            s.withCharts { c ->
+                val part = try {
+                    waiting[c]?.xml()
+                } catch (e: RuntimeException) {
+                    null
+                }
+                parts.add(part)
+                part?.let { parser.parse(Xml.parse(it.byteInputStream())) }
+                    ?: Chart(null, listOf(ChartPlot(ChartType.UNSUPPORTED, emptyList(), emptyList())), emptyList(), null, border = Chart.BORDER)
+            } to parts
+        }
+    }
+
+    private val read = HashMap<String, Sheet?>()
+    private var findSheet: (String) -> Sheet? = { null }
+
+    override val fontCount: Int get() = fonts.size
+    override fun font(index: Int): XlsFont? = fontAt(index)
+    override fun numberFormat(id: Int): String? = formats[id] ?: NumberFormatter.builtin(id)
+    override fun string(b: ByteArray, cch: Int, start: Int): String = unicodeString(b, cch, start)
+    override fun formula(b: ByteArray, start: Int, length: Int): String? = formulas.text(b, start, length)
+
+    override fun cells(hidden: Boolean): ChartCells = XlsxChartCells(
+        sheet = { findSheet(it.lowercase()) },
+        names = formulas.names.mapNotNull { n -> n.text?.lowercase()?.let { name -> n.formula?.let { name to it } } }.toMap(),
+        format = { cellFormats[it] },
+        hidden = hidden,
+    )
 
     /** Text of a TXO record: cchText characters in the CONTINUE records after the 18-byte header. */
     private fun readTxoText(rec: Record): String {

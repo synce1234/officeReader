@@ -22,6 +22,7 @@ import com.officeviewer.internal.pptx.PptxParser
 import com.officeviewer.model.Chart
 import com.officeviewer.internal.edit.FormulaShifter
 import com.officeviewer.internal.formula.FormulaText
+import com.officeviewer.internal.withCharts
 import com.officeviewer.internal.xml.ByteXmlReader
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
@@ -34,7 +35,6 @@ import com.officeviewer.model.CellStyle
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetCell
-import com.officeviewer.model.SheetChart
 import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
@@ -999,15 +999,10 @@ internal class XlsxParser(
         if (waiting.isEmpty()) return sheets
         return sheets.map { s ->
             if (s.charts.none { it.chart in waiting }) return@map s
-            val charts = s.charts.mapNotNull { c ->
-                val part = waiting[c.chart] ?: return@mapNotNull c
+            s.withCharts { c ->
+                val part = waiting[c] ?: return@withCharts c
                 ChartParts.read(pkg, part, ColorResolver(theme), cells = cells)
-                    ?.let { SheetChart(it, c.row, c.col, c.offsetXPt, c.offsetYPt, c.widthPt, c.heightPt, c.end) }
             }
-            Sheet(
-                s.name, s.rows, s.columnWidthsPt, s.rowHeightsPt, s.merges, s.showGridLines, s.images, charts, s.diagrams, s.links,
-                s.comments, s.frozenRows, s.frozenCols,
-            )
         }
     }
 

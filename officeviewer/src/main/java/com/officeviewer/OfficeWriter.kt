@@ -44,8 +44,8 @@ object OfficeWriter {
 
     /**
      * Writes a copy of the DOC, XLS or PPT file [source] to [target] as DOCX, XLSX or PPTX, and says
-     * which. [source] is only read. The copy holds what this library reads: not charts, macros or
-     * drawings on sheets, and it has no password, also when [password] was needed to open [source].
+     * which. [source] is only read. The copy holds what this library reads: not macros, charts in DOC and PPT
+     * files or drawings on sheets other than charts, and it has no password, also when [password] was needed to open [source].
      */
     @JvmOverloads
     @Throws(IOException::class)

@@ -62,6 +62,20 @@ class ChartTest {
     }
 
     @Test
+    fun logarithmicAxesGoByPowers() {
+        val s = AxisScale.logarithmic(3.0, 800.0, 10.0)
+        assertEquals(listOf(1.0, 10.0, 100.0, 1000.0), s.ticks.map { Math.round(it).toDouble() })
+        assertEquals(1.0 / 3, s.fraction(10.0), 1e-9)
+        assertEquals("nothing at or under zero has a place", 0.0, s.fraction(-5.0), 0.0)
+        assertEquals(0.01, AxisScale.logarithmic(0.02, 5.0, 10.0).min, 1e-12)
+        // Too many powers for the room there is: every few.
+        assertEquals(4, AxisScale.logarithmic(1.0, 1e9, 10.0, maxTicks = 3).ticks.size)
+        val c = parse("""<c:lineChart>${ser(0, "a", listOf("x"), listOf(5.0))}<c:axId val="1"/><c:axId val="2"/></c:lineChart>
+            <c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:logBase val="10"/></c:scaling></c:valAx>""")
+        assertEquals(10.0, c.axes[1].logBase!!, 0.0)
+    }
+
+    @Test
     fun readsColumnChartFromXlsx() {
         val wb = OfficeReader.read(resource("chart_column.xlsx")) as Workbook
         val sheet = wb.sheets[0]
