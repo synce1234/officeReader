@@ -7,12 +7,14 @@ import com.officeviewer.internal.xml.XElement
 import com.officeviewer.model.AxisPosition
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartAxis
+import com.officeviewer.model.ChartBox
 import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.DataLabels
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
+import com.officeviewer.model.ParentLabels
 
 /** A cell a chart takes a value or a category from. */
 internal class ChartCell(val text: String, val number: Double?, val format: String?)
@@ -20,11 +22,14 @@ internal class ChartCell(val text: String, val number: Double?, val format: Stri
 /** Finds the cells a formula of a chart refers to; null when it cannot be followed. */
 internal fun interface ChartCells {
     fun read(formula: String, byRow: Boolean): List<ChartCell>?
+
+    /** The same for labels in several levels, from the outermost in. */
+    fun levels(formula: String, byRow: Boolean): List<List<ChartCell>>? = read(formula, byRow)?.let { listOf(it) }
 }
 
 /**
- * Reads a chart part of the kinds Office 2016 added (cx:chartSpace): waterfall, funnel, histogram and
- * Pareto. The others become [ChartType.UNSUPPORTED].
+ * Reads a chart part of the kinds Office 2016 added (cx:chartSpace): waterfall, funnel, histogram,
+ * Pareto, treemap, sunburst and box-and-whisker. Maps become [ChartType.UNSUPPORTED].
  *
  * Unlike the older charts, those in workbooks hold no copy of their values, which come from [cells].
  * What the part leaves to the chart's style is read from the style and color parts Office saves with it.
@@ -74,7 +79,7 @@ internal class ChartExParser(
             legend = legend,
             background = fillOf(spPr, fillOf(area, Chart.WHITE)),
             border = lineOf(spPr, lineOf(area, Chart.BORDER)),
-            textSizePt = visible?.let { textSize(it) } ?: baseSizePt ?: styleSize("categoryAxis") ?: defaultTextPt,
+            textSizePt = shown.firstOrNull { it.attr("layoutId") in TREES }?.child("dataLabels")?.let { textSize(it) } ?: visible?.let { textSize(it) } ?: baseSizePt ?: styleSize("categoryAxis") ?: defaultTextPt,
             legendSizePt = chart?.child("legend")?.let { textSize(it) } ?: baseSizePt ?: styleSize("legend") ?: defaultTextPt,
             textColor = textColor(visible) ?: textColor(chartSpace) ?: plainTextColor,
         )
@@ -90,6 +95,8 @@ internal class ChartExParser(
         val columns = shown.filter { it.attr("layoutId") == kind }
         val gap = axisEls.firstOrNull { it.child("catScaling") != null }?.child("catScaling")?.attr("gapWidth")?.toFloatOrNull()
 
+        if (kind == "boxWhisker") return listOf(boxes(all, columns, data, gap) ?: unsupported(kind))
+
         // Excel puts several series next to each other only when they share categories; ranges are worked out from one.
         val out = ArrayList<ChartPlot>()
         for (s in if (kind == "waterfall") columns.take(1) else columns) {
@@ -102,6 +109,7 @@ internal class ChartExParser(
                 ?.takeIf { it.value.flag("hidden") != true }
             when (kind) {
                 "waterfall" -> out.add(waterfall(s, values, strings(source), gap))
+                "treemap", "sunburst" -> return listOf(tree(s, kind, source, values) ?: unsupported(kind))
                 "funnel" -> out.add(funnel(s, index, values, strings(source), gap))
                 else -> out.addAll(columns(s, index, values, strings(source), gap, pareto, binFormat(axisEls)))
             }
@@ -128,6 +136,76 @@ internal class ChartExParser(
             connectorLines = s.path("layoutPr", "visibility")?.flag("connectorLines") ?: true,
             // Formatting all increases in the legend sets the color of each of them.
             changeColors = List(3) { k -> points.filterIndexed { i, _ -> kinds[i] == k }.distinct().singleOrNull() ?: base[k] },
+        )
+    }
+
+    private fun tree(s: XElement, kind: String, source: XElement, values: Values): ChartPlot? {
+        val fill = s.child("spPr")
+        val rows = s.children("dataPt").mapNotNull { d -> fillOf(d.child("spPr"), null)?.let { (d.intAttr("idx") ?: -1) to it } }.toMap()
+        val nodes = ChartTree.build(levels(source), values.numbers, rows) { fillOf(fill, auto(it)) ?: CLEAR }
+        if (nodes.isEmpty()) return null
+        val onColor = colors.resolve(style?.path("dataLabel", "fontRef")) ?: Chart.WHITE
+        return ChartPlot(
+            type = if (kind == "treemap") ChartType.TREEMAP else ChartType.SUNBURST,
+            series = listOf(series(s, 0, values, null, nodes[0].color, colors.scheme("lt1") ?: Chart.WHITE, onColor)),
+            categories = emptyList(),
+            nodes = nodes,
+            parentLabels = when (s.path("layoutPr", "parentLabelLayout")?.attr("val")) {
+                "none" -> ParentLabels.NONE
+                "banner" -> ParentLabels.BANNER
+                else -> ParentLabels.OVERLAPPING
+            },
+        )
+    }
+
+    /** All series in one plot, whose boxes stand next to each other in each category. */
+    private fun boxes(all: List<XElement>, shown: List<XElement>, data: Map<String?, XElement>, gap: Float?): ChartPlot? {
+        class Read(val s: XElement, val values: Values, val names: List<String>)
+
+        val read = shown.mapNotNull { s ->
+            val source = data[s.child("dataId")?.attr("val")] ?: return@mapNotNull null
+            var last = ""
+            // A label left empty is the one above.
+            val names = strings(source).map { n -> n.ifBlank { last }.also { last = it } }
+            Read(s, numbers(source), names)
+        }
+        if (read.all { r -> r.values.numbers.all { it == null } }) return null
+        val categories = read.flatMap { r -> r.values.numbers.indices.map { r.names.getOrNull(it) ?: "" } }.distinct()
+        val series = read.map { r ->
+            val index = all.indexOf(r.s)
+            val shows = r.s.path("layoutPr", "visibility")
+            val inclusive = r.s.path("layoutPr", "statistics")?.attr("quartileMethod") == "inclusive"
+            val groups = r.values.numbers.withIndex().groupBy({ (i, _) -> r.names.getOrNull(i) ?: "" }, { it.value })
+            val boxes = categories.map { c ->
+                BoxStatistics.of(groups[c].orEmpty().filterNotNull(), inclusive)?.let { b ->
+                    ChartBox(
+                        b.low, b.q1, b.median, b.q3, b.high, b.mean, b.outliers, b.inner,
+                        showMean = shows?.flag("meanMarker") ?: true,
+                        showOutliers = shows?.flag("outliers") ?: true,
+                        showInner = shows?.flag("nonoutliers") ?: false,
+                    )
+                }
+            }
+            val color = fillOf(r.s.child("spPr"), auto(r.s.intAttr("formatIdx") ?: index)) ?: CLEAR
+            ChartSeries(
+                name = text(r.s) ?: "Series${index + 1}",
+                values = boxes.map { it?.median },
+                color = color,
+                labels = labels(r.s.child("dataLabels")),
+                formatCode = r.values.format,
+                // The style's lines have the color of the box, on which the median could not be seen.
+                outline = lineOf(r.s.child("spPr"), Colors.lumModOff(if (color == CLEAR) plainTextColor else color, 0.5f, 0f)),
+                boxes = boxes,
+            )
+        }
+        return ChartPlot(
+            type = ChartType.BOX_WHISKER,
+            series = series,
+            categories = if (categories.singleOrNull() == "") listOf("1") else categories,
+            gapWidthPct = (gap ?: 1f) * 100,
+            categoryAxisId = CATEGORIES,
+            valueAxisId = VALUES,
+            meanLine = read.any { it.s.path("layoutPr", "visibility")?.flag("meanLine") == true },
         )
     }
 
@@ -224,12 +302,12 @@ internal class ChartExParser(
         )
     }
 
-    private fun series(s: XElement, index: Int, values: Values, points: List<Int>?, color: Int, line: Int? = null) = ChartSeries(
+    private fun series(s: XElement, index: Int, values: Values, points: List<Int>?, color: Int, line: Int? = null, labelColor: Int? = null) = ChartSeries(
         name = text(s) ?: "Series${index + 1}",
         values = values.numbers,
         color = color,
         pointColors = points,
-        labels = labels(s.child("dataLabels")),
+        labels = labels(s.child("dataLabels"), labelColor),
         formatCode = values.format,
         outline = lineOf(s.child("spPr"), line),
     )
@@ -243,7 +321,7 @@ internal class ChartExParser(
         return out
     }
 
-    private fun labels(d: XElement?): DataLabels? {
+    private fun labels(d: XElement?, color: Int? = null): DataLabels? {
         d ?: return null
         val v = d.child("visibility")
         return DataLabels(
@@ -258,6 +336,7 @@ internal class ChartExParser(
                 else -> null
             },
             hidden = d.children("dataLabelHidden").mapNotNull { it.intAttr("idx") }.toSet(),
+            color = textColor(d) ?: color,
         )
     }
 
@@ -281,6 +360,16 @@ internal class ChartExParser(
         val dim = data.children("strDim").firstOrNull { it.attr("type") == "cat" } ?: return emptyList()
         val level = dim.children("lvl").firstOrNull()?.takeIf { it.child("pt") != null }
         return if (level != null) points(level) { it }.map { it ?: "" } else cells(dim)?.map { it.text }.orEmpty()
+    }
+
+    /** The labels of each level, from the outermost in. */
+    private fun levels(data: XElement): List<List<String>> {
+        val dim = data.children("strDim").firstOrNull { it.attr("type") == "cat" } ?: return emptyList()
+        val copies = dim.children("lvl").filter { it.child("pt") != null }
+        // The file has the innermost level first.
+        if (copies.isNotEmpty()) return copies.asReversed().map { l -> points(l) { it }.map { it ?: "" } }
+        val f = dim.child("f") ?: return emptyList()
+        return cells?.levels(f.text.trim(), byRow = f.attr("dir") == "row")?.map { l -> l.map { it.text } }.orEmpty()
     }
 
     private fun cells(dim: XElement): List<ChartCell>? {
@@ -365,7 +454,8 @@ internal class ChartExParser(
     }
 
     companion object {
-        private val DRAWN = setOf("waterfall", "funnel", "clusteredColumn")
+        private val DRAWN = setOf("waterfall", "funnel", "clusteredColumn", "treemap", "sunburst", "boxWhisker")
+        private val TREES = setOf("treemap", "sunburst")
         private const val CATEGORIES = 1L
         private const val VALUES = 2L
         private const val SHARES = 3L

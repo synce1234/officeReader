@@ -18,35 +18,43 @@ internal class XlsxChartCells(
     private val format: (CellStyle) -> String?,
 ) : ChartCells {
 
-    override fun read(formula: String, byRow: Boolean): List<ChartCell>? {
+    override fun read(formula: String, byRow: Boolean): List<ChartCell>? = levels(formula, byRow)?.lastOrNull()
+
+    override fun levels(formula: String, byRow: Boolean): List<List<ChartCell>>? {
         var f = formula
         // A name may stand for another one.
         repeat(5) { f = names[f.removePrefix("=").trim().lowercase()] ?: f }
         val areas = split(f.removePrefix("=").trim().removeSurrounding("(", ")"))
-        val out = ArrayList<ChartCell>()
+        val out = ArrayList<ArrayList<ChartCell>>()
         for (a in areas) {
             val bang = a.lastIndexOf('!')
             if (bang <= 0) return null
             val name = a.substring(0, bang).trim().removeSurrounding("'").replace("''", "'")
             val s = sheet(name) ?: return null
-            out.addAll(cells(s, range(a.substring(bang + 1).trim(), s) ?: return null, byRow))
-            if (out.size > MAX_CELLS) break
+            val levels = cells(s, range(a.substring(bang + 1).trim(), s) ?: return null, byRow)
+            if (out.isEmpty()) levels.forEach { out.add(ArrayList(it)) } else out.zip(levels) { all, more -> all.addAll(more) }
+            if (out.sumOf { it.size } > MAX_CELLS) break
         }
         return out
     }
 
-    /** The cells of a range along its length. Where it is several wide they are levels, of which the last one is meant. */
-    private fun cells(s: Sheet, r: CellRange, byRow: Boolean): List<ChartCell> {
+    /** The cells of a range along its length, for each of the levels it is wide, of which the last one is the innermost. */
+    private fun cells(s: Sheet, r: CellRange, byRow: Boolean): List<List<ChartCell>> {
         val across = byRow || r.firstRow == r.lastRow && r.lastCol > r.firstCol
-        val out = ArrayList<ChartCell>()
+        val width = if (across) r.firstRow..r.lastRow else r.firstCol..r.lastCol
+        // More levels than anyone nests are a range over other things.
+        val levels = width.toList().takeLast(MAX_LEVELS)
+        val out = levels.map { ArrayList<ChartCell>() }
         for (i in if (across) r.firstCol..r.lastCol else r.firstRow..r.lastRow) {
             // Like Excel, charts leave out rows and columns that are hidden.
             val size = if (across) s.columnWidthsPt.getOrNull(i) else s.rowHeightsPt.getOrNull(i)
             if (size == 0f) continue
-            val c = if (across) s.cell(r.lastRow, i) else s.cell(i, r.lastCol)
-            val number = c?.number?.takeIf { c.kind == CellKind.NUMBER && it.isFinite() }
-            out.add(ChartCell(c?.text ?: "", number, c?.let { format(it.style) }))
-            if (out.size > MAX_CELLS) break
+            levels.forEachIndexed { k, level ->
+                val c = if (across) s.cell(level, i) else s.cell(i, level)
+                val number = c?.number?.takeIf { c.kind == CellKind.NUMBER && it.isFinite() }
+                out[k].add(ChartCell(c?.text ?: "", number, c?.let { format(it.style) }))
+            }
+            if (out.sumOf { it.size } > MAX_CELLS) break
         }
         return out
     }
@@ -80,5 +88,6 @@ internal class XlsxChartCells(
 
     private companion object {
         const val MAX_CELLS = 100_000
+        const val MAX_LEVELS = 10
     }
 }

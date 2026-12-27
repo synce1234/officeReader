@@ -390,9 +390,12 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 Radar có đủ ba kiểu: đường, có điểm và tô kín. Bong bóng tính cỡ theo diện tích hay đường kính, tỉ lệ cỡ và giá trị âm như tệp ghi;
 bong bóng nhỏ luôn vẽ sau bong bóng lớn nên không bị che. Bong bóng 3-D vẽ phẳng, và thang trục tự động có thể lệch chút ít so với Excel.
 
-Trong các loại có từ Office 2016, thư viện vẽ thác nước (cột tổng, đường nối), phễu, histogram và Pareto. Histogram tự chia khoảng theo
+Trong các loại có từ Office 2016, thư viện vẽ thác nước (cột tổng, đường nối), phễu, histogram, Pareto, treemap, sunburst và box-and-whisker. Histogram tự chia khoảng theo
 quy tắc Scott như Excel, hoặc theo độ rộng, số khoảng và hai khoảng ở đầu, cuối ghi trong tệp. Tệp Excel không lưu sẵn số liệu cho các loại
 này nên số liệu lấy từ ô lúc mở tệp; sửa ô thì biểu đồ chỉ đổi khi mở lại tệp.
+
+Treemap và sunburst hiện phân cấp nhiều tầng, mỗi nhánh ngoài cùng một màu; ô nhãn trống lấy theo hàng trên, nhãn không đủ chỗ thì bỏ.
+Box-and-whisker tính tứ phân vị theo kiểu ghi trong tệp (gồm hoặc không gồm trung vị), điểm cách hộp quá 1,5 lần chiều cao hộp là ngoại lai.
 
 Biểu đồ bề mặt có đủ bốn kiểu: 3D tô màu, 3D khung dây, contour tô màu và contour chỉ có đường. Mỗi khoảng giữa hai vạch của trục giá trị
 là một dải màu, chú giải ghi đúng các khoảng đó. Góc xoay, góc nghiêng, phối cảnh, chiều sâu và màu dải theo tệp; ô trống tính là 0 như Excel.
@@ -400,7 +403,7 @@ Lưới có hơn 100 hàng hoặc cột được lược bớt khi vẽ, nên m�
 
 ## Chưa hỗ trợ
 
-Biểu đồ treemap, sunburst, box-and-whisker và bản đồ (hiện ảnh Office lưu sẵn trong DOCX/PPTX nếu có, không thì hiện khung
+Biểu đồ bản đồ (hiện ảnh Office lưu sẵn trong DOCX/PPTX nếu có, không thì hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
 hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và

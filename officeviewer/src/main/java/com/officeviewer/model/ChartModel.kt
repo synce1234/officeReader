@@ -30,7 +30,7 @@ class Chart(
 
 class ChartTitle(val text: String, val sizePt: Float = 14f, val bold: Boolean = false, val color: Int = Chart.TEXT_GRAY)
 
-enum class ChartType { BAR, LINE, AREA, PIE, DOUGHNUT, SCATTER, RADAR, BUBBLE, SURFACE, WATERFALL, FUNNEL, UNSUPPORTED;
+enum class ChartType { BAR, LINE, AREA, PIE, DOUGHNUT, SCATTER, RADAR, BUBBLE, SURFACE, WATERFALL, FUNNEL, TREEMAP, SUNBURST, BOX_WHISKER, UNSUPPORTED;
 
     /** Points are placed by an X and a Y value instead of by category. */
     val isXY: Boolean get() = this == SCATTER || this == BUBBLE
@@ -80,8 +80,44 @@ class ChartPlot(
     /** For [ChartType.WATERFALL]: colors of increases, decreases and totals in the legend. */
     val changeColors: List<Int> = emptyList(),
     val showInLegend: Boolean = true,
+    /** For [ChartType.TREEMAP] and [ChartType.SUNBURST]: the outermost branches, in the order of the data. */
+    val nodes: List<ChartNode> = emptyList(),
+    /** For [ChartType.TREEMAP]: where the names of the outermost branches go. */
+    val parentLabels: ParentLabels = ParentLabels.OVERLAPPING,
+    /** For [ChartType.BOX_WHISKER]: lines connect the means of each series. */
+    val meanLine: Boolean = false,
     /** For [ChartType.UNSUPPORTED]: the kind of chart, as the file names it, such as "treemap". */
     val sourceName: String? = null,
+)
+
+enum class ParentLabels { NONE, BANNER, OVERLAPPING }
+
+/** A branch of a treemap or sunburst chart, or with no [children] one of its values. */
+class ChartNode(
+    val label: String,
+    /** The sum of the children, if there are any. */
+    val value: Double,
+    val color: Int,
+    /** The first row of the data it stands for. */
+    val index: Int,
+    val children: List<ChartNode> = emptyList(),
+)
+
+/** What a box-and-whisker chart shows of the values of a category. */
+class ChartBox(
+    /** Ends of the whiskers. */
+    val low: Double,
+    val q1: Double,
+    val median: Double,
+    val q3: Double,
+    val high: Double,
+    val mean: Double,
+    val outliers: List<Double> = emptyList(),
+    /** The values that are not outliers. */
+    val inner: List<Double> = emptyList(),
+    val showMean: Boolean = true,
+    val showOutliers: Boolean = true,
+    val showInner: Boolean = false,
 )
 
 /** The side a 3-D chart is seen from. Angles are in degrees. */
@@ -119,6 +155,8 @@ class ChartSeries(
     val outline: Int? = null,
     /** Fill of bubbles of negative size, when it differs from the others. */
     val negativeColor: Int? = null,
+    /** For [ChartType.BOX_WHISKER]: the box of each category; null where there are no values. */
+    val boxes: List<ChartBox?> = emptyList(),
 )
 
 enum class LabelPosition { CENTER, LEFT, RIGHT, ABOVE, BELOW, INSIDE_END, INSIDE_BASE }
@@ -134,6 +172,8 @@ class DataLabels(
     val position: LabelPosition? = null,
     /** Points without a label. */
     val hidden: Set<Int> = emptySet(),
+    /** Null for the usual color. */
+    val color: Int? = null,
 )
 
 enum class AxisPosition { LEFT, RIGHT, TOP, BOTTOM }

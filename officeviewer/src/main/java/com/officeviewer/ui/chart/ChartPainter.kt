@@ -35,10 +35,13 @@ import com.officeviewer.model.AxisPosition
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartAxis
 import com.officeviewer.model.ChartGrouping
+import com.officeviewer.model.ChartNode
 import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.ChartView3D
+import com.officeviewer.model.DataLabels
+import com.officeviewer.model.ParentLabels
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
 import com.officeviewer.ui.OfficeStrings
@@ -93,6 +96,8 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 pie != null -> drawPie(chart, pie, area)
                 radars.isNotEmpty() -> drawRadar(chart, radars, area, px)
                 drawable[0].type == ChartType.FUNNEL -> drawFunnel(chart, drawable[0], area)
+                drawable[0].type == ChartType.TREEMAP -> drawTreemap(chart, drawable[0], area)
+                drawable[0].type == ChartType.SUNBURST -> drawSunburst(chart, drawable[0], area)
                 else -> Cartesian(this, chart, drawable, area, px).draw()
             }
         }
@@ -167,6 +172,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         chart.plots.firstOrNull { it.type == ChartType.WATERFALL }?.let { p ->
             val names = listOf(strings.chartIncrease, strings.chartDecrease, strings.chartTotal)
             return names.zip(p.changeColors) { name, color -> LegendEntry(name, color, false, false) }
+        }
+        chart.plots.firstOrNull { it.nodes.isNotEmpty() }?.let { p ->
+            return p.nodes.distinctBy { it.label }.map { LegendEntry(it.label, it.color, false, false) }
         }
         return chart.plots.filter { it.type != ChartType.UNSUPPORTED && it.showInLegend }.flatMap { p ->
             p.series.map { s ->
@@ -333,6 +341,104 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         }
     }
 
+    // ---------------------------------------------------------------- treemap and sunburst
+
+    private fun nodeLabel(node: ChartNode, ser: ChartSeries, lb: DataLabels): String = listOfNotNull(
+        ser.name.takeIf { lb.showSeries },
+        node.label.takeIf { lb.showCategory && it.isNotEmpty() },
+        format(node.value, lb.formatCode ?: ser.formatCode).takeIf { lb.showValue },
+    ).joinToString(", ")
+
+    /** [s] in at most [w] by [h], broken between words only; null where it does not fit. */
+    private fun fitting(s: String, sizePt: Float, color: Int, w: Float, h: Float): TextLayoutResult? {
+        if (s.isEmpty() || w <= 0f) return null
+        val lines = (h / height(text("0", sizePt, color))).toInt()
+        if (lines < 1 || s.split(' ').any { width(text(it, sizePt, color)) > w }) return null
+        return text(s, sizePt, color, false, w, lines).takeIf { !it.hasVisualOverflow && !it.isLineEllipsized(it.lineCount - 1) }
+    }
+
+    /** Each branch is a rectangle holding those of its children, the largest at the top left. */
+    private fun DrawScope.drawTreemap(chart: Chart, plot: ChartPlot, area: Rect) {
+        val ser = plot.series[0]
+        val lb = ser.labels
+        val color = lb?.color ?: Chart.WHITE
+        val nameSize = chart.textSizePt * PARENT_SCALE
+
+        fun split(nodes: List<ChartNode>, r: Rect): List<Pair<ChartNode, Rect>> {
+            val sorted = nodes.sortedByDescending { it.value }
+            return sorted.zip(TreemapLayout.split(sorted.map { it.value }, r))
+        }
+        fun leaves(node: ChartNode, r: Rect): List<Pair<ChartNode, Rect>> =
+            if (node.children.isEmpty()) listOf(node to r) else split(node.children, r).flatMap { (n, part) -> leaves(n, part) }
+
+        for ((branch, r) in split(plot.nodes, area)) {
+            val named = branch.children.isNotEmpty() && lb?.showCategory == true && plot.parentLabels != ParentLabels.NONE
+            val name = if (named) fitting(branch.label, nameSize, color, r.width - 6f, min(r.height - 4f, r.height * 0.6f)) else null
+            var inside = r
+            if (name != null && plot.parentLabels == ParentLabels.BANNER) {
+                val h = height(name) + 4f
+                drawRect(Color(branch.color), r.topLeft, Size(r.width, h))
+                ser.outline?.let { drawRect(Color(it), r.topLeft, Size(r.width, h), style = Stroke(NODE_LINE)) }
+                inside = Rect(r.left, r.top + h, r.right, r.bottom)
+            }
+            val over = name?.takeIf { plot.parentLabels == ParentLabels.OVERLAPPING }
+            for ((n, part) in leaves(branch, inside)) {
+                if (part.width <= 0f || part.height <= 0f) continue
+                drawRect(Color(n.color), part.topLeft, part.size)
+                ser.outline?.let { drawRect(Color(it), part.topLeft, part.size, style = Stroke(NODE_LINE)) }
+                if (lb == null || n.index in lb.hidden) continue
+                // Values under the name of their branch have their own label below it.
+                val covered = over != null && part.left < r.left + 3f + width(over) && part.top < r.top + 2f + height(over)
+                val top = if (covered) r.top + 2f + height(over!!) else part.top + 2f
+                fitting(nodeLabel(n, ser, lb), chart.textSizePt, color, part.width - 6f, part.bottom - 2f - top)
+                    ?.let { drawLayout(it, part.left + 3f, top) }
+            }
+            name?.let { drawLayout(it, r.left + 3f, r.top + 2f) }
+        }
+    }
+
+    /** The outermost branches are the innermost ring; each ring divides the one inside it. */
+    private fun DrawScope.drawSunburst(chart: Chart, plot: ChartPlot, area: Rect) {
+        val ser = plot.series[0]
+        val lb = ser.labels
+        val color = lb?.color ?: Chart.WHITE
+        fun depth(n: ChartNode): Int = 1 + (n.children.maxOfOrNull { depth(it) } ?: 0)
+        val r = min(area.width, area.height) / 2 * 0.95f
+        val ring = r / (plot.nodes.maxOf { depth(it) } + SUNBURST_HOLE)
+
+        fun draw(nodes: List<ChartNode>, level: Int, from: Float, sweep: Float) {
+            val total = nodes.sumOf { it.value }
+            var start = from
+            val rIn = ring * (level + SUNBURST_HOLE)
+            for (n in nodes.sortedByDescending { it.value }) {
+                val part = (n.value / total * sweep).toFloat()
+                if (part > 0f && n.label.isNotEmpty()) {
+                    val path = sector(area.center, rIn, rIn + ring, start, part)
+                    drawPath(path, Color(n.color))
+                    ser.outline?.let { drawPath(path, Color(it), style = Stroke(NODE_LINE, join = StrokeJoin.Round)) }
+                    val room = if (part >= 180f) ring * 2 else 2 * rIn * sin(Math.toRadians(part / 2.0)).toFloat()
+                    val hidden = lb == null || n.children.isEmpty() && n.index in lb.hidden
+                    if (!hidden) {
+                        fitting(nodeLabel(n, ser, lb!!), chart.textSizePt, color, ring - 4f, room)?.let { l ->
+                            // Along the radius, and never upside down.
+                            val a = start + part / 2
+                            val left = cos(Math.toRadians(a.toDouble())) < -1e-3
+                            val mid = rIn + ring / 2
+                            translate(area.center.x, area.center.y) {
+                                rotate(if (left) a + 180f else a, Offset.Zero) {
+                                    drawLayout(l, (if (left) -mid else mid) - width(l) / 2, -height(l) / 2)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (n.children.isNotEmpty()) draw(n.children, level + 1, start, part)
+                start += part
+            }
+        }
+        draw(plot.nodes, 0, -90f, 360f)
+    }
+
     private fun DrawScope.drawUnsupported(area: Rect, chart: Chart) {
         val name = chart.plots.firstOrNull()?.sourceName?.removeSuffix("Chart") ?: ""
         val l = text(strings.chartUnsupported(name), chart.textSizePt + 1f, chart.textColor, false, area.width, 3)
@@ -454,6 +560,13 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             var hi = Double.NEGATIVE_INFINITY
             for (p in plots) {
                 if (isSecondary(p) != sec) continue
+                if (p.type == ChartType.BOX_WHISKER) {
+                    for (b in p.series.flatMap { it.boxes }.filterNotNull()) {
+                        for (v in if (b.showOutliers) b.outliers + b.low + b.high else listOf(b.low, b.high)) { lo = min(lo, v); hi = max(hi, v) }
+                        if (b.showMean) { lo = min(lo, b.mean); hi = max(hi, b.mean) }
+                    }
+                    continue
+                }
                 for ((from, to) in stacks.getValue(p)) {
                     val fromCounts = stacked(p) || p.type == ChartType.BAR || p.type == ChartType.WATERFALL || p.type == ChartType.AREA
                     for (v in to) if (v != null) { lo = min(lo, v); hi = max(hi, v) }
@@ -576,7 +689,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
             clipRect(plot.left - 1f, plot.top - 1f, plot.right + 1f, plot.bottom + 1f) {
                 // Areas at the back, then bars, then lines and points on top.
-                for (type in listOf(ChartType.AREA, ChartType.BAR, ChartType.WATERFALL, ChartType.LINE, ChartType.SCATTER, ChartType.BUBBLE)) {
+                for (type in listOf(ChartType.AREA, ChartType.BAR, ChartType.WATERFALL, ChartType.BOX_WHISKER, ChartType.LINE, ChartType.SCATTER, ChartType.BUBBLE)) {
                     for (p in plots.filter { it.type == type }) {
                         val s = if (isSecondary(p)) secScale!! else scale
                         val ax = if (isSecondary(p)) secValAx else primaryValAx
@@ -584,6 +697,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                             ChartType.AREA -> drawArea(p, s, ax, plot)
                             ChartType.BAR, ChartType.WATERFALL -> drawBars(p, s, ax, plot)
                             ChartType.LINE -> drawLines(p, s, ax, plot)
+                            ChartType.BOX_WHISKER -> drawBoxes(p, s, ax, plot)
                             ChartType.BUBBLE -> drawBubbles(p, s, ax, xScale ?: scatterXScale(plot), plot)
                             else -> drawScatter(p, s, ax, xScale ?: scatterXScale(plot), plot)
                         }
@@ -766,6 +880,59 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             }
         }
 
+        fun DrawScope.drawBoxes(p: ChartPlot, s: AxisScale, ax: ChartAxis?, plot: Rect) {
+            val slot = plot.width / nCat / (p.series.size + (p.gapWidthPct / 100f).coerceIn(0f, 5f))
+            val boxW = if (p.series.size > 1) slot * 0.9f else slot
+            val flip = if (catAx?.reversed == true) -1 else 1
+            p.series.forEachIndexed { si, ser ->
+                fun center(i: Int) = categoryCenter(i, plot, false) + (si - (p.series.size - 1) / 2f) * slot * flip
+                fun y(v: Double) = valuePos(s, v.coerceIn(s.min, s.max), plot, ax)
+                val fill = Color(ser.color)
+                val line = Color(ser.outline ?: Color.Transparent.toArgb())
+                ser.boxes.forEachIndexed { i, b ->
+                    b ?: return@forEachIndexed
+                    val x = center(i)
+                    for ((end, from) in listOf(b.low to b.q1, b.high to b.q3)) {
+                        if (end == from) continue
+                        drawLine(line, Offset(x, y(from)), Offset(x, y(end)), BOX_LINE)
+                        drawLine(line, Offset(x - boxW / 4, y(end)), Offset(x + boxW / 4, y(end)), BOX_LINE)
+                    }
+                    val top = min(y(b.q1), y(b.q3))
+                    val size = Size(boxW, abs(y(b.q1) - y(b.q3)))
+                    drawRect(fill, Offset(x - boxW / 2, top), size)
+                    drawRect(line, Offset(x - boxW / 2, top), size, style = Stroke(BOX_LINE))
+                    drawLine(line, Offset(x - boxW / 2, y(b.median)), Offset(x + boxW / 2, y(b.median)), BOX_LINE)
+                    val dot = min(2f, boxW / 4)
+                    if (b.showInner) for (v in b.inner) drawCircle(line, dot, Offset(x, y(v)), style = Stroke(BOX_LINE))
+                    if (b.showOutliers) for (v in b.outliers) drawCircle(fill, dot, Offset(x, y(v)))
+                    if (b.showMean) {
+                        val m = y(b.mean)
+                        drawLine(line, Offset(x - dot, m - dot), Offset(x + dot, m + dot), BOX_LINE)
+                        drawLine(line, Offset(x - dot, m + dot), Offset(x + dot, m - dot), BOX_LINE)
+                    }
+                }
+                if (p.meanLine) {
+                    val means = ser.boxes.mapIndexedNotNull { i, b -> b?.let { Offset(center(i), y(it.mean)) } }
+                    means.zipWithNext { a, b -> drawLine(line, a, b, BOX_LINE) }
+                }
+                ser.labels?.takeIf { it.showValue }?.let { lb ->
+                    ser.boxes.forEachIndexed { i, b ->
+                        b ?: return@forEachIndexed
+                        // The median first, then what still has room beside it.
+                        val values = listOf(b.median, b.q1, b.q3, b.low, b.high) +
+                            (if (b.showOutliers) b.outliers else emptyList()) + (if (b.showMean) listOf(b.mean) else emptyList())
+                        val taken = ArrayList<Float>()
+                        for (v in values.distinct()) {
+                            val l = text(format(v, lb.formatCode ?: ser.formatCode), chart.textSizePt, lb.color ?: LABEL_DARK)
+                            if (taken.any { abs(it - y(v)) < height(l) * 0.8f }) continue
+                            taken.add(y(v))
+                            drawLayout(l, center(i) + boxW / 2 + 2f, y(v) - height(l) / 2)
+                        }
+                    }
+                }
+            }
+        }
+
         fun DrawScope.drawLines(p: ChartPlot, s: AxisScale, ax: ChartAxis?, plot: Rect) {
             val edges = primaryValAx?.betweenCategories == false
             val st = stacks.getValue(p)
@@ -895,7 +1062,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             ser.bubbleSizes?.getOrNull(i)?.takeIf { lb.showBubbleSize }?.let { format(it, lb.formatCode) },
         )
         if (parts.isEmpty()) return null
-        return text(parts.joinToString(", "), chart.textSizePt, LABEL_DARK)
+        return text(parts.joinToString(", "), chart.textSizePt, lb.color ?: LABEL_DARK)
     }
 
     // ---------------------------------------------------------------- radar
@@ -1208,5 +1375,13 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         const val AXIS = 0xFFD9D9D9.toInt()
         const val CONNECTOR = 0xFFA6A6A6.toInt()
         const val LABEL_DARK = 0xFF404040.toInt()
+        const val BOX_LINE = 0.75f
+        const val NODE_LINE = 1.5f
+
+        /** Names of branches are larger than those of values. */
+        const val PARENT_SCALE = 1.25f
+
+        /** The hole of a sunburst, in widths of its rings. */
+        const val SUNBURST_HOLE = 0.6f
     }
 }

@@ -1,11 +1,14 @@
 package com.officeviewer
 
+import androidx.compose.ui.geometry.Rect
 import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.NumberFormatter
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.AxisScale
+import com.officeviewer.internal.chart.BoxStatistics
 import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.chart.ChartTree
 import com.officeviewer.internal.chart.HistogramBins
 import com.officeviewer.internal.chart.SurfaceBands
 import com.officeviewer.internal.chart.SurfaceGeometry
@@ -16,16 +19,19 @@ import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartElement
 import com.officeviewer.model.ChartGrouping
+import com.officeviewer.model.ChartNode
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.ChartView3D
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
+import com.officeviewer.model.ParentLabels
 import com.officeviewer.model.PictureElement
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.Workbook
+import com.officeviewer.ui.chart.TreemapLayout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -504,7 +510,7 @@ class ChartTest {
         assertEquals(ChartType.FUNNEL, charts[3].plots.single().type)
         assertEquals(listOf("< 15", "[15, 20)", "[20, 25)", "[25, 30)", "[30, 35)", "≥ 35"), charts[4].plots.single().categories)
         assertEquals(ChartType.UNSUPPORTED, charts[5].plots.single().type)
-        assertEquals("treemap", charts[5].plots.single().sourceName)
+        assertEquals("regionMap", charts[5].plots.single().sourceName)
     }
 
     @Test
@@ -534,6 +540,112 @@ class ChartTest {
         val types = slides.take(2).flatMap { s -> s.elements.map { (it as ChartElement).chart.plots[0].type } }
         assertEquals(listOf(ChartType.WATERFALL, ChartType.FUNNEL, ChartType.BAR, ChartType.BAR), types)
         assertTrue(slides[2].elements[0] is PictureElement)
-        assertEquals("treemap", (slides[2].elements[1] as ChartElement).chart.plots.single().sourceName)
+        assertEquals("regionMap", (slides[2].elements[1] as ChartElement).chart.plots.single().sourceName)
+    }
+
+    private fun box(inclusive: Boolean, vararg v: Int) = BoxStatistics.of(v.map { it.toDouble() }, inclusive)!!
+
+    @Test
+    fun boxQuartilesIncludeOrLeaveOutTheMedian() {
+        // The exclusive values are those Excel showed in a question on Microsoft's forum.
+        val out = box(false, 13, 5, 6, 8, 9, 12, 12, 13)
+        assertEquals(listOf(6.5, 10.5, 12.75), listOf(out.q1, out.median, out.q3))
+        val with = box(true, 5, 6, 8, 9, 12, 12, 13, 13)
+        assertEquals(listOf(7.5, 10.5, 12.25), listOf(with.q1, with.median, with.q3))
+        val odd = listOf(false, true).map { box(it, 1, 2, 3, 4, 5, 6, 7) }
+        assertEquals(listOf(2.0 to 6.0, 2.5 to 5.5), odd.map { it.q1 to it.q3 })
+        assertEquals(listOf(4.0, 4.0), odd.map { it.median })
+    }
+
+    @Test
+    fun boxWhiskersLeaveOutOutliers() {
+        val b = box(true, 1, 2, 3, 4, 5, 6, 7, 30)
+        assertEquals(listOf(30.0), b.outliers)
+        assertEquals(1.0 to 7.0, b.low to b.high)
+        assertEquals(7.25, b.mean, 1e-9)
+        assertEquals(7, b.inner.size)
+        for (inclusive in listOf(false, true)) {
+            assertNull(BoxStatistics.of(emptyList(), inclusive))
+            val one = box(inclusive, 4)
+            assertEquals(setOf(4.0), setOf(one.low, one.q1, one.median, one.q3, one.high, one.mean))
+        }
+    }
+
+    private fun outline(n: ChartNode): String =
+        "${n.label}=${n.value.toInt()}" + if (n.children.isEmpty()) "" else n.children.joinToString(",", "(", ")") { outline(it) }
+
+    @Test
+    fun treeTakesEmptyLabelsFromTheRowAbove() {
+        val rows = listOf(
+            listOf("Best", "First", "A") to 3.0, listOf("", "", "B") to 4.0, listOf("", "Second", "C") to 5.0,
+            listOf("Worst", "Third", "E") to 4.0, listOf("", "Fourth", "") to 3.0, listOf("", "Fifth", "") to null,
+            // Labels repeated in each row, and a branch that comes back later.
+            listOf("Best", "First", "D") to 1.0, listOf("Best", "", "F") to 2.0, listOf("", "Zero", "") to -1.0,
+        )
+        val nodes = ChartTree.build(List(3) { l -> rows.map { it.first[l] } }, rows.map { it.second }, mapOf(1 to 99)) { it }
+        assertEquals(
+            listOf("Best=15(First=10(A=3,B=4,D=1,F=2),Second=5(C=5))", "Worst=7(Third=4(E=4),Fourth=3)"),
+            nodes.map { outline(it) },
+        )
+        assertEquals(listOf(0, 1), nodes.map { it.color })
+        assertEquals(listOf(0, 99, 0, 0), nodes[0].children[0].children.map { it.color })
+        // Without labels every value stands for itself.
+        assertEquals(listOf("=1", "=2"), ChartTree.build(emptyList(), listOf(1.0, 2.0), emptyMap()) { it }.map { outline(it) })
+    }
+
+    @Test
+    fun treemapPartsFillTheAreaBySize() {
+        val random = Random(14)
+        repeat(200) {
+            val area = Rect(10f, 20f, 10f + random.nextInt(20, 400), 20f + random.nextInt(20, 400))
+            val sizes = List(random.nextInt(1, 40)) { random.nextDouble(0.1, 100.0) }.sortedDescending()
+            val parts = TreemapLayout.split(sizes, area)
+            assertEquals(sizes.size, parts.size)
+            val scale = area.width.toDouble() * area.height / sizes.sum()
+            parts.forEachIndexed { i, r ->
+                assertEquals(sizes[i] * scale, r.width.toDouble() * r.height, area.width * area.height * 1e-3)
+                assertTrue(r.left >= area.left - 0.01f && r.top >= area.top - 0.01f && r.right <= area.right + 0.01f && r.bottom <= area.bottom + 0.01f)
+                for (o in parts.drop(i + 1)) assertTrue(minOf(r.right, o.right) - maxOf(r.left, o.left) < 0.01f || minOf(r.bottom, o.bottom) - maxOf(r.top, o.top) < 0.01f)
+            }
+        }
+    }
+
+    @Test
+    fun readsHierarchyAndBoxChartsFromXlsx() {
+        val charts = (OfficeReader.read(resource("hierarchy.xlsx")) as Workbook).sheets[0].charts.map { it.chart.plots.single() }
+        assertEquals(
+            listOf(ChartType.TREEMAP, ChartType.TREEMAP, ChartType.SUNBURST, ChartType.BOX_WHISKER, ChartType.BOX_WHISKER, ChartType.UNSUPPORTED),
+            charts.map { it.type },
+        )
+        assertEquals("regionMap", charts[5].sourceName)
+        assertEquals(listOf(ParentLabels.OVERLAPPING, ParentLabels.BANNER), charts.take(2).map { it.parentLabels })
+        for (c in charts.take(3)) {
+            assertEquals("Đồ uống=87(Cà phê=52(Phin=30,Pha máy=22),Trà=23(Trà sen=14,Trà đào=9),Nước ép=12)", outline(c.nodes[0]))
+            assertEquals(4, c.nodes.map { it.color }.toSet().size)
+            assertEquals(listOf("Đồ uống", "Món chính", "Tráng miệng", "Khác"), c.nodes.map { it.label })
+        }
+        val (a, b) = charts[3].series
+        assertEquals(listOf("Sáng", "Tối"), charts[3].categories)
+        assertEquals(listOf(30.0), a.boxes[0]!!.outliers)
+        assertEquals(listOf(14.0, 19.0), a.boxes[1]!!.let { listOf(it.q1, it.q3) })
+        assertEquals(listOf(9.5, 12.0), b.boxes[1]!!.let { listOf(it.q1, it.q3) })
+        assertTrue(charts[4].meanLine && charts[4].series[0].boxes[0]!!.showInner)
+        assertFalse(charts[3].meanLine || a.boxes[0]!!.showInner)
+    }
+
+    @Test
+    fun readsHierarchyAndBoxChartsFromDocxAndPptx() {
+        val inlines = (OfficeReader.read(resource("hierarchy.docx")) as WordDocument).blocks.filterIsInstance<WordParagraph>().flatMap { it.inlines }
+        val word = inlines.filterIsInstance<WordInline.ChartObject>().map { it.chart.plots.single() }
+        val slides = (OfficeReader.read(resource("hierarchy.pptx")) as Presentation).slides
+        val ppt = slides.take(2).flatMap { s -> s.elements.map { (it as ChartElement).chart.plots.single() } }
+        assertEquals(listOf(ChartType.TREEMAP, ChartType.SUNBURST, ChartType.BOX_WHISKER), word.map { it.type })
+        assertEquals(listOf(ChartType.TREEMAP, ChartType.SUNBURST, ChartType.BOX_WHISKER, ChartType.TREEMAP), ppt.map { it.type })
+        for (c in (word + ppt).filter { it.nodes.isNotEmpty() }) {
+            assertEquals("Đồ uống=87(Cà phê=52(Phin=30,Pha máy=22),Trà=23(Trà sen=14,Trà đào=9),Nước ép=12)", outline(c.nodes[0]))
+        }
+        assertEquals(0xFFC00000.toInt(), word[0].nodes[0].children[0].children[1].color)
+        assertEquals(ParentLabels.NONE, ppt[0].parentLabels)
+        assertEquals(2, word[2].series.size)
     }
 }

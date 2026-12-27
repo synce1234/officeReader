@@ -150,7 +150,7 @@ open class OfficeStrings {
     // ---- Charts
     /** In place of a chart that is not drawn; [type] is its name in the file, such as "radar", or empty. */
     open fun chartUnsupported(type: String): String =
-        if (type.isEmpty()) "This chart can't be shown" else "This chart can't be shown ($type)"
+        if (type.isEmpty()) "This chart can't be shown" else "This chart can't be shown (${if (type == "regionMap") "map" else type})"
 
     /** Legend of a waterfall chart. */
     open val chartIncrease: String get() = "Increase"
@@ -427,7 +427,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val notes get() = "Ghi chú"
     override val notesEdit get() = "Sửa ghi chú"
 
-    override fun chartUnsupported(type: String) = "Chưa hiển thị được biểu đồ $type".trim()
+    override fun chartUnsupported(type: String) = "Chưa hiển thị được biểu đồ ${if (type == "regionMap") "bản đồ" else type}".trim()
     override val chartIncrease get() = "Tăng"
     override val chartDecrease get() = "Giảm"
     override val chartTotal get() = "Tổng"
