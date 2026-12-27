@@ -167,7 +167,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val n = max(pie.categories.size, s.values.size)
             return (0 until n).map { i ->
                 LegendEntry(pie.categories.getOrNull(i) ?: "${i + 1}", s.pointColors?.getOrNull(i) ?: s.color, false, false)
-            }
+            }.filterIndexed { i, _ -> i !in chart.legendLeftOut }
         }
         chart.plots.firstOrNull { it.type == ChartType.WATERFALL }?.let { p ->
             val names = listOf(strings.chartIncrease, strings.chartDecrease, strings.chartTotal)
@@ -181,7 +181,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 val lineLike = p.type == ChartType.LINE || p.type == ChartType.SCATTER || p.type == ChartType.RADAR && !p.filled
                 LegendEntry(s.name, s.color, lineLike && s.showLine, lineLike && s.showMarkers || p.type == ChartType.BUBBLE)
             }
-        }
+        }.filterIndexed { i, _ -> i !in chart.legendLeftOut }
     }
 
     private fun DrawScope.drawLegend(chart: Chart, surface: Surface?, pos: LegendPosition, area: Rect): Rect {

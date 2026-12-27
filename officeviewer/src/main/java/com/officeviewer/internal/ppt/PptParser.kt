@@ -2,12 +2,15 @@ package com.officeviewer.internal.ppt
 
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
+import com.officeviewer.internal.chart.ChartParts
+import com.officeviewer.internal.chart.EmbeddedChart
 import com.officeviewer.internal.crypto.LegacyCipher
 import com.officeviewer.internal.doc.Blip
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
 import com.officeviewer.model.Bullet
+import com.officeviewer.model.ChartElement
 import com.officeviewer.model.Fill
 import com.officeviewer.model.Geometry
 import com.officeviewer.model.HAlign
@@ -25,8 +28,11 @@ import com.officeviewer.model.TextParagraph
 import com.officeviewer.model.TextRun
 import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
+import java.io.ByteArrayOutputStream
+import java.util.zip.DataFormatException
+import java.util.zip.Inflater
 
-/** Parses PowerPoint 97-2003 (MS-PPT) presentations. Charts, OLE objects and animations are not read. */
+/** Parses PowerPoint 97-2003 (MS-PPT) presentations. Of embedded objects only charts are read; animations are not. */
 internal class PptParser(private val cf: CompoundFile, private val password: String? = null) {
     private val doc: ByteArray = cf.stream("PowerPoint Document")
         ?: throw OfficeReadException("Missing PowerPoint Document stream")
@@ -361,7 +367,67 @@ internal class PptParser(private val cf: CompoundFile, private val password: Str
         return if (d.type == 0x03E8) d else null
     }
 
+    /** An object embedded in the presentation: the offset of its storage in [doc], and the name of its kind. */
+    private class Embedded(val offset: Int?, val name: String)
+
+    private val embedded = HashMap<Int, Embedded>()
+    private val embeddedCharts = HashMap<Int, EmbeddedChart?>()
+
+    private fun readEmbedded(d: R) {
+        for (c in child(d, 0x0409)?.let { children(it) }.orEmpty()) {
+            if (c.type != 0x0FCC) continue
+            val atom = child(c, 0x0FC3) ?: continue
+            // An object shown as an icon has only the icon to show.
+            if (LE.i32(doc, atom.body) == 4) continue
+            val name = children(c).firstOrNull { it.type == 0x0FBA && it.inst == 2 }?.let { LE.utf16(doc, it.body, it.len / 2) }
+            val kind = when (LE.i32(doc, atom.body + 12)) {
+                4 -> "MSGraph.Chart"
+                14 -> "Excel.Chart"
+                else -> ""
+            }
+            embedded[LE.i32(doc, atom.body + 8)] = Embedded(persist[LE.i32(doc, atom.body + 16)], name ?: kind)
+        }
+    }
+
+    /** The chart that is the object shape [sp] shows; null for any other object. */
+    private fun embeddedChart(sp: R): EmbeddedChart? {
+        val id = child(child(sp, 0xF011), 0x0BC1)?.let { LE.i32(doc, it.body) } ?: return null
+        val e = embedded[id] ?: return null
+        return embeddedCharts.getOrPut(id) {
+            val file = e.offset?.let { rec(it) }?.takeIf { it.type == 0x1011 }?.let { objectFile(it) }
+            val storage = try {
+                file?.let { CompoundFile(it).root }
+            } catch (_: Exception) {
+                null
+            }
+            EmbeddedChart.of(storage, e.name)
+        }
+    }
+
+    /** The compound file of an object; what there is of it when it is cut short, null when too large to read. */
+    private fun objectFile(r: R): ByteArray? {
+        if (r.inst != 1) return doc.copyOfRange(r.body, r.end)
+        val inflater = Inflater()
+        try {
+            inflater.setInput(doc, (r.body + 4).coerceAtMost(r.end), (r.len - 4).coerceAtLeast(0))
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16384)
+            while (true) {
+                val n = inflater.inflate(buffer)
+                if (n <= 0) break
+                out.write(buffer, 0, n)
+                if (out.size() > MAX_OBJECT_BYTES) return null
+            }
+            return out.toByteArray()
+        } catch (_: DataFormatException) {
+            return null
+        } finally {
+            inflater.end()
+        }
+    }
+
     private fun readDocumentInfo(d: R): Pair<Float, Float> {
+        readEmbedded(d)
         val atom = child(d, 0x03E9)
         val w = atom?.let { LE.i32(doc, it.body) } ?: 5760
         val h = atom?.let { LE.i32(doc, it.body + 4) } ?: 4320
@@ -678,21 +744,27 @@ internal class PptParser(private val cf: CompoundFile, private val password: Str
         val xf = Transform(x, y, w, h, rot, flags and 0x40 != 0, flags and 0x80 != 0)
         val plain = placeholder != null || spt == 202 || spt == 75
 
-        val pib = own[0x0104]
-        if (pib != null && pib > 0) {
-            val img = blip(pib)
-            if (img != null) {
-                fun crop(id: Int) = ((own[id] ?: 0) / 65536f).coerceIn(0f, 0.99f)
-                out.add(
-                    PictureElement(
-                        xf, img,
-                        cropLeft = crop(0x0102), cropTop = crop(0x0100),
-                        cropRight = crop(0x0103), cropBottom = crop(0x0101),
-                        line = line(own, all, ctx.scheme, false),
-                    ),
-                )
+        fun crop(id: Int) = ((own[id] ?: 0) / 65536f).coerceIn(0f, 0.99f)
+        val picture = own[0x0104]?.takeIf { it > 0 }?.let { blip(it) }?.let { img ->
+            PictureElement(
+                xf, img,
+                cropLeft = crop(0x0102), cropTop = crop(0x0100),
+                cropRight = crop(0x0103), cropBottom = crop(0x0101),
+                line = line(own, all, ctx.scheme, false),
+            )
+        }
+        embeddedChart(sp)?.let { source ->
+            // Only the picture can show a part of the chart.
+            val cropped = (0x0100..0x0103).any { crop(it) > 0.01f }
+            val chart = if (cropped && picture != null) null else source.chart(w / EMU_PER_PT, h / EMU_PER_PT)
+            if (chart != null || picture == null) {
+                out.add(ChartElement(xf, chart ?: ChartParts.unsupported()).also { it.preview = picture })
                 return
             }
+        }
+        if (picture != null) {
+            out.add(picture)
+            return
         }
 
         val text = textBody(sp, all, ctx)
@@ -985,6 +1057,10 @@ internal class PptParser(private val cf: CompoundFile, private val password: Str
     companion object {
         /** Master units are 576 per inch. */
         const val EMU_PER_MASTER = 1587.5f
+        private const val EMU_PER_PT = 12700f
+
+        /** Larger objects are left as the picture that goes with them. */
+        private const val MAX_OBJECT_BYTES = 64 * 1024 * 1024
 
         val DEFAULT_SCHEME = intArrayOf(
             Colors.WHITE, Colors.BLACK, Colors.rgb(0x80, 0x80, 0x80), Colors.BLACK,

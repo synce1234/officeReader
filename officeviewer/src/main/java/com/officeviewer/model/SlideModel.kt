@@ -65,6 +65,9 @@ class ChartElement(
 ) : SlideElement {
     /** Where the chart's frame comes from in the source file, for editing. */
     internal var source: SlideSource? = null
+
+    /** The picture kept with a chart embedded as an object, in place of it where charts cannot be written. */
+    internal var preview: PictureElement? = null
 }
 
 /** A SmartArt diagram laid out from Office's precomputed drawing part (EMU coordinates). */

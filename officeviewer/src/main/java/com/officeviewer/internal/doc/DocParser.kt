@@ -12,6 +12,8 @@ import com.officeviewer.internal.metafile.MetafileUtil
 import com.officeviewer.internal.ole.CompoundFile
 import java.io.ByteArrayOutputStream
 import java.util.zip.Inflater
+import com.officeviewer.internal.chart.ChartParts
+import com.officeviewer.internal.chart.EmbeddedChart
 import com.officeviewer.internal.ole.LE
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.Borders
@@ -39,7 +41,7 @@ import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
 import java.nio.charset.Charset
 
-/** Parses the Word 97-2003 binary format (MS-DOC). Floating shapes are not read. */
+/** Parses the Word 97-2003 binary format (MS-DOC). Floating shapes are not read, nor are embedded objects other than charts. */
 internal class DocParser(private val cf: CompoundFile, private val password: String? = null) {
     private val wd: ByteArray = cf.stream("WordDocument") ?: throw OfficeReadException("Missing WordDocument stream")
     private var table: ByteArray = ByteArray(0)
@@ -754,7 +756,27 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
 
     // ---------------------------------------------------------------- pictures
 
-    private fun picture(fc: Int): WordInline.Image? {
+    /** A picture in the text; [image] is null when only its size can be read. */
+    private class Picture(val image: ImageData?, val widthPt: Float, val heightPt: Float) {
+        fun inline() = image?.let { WordInline.Image(it, widthPt, heightPt) }
+    }
+
+    /** The object in storage [id] of the object pool, called [name] by its field, when it is a chart shown as itself. */
+    private fun embeddedChart(id: Int, name: String): EmbeddedChart? {
+        val storage = cf.root?.storage("ObjectPool")?.storage("_$id")
+        // An object shown as an icon has only the icon to show.
+        val shownAsIcon = storage?.stream("\u0003ObjInfo")?.let { LE.u16(it, 0) and 0x40 != 0 } == true
+        return if (shownAsIcon) null else EmbeddedChart.of(storage, name)
+    }
+
+    private fun chart(source: EmbeddedChart, picture: Picture?): WordInline {
+        val (w, h) = picture?.let { it.widthPt to it.heightPt }?.takeIf { it.first >= 1f && it.second >= 1f } ?: source.size ?: (CHART_WIDTH to CHART_HEIGHT)
+        val preview = picture?.inline()
+        val chart = source.chart(w, h) ?: if (preview != null) return preview else ChartParts.unsupported()
+        return WordInline.ChartObject(chart, w, h).also { it.preview = preview }
+    }
+
+    private fun picture(fc: Int): Picture? {
         val d = dataStream ?: return null
         if (fc < 0 || fc + 0x44 > d.size) return null
         val lcb = LE.i32(d, fc)
@@ -770,7 +792,7 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
         val end = (fc + lcb).coerceAtMost(d.size)
         // Legacy Word PICF with MM_ISOTROPIC (7) or MM_ANISOTROPIC (8) stores a raw WMF directly.
         if ((mm == 7 || mm == 8) && p < end) {
-            return WordInline.Image(ImageData(d.copyOfRange(p, end), "wmf"), w, h)
+            return Picture(ImageData(d.copyOfRange(p, end), "wmf"), w, h)
         }
         if (mm == 0x66) p += 1 + LE.u8(d, p)
         var guard = 0
@@ -779,16 +801,14 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
             val len = LE.i32(d, p + 4)
             if (type == 0xF007) {
                 val cbName = LE.u8(d, p + 8 + 33)
-                val img = Blip.decode(d, p + 8 + 36 + cbName) ?: return null
-                return WordInline.Image(img, w, h)
+                return Picture(Blip.decode(d, p + 8 + 36 + cbName), w, h)
             }
             if (type in 0xF018..0xF117) {
-                val img = Blip.decode(d, p) ?: return null
-                return WordInline.Image(img, w, h)
+                return Picture(Blip.decode(d, p), w, h)
             }
             p += 8 + len.coerceAtLeast(0)
         }
-        return null
+        return Picture(null, w, h)
     }
 
     // ---------------------------------------------------------------- blocks
@@ -815,6 +835,9 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
             var link: LinkTarget? = null
             var pageField: FieldType? = null
             var emitted = false
+
+            /** The chart embedded with the field, until it is shown. */
+            var chart: EmbeddedChart? = null
         }
         private val rows = ArrayList<PendingRow>()
         private var cellBlocks = ArrayList<WordBlock>()
@@ -874,6 +897,18 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
             }
         }
 
+        /** The number of the embedded object the field separator at [i] stands for. */
+        private fun objectAt(i: Int): Int? {
+            val g = find(chpx, fcs[i])?.grpprl ?: return null
+            var isObject = false
+            var id: Int? = null
+            sprms(g) { s, o, _ ->
+                if (s == 0x080A) isObject = LE.u8(g, o) != 0
+                if (s == 0x6A03) id = LE.i32(g, o)
+            }
+            return id.takeIf { isObject }
+        }
+
         private fun runProps(i: Int, styleRun: RunProps): RunProps {
             val r = find(chpx, fcs[i]) ?: return styleRun
             return applyChp(styleRun, styleRun, r.grpprl)
@@ -917,6 +952,7 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
                                 "NUMPAGES", "SECTIONPAGES" -> FieldType.NUM_PAGES
                                 else -> null
                             }
+                            if (instr.trim().startsWith("EMBED", ignoreCase = true)) f.chart = objectAt(i)?.let { embeddedChart(it, instr) }
                         }
                         continue
                     }
@@ -925,6 +961,8 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
                         fieldStack.removeLastOrNull()?.let { f ->
                             val pf = f.pageField
                             if (pf != null && !f.emitted) parts.last().add(WordInline.Field(pf, runProps(i, styleRun)))
+                            // The picture of a chart floating over the text is not found: the chart is shown in its line.
+                            f.chart?.let { if (!runProps(i, styleRun).hidden) parts.last().add(chart(it, null)) }
                         }
                         continue
                     }
@@ -959,7 +997,15 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
                         val r = find(chpx, fcs[i])
                         var picFc = -1
                         if (r != null) sprms(r.grpprl) { s, o, _ -> if (s == 0x6A03) picFc = LE.i32(r.grpprl, o) }
-                        if (picFc >= 0) picture(picFc)?.let { parts.last().add(it) }
+                        val picture = if (picFc >= 0) picture(picFc) else null
+                        val field = fieldStack.lastOrNull { it.chart != null }
+                        val source = field?.chart
+                        if (source != null) {
+                            parts.last().add(chart(source, picture))
+                            field.chart = null
+                        } else {
+                            picture?.inline()?.let { parts.last().add(it) }
+                        }
                     }
                     '\u0002' -> if (!noteMark.isNullOrEmpty()) {
                         flush()
@@ -1130,6 +1176,10 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
     }
 
     companion object {
+        /** Size of an embedded chart that has none, in points. */
+        private const val CHART_WIDTH = 432f
+        private const val CHART_HEIGHT = 252f
+
         val ICO: List<Int?> = listOf(
             null, 0x000000, 0x0000FF, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0xFFFF00, 0xFFFFFF,
             0x000080, 0x008080, 0x008000, 0x800080, 0x800000, 0x808000, 0x808080, 0xC0C0C0,

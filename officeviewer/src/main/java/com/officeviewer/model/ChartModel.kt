@@ -20,6 +20,8 @@ class Chart(
     val textColor: Int = TEXT_GRAY,
     /** Fill behind the series of charts with axes; null for none. */
     val plotBackground: Int? = null,
+    /** Entries taken out of the legend, counted from 0: series, or the points of a pie. */
+    val legendLeftOut: Set<Int> = emptySet(),
 ) {
     companion object {
         const val WHITE = 0xFFFFFFFF.toInt()

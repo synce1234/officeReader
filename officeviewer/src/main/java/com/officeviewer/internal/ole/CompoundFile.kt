@@ -48,7 +48,16 @@ internal class CompoundFile(private val data: ByteArray) {
     private val entries = ArrayList<Entry>()
     private val miniStream: ByteArray
 
-    private class Entry(val name: String, val type: Int, val start: Int, val size: Long)
+    class Entry(
+        val name: String,
+        val type: Int,
+        val start: Int,
+        val size: Long,
+        /** Entries before and after this one in its storage, and one of those inside it; negative for none. */
+        val left: Int,
+        val right: Int,
+        val child: Int,
+    )
 
     init {
         if (data.size < 512) throw OfficeReadException("File is too small")
@@ -87,7 +96,7 @@ internal class CompoundFile(private val data: ByteArray) {
         while (o + 128 <= dir.size) {
             val nameLen = LE.u16(dir, o + 0x40)
             val name = LE.utf16(dir, o, ((nameLen / 2) - 1).coerceIn(0, 31))
-            entries.add(Entry(name, LE.u8(dir, o + 0x42), LE.i32(dir, o + 0x74), LE.u32(dir, o + 0x78)))
+            entries.add(Entry(name, LE.u8(dir, o + 0x42), LE.i32(dir, o + 0x74), LE.u32(dir, o + 0x78), LE.i32(dir, o + 0x44), LE.i32(dir, o + 0x48), LE.i32(dir, o + 0x4C)))
             o += 128
         }
         val root = entries.firstOrNull { it.type == 5 }
@@ -128,12 +137,42 @@ internal class CompoundFile(private val data: ByteArray) {
         return if (size < bytes.size) bytes.copyOf(size.toInt()) else bytes
     }
 
-    fun has(name: String) = entries.any { it.type == 2 && it.name.equals(name, true) }
+    /** What is in [storage], in the order of the directory. */
+    private fun inside(storage: Entry): List<Entry> {
+        val seen = java.util.TreeSet<Int>()
+        val waiting = arrayListOf(storage.child)
+        while (waiting.isNotEmpty()) {
+            val i = waiting.removeAt(waiting.size - 1)
+            val e = entries.getOrNull(i) ?: continue
+            if (e.type == 0 || !seen.add(i)) continue
+            waiting.add(e.left)
+            waiting.add(e.right)
+        }
+        return seen.map { entries[it] }
+    }
+
+    /** The streams of the file itself, without those of objects embedded in it; all of them when its tree is broken. */
+    private val own: List<Entry> by lazy {
+        entries.firstOrNull { it.type == 5 }?.let { root -> inside(root) }?.takeIf { l -> l.any { it.type == 2 } } ?: entries
+    }
+
+    fun has(name: String) = own.any { it.type == 2 && it.name.equals(name, true) }
 
     /** Contents of a stream by name, or null. */
-    fun stream(name: String): ByteArray? {
-        val e = entries.firstOrNull { it.type == 2 && it.name.equals(name, true) } ?: return null
-        if (e.size > Int.MAX_VALUE) throw OfficeReadException("Stream $name is too large", reason = OfficeReadException.Reason.TOO_LARGE)
+    fun stream(name: String): ByteArray? = own.firstOrNull { it.type == 2 && it.name.equals(name, true) }?.let { read(it) }
+
+    /** The file as a storage. */
+    val root: Storage? get() = entries.firstOrNull { it.type == 5 }?.let { Storage(inside(it)) }
+
+    /** A folder of the file, such as the one of an embedded object. */
+    inner class Storage internal constructor(private val content: List<Entry>) {
+        fun storage(name: String): Storage? = content.firstOrNull { it.type == 1 && it.name.equals(name, true) }?.let { Storage(inside(it)) }
+
+        fun stream(name: String): ByteArray? = content.firstOrNull { it.type == 2 && it.name.equals(name, true) }?.let { read(it) }
+    }
+
+    private fun read(e: Entry): ByteArray {
+        if (e.size > Int.MAX_VALUE) throw OfficeReadException("Stream ${e.name} is too large", reason = OfficeReadException.Reason.TOO_LARGE)
         return if (e.size < miniCutoff) readMini(e.start, e.size) else readChain(e.start, e.size)
     }
 }

@@ -9,6 +9,7 @@ import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.ChartCells
 import com.officeviewer.internal.chart.ChartParser
+import com.officeviewer.internal.chart.ChartParts
 import com.officeviewer.internal.crypto.LegacyCipher
 import com.officeviewer.internal.crypto.XorObfuscation
 import com.officeviewer.internal.crypto.withExcelPassword
@@ -32,8 +33,6 @@ import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.Chart
-import com.officeviewer.model.ChartPlot
-import com.officeviewer.model.ChartType
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
@@ -46,9 +45,11 @@ import java.util.IdentityHashMap
 import java.util.TreeMap
 
 /** Parses Excel 97-2003 (BIFF8) workbooks. Of the drawings on sheets, only charts are read. */
-internal class XlsParser(cf: CompoundFile, private val password: String? = null) : XlsChartBook {
-    private val data: ByteArray = cf.stream("Workbook") ?: cf.stream("Book")
-        ?: throw OfficeReadException("Missing Workbook stream")
+internal class XlsParser(private val data: ByteArray, private val password: String? = null) : XlsChartBook {
+    constructor(cf: CompoundFile, password: String? = null) : this(
+        cf.stream("Workbook") ?: cf.stream("Book") ?: throw OfficeReadException("Missing Workbook stream"),
+        password,
+    )
 
     private class Record(val type: Int, val body: ByteArray, val bounds: IntArray)
 
@@ -698,6 +699,15 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
 
     /** A chart that is a sheet of its own, as a sheet with nothing else on it; null when it cannot be read. */
     private fun readChartSheet(s: BoundSheet): Sheet? {
+        val source = chartOf(s) ?: return null
+        val (width, height) = source.size ?: (CHART_WIDTH to CHART_HEIGHT)
+        val b = SheetBuilder(s.name)
+        b.showGridLines = false
+        b.addImage(SheetBuilder.Anchor(null, 0, 0, 0f, 0f, null, null, 0f, 0f, width, height, pending(source)))
+        return b.build()
+    }
+
+    private fun chartOf(s: BoundSheet): XlsChart? {
         if (LE.u16(data, s.pos) != 0x0809 || LE.u16(data, s.pos + 6) != CHART_STREAM) return null
         val records = ArrayList<XlsChartRecord>()
         var pos = record(s.pos).second
@@ -707,22 +717,33 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
             pos = next
             records.add(XlsChartRecord(rec.type, rec.body))
         }
-        val source = XlsChart(this, records)
-        val (width, height) = source.size ?: (CHART_WIDTH to CHART_HEIGHT)
-        val b = SheetBuilder(s.name)
-        b.showGridLines = false
-        b.addImage(SheetBuilder.Anchor(null, 0, 0, 0f, 0f, null, null, 0f, 0f, width, height, pending(source)))
-        return b.build()
+        return XlsChart(this, records)
+    }
+
+    /**
+     * The chart the workbook opens on, for one embedded in a document, which shows that sheet; null when it is
+     * a sheet of cells, even with charts on it.
+     */
+    fun activeChart(): XlsChart? {
+        val all = boundSheets()
+        formulas.sheets = all.map { s -> s.name.takeIf { s.worksheet } }
+        val chart = all.getOrNull(activeTab)?.takeIf { it.chart }?.let { chartOf(it) } ?: return null
+        findCellsIn(all)
+        return chart
+    }
+
+    /** A sheet that is not shown is only read when a chart needs it. */
+    private fun findCellsIn(all: List<BoundSheet>) {
+        findSheet = { name ->
+            read.getOrPut(name) { all.firstOrNull { it.worksheet && it.name.lowercase() == name }?.let { readSheet(it) } }
+        }
     }
 
     /** [sheets] with the charts that were [waiting], and the chart part of each; null for one of an unknown kind. */
     private fun withCharts(all: List<BoundSheet>, sheets: List<Sheet>): List<Pair<Sheet, List<String?>>> {
         if (waiting.isEmpty()) return sheets.map { it to emptyList() }
         for (s in sheets) read[s.name.lowercase()] = s
-        // A sheet that is not shown is only read when a chart needs it.
-        findSheet = { name ->
-            read.getOrPut(name) { all.firstOrNull { it.worksheet && it.name.lowercase() == name }?.let { readSheet(it) } }
-        }
+        findCellsIn(all)
         val parser = ChartParser(ColorResolver(Theme.DEFAULT))
         return sheets.map { s ->
             val parts = ArrayList<String?>()
@@ -734,7 +755,7 @@ internal class XlsParser(cf: CompoundFile, private val password: String? = null)
                 }
                 parts.add(part)
                 part?.let { parser.parse(Xml.parse(it.byteInputStream())) }
-                    ?: Chart(null, listOf(ChartPlot(ChartType.UNSUPPORTED, emptyList(), emptyList())), emptyList(), null, border = Chart.BORDER)
+                    ?: ChartParts.unsupported()
             } to parts
         }
     }

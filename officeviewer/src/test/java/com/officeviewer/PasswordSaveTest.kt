@@ -24,6 +24,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -236,7 +237,8 @@ class PasswordSaveTest {
         val cf = CompoundFile(file.readBytes())
         for ((n, b) in data) {
             assertArrayEquals(n, b, cf.stream(n))
-            assertArrayEquals(n, b, cf.stream("in$n"))
+            assertArrayEquals(n, b, cf.root!!.storage("inner")!!.stream("in$n"))
+            assertNull(n, cf.stream("in$n"))
         }
         try {
             CompoundFileWriter.write(tmp.newFile(), listOf(Stream("a", ByteArray(1)), Stream("A", ByteArray(1))))

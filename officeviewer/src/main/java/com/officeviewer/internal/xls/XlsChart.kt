@@ -92,6 +92,9 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
     val size: Pair<Float, Float>?
         get() = chart?.body?.let { LE.i32(it, 8) / 65536f to LE.i32(it, 12) / 65536f }?.takeIf { it.first >= 10f && it.second >= 10f }
 
+    /** How many times larger than the file says its text is to be, for a chart shown at another size than its own. */
+    var scale = 1f
+
     private class Series(val index: Int, val order: Int, val record: XlsChartRecord)
 
     /** Formats of a point, a series or a chart group; what one lacks the next has. */
@@ -708,7 +711,7 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
         "<c:txPr>${rotation ?: "<a:bodyPr/>"}<a:lstStyle/><a:p><a:pPr>${fontLook("defRPr", font, color)}</a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr>"
 
     private fun fontLook(tag: String, f: XlsFont?, color: Int): String {
-        val look = if (f == null) "" else " sz=\"${(f.sizePt * 100).roundToInt().coerceIn(100, 400000)}\" b=\"${if (f.bold) 1 else 0}\" i=\"${if (f.italic) 1 else 0}\"" +
+        val look = if (f == null) "" else " sz=\"${(f.sizePt * scale * 100).roundToInt().coerceIn(100, 400000)}\" b=\"${if (f.bold) 1 else 0}\" i=\"${if (f.italic) 1 else 0}\"" +
             (if (f.underline) " u=\"sng\"" else "") + if (f.strike) " strike=\"sngStrike\"" else ""
         val face = f?.name?.takeIf { it.isNotEmpty() }?.let { "<a:latin typeface=\"${esc(it)}\"/>" } ?: ""
         return "<a:$tag$look>${solid(color)}$face</a:$tag>"

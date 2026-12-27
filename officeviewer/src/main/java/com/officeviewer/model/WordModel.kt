@@ -174,7 +174,10 @@ sealed interface WordInline {
     class Text(val text: String, val props: RunProps) : WordInline
     class Image(val image: ImageData, val widthPt: Float, val heightPt: Float) : WordInline
     /** A chart in the text flow, sized like a picture. */
-    class ChartObject(val chart: Chart, val widthPt: Float, val heightPt: Float) : WordInline
+    class ChartObject(val chart: Chart, val widthPt: Float, val heightPt: Float) : WordInline {
+        /** The picture kept with a chart embedded as an object, in place of it where charts cannot be written. */
+        internal var preview: Image? = null
+    }
     /** A SmartArt diagram in the text flow, sized like a picture. */
     class DiagramObject(val diagram: Diagram, val widthPt: Float, val heightPt: Float) : WordInline
     /** Page number fields, resolved when the page is laid out. */

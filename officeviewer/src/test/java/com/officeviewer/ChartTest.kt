@@ -129,12 +129,13 @@ class ChartTest {
                ${ser(0, "Năm 2025", listOf("Q1", "Q2"), listOf(1.0, 2.0))}
                ${ser(1, "Năm 2026", listOf("Q1", "Q2"), listOf(3.0, 4.0), "<c:marker><c:symbol val=\"none\"/></c:marker>")}
                <c:marker val="1"/><c:axId val="1"/><c:axId val="2"/></c:lineChart>""",
-            "$title<c:legend><c:legendPos val=\"b\"/></c:legend>",
+            "$title<c:legend><c:legendPos val=\"b\"/><c:legendEntry><c:idx val=\"0\"/><c:delete val=\"0\"/></c:legendEntry><c:legendEntry><c:idx val=\"1\"/><c:delete val=\"1\"/></c:legendEntry></c:legend>",
         )
         assertEquals("Doanh thu", chart.title?.text)
         assertEquals(16f, chart.title!!.sizePt, 0f)
         assertTrue(chart.title!!.bold)
         assertEquals(LegendPosition.BOTTOM, chart.legend)
+        assertEquals(setOf(1), chart.legendLeftOut)
         val plot = chart.plots.single()
         assertEquals(ChartType.LINE, plot.type)
         assertEquals(listOf("Năm 2025", "Năm 2026"), plot.series.map { it.name })

@@ -4,6 +4,7 @@ import com.officeviewer.internal.export.PackageWriter.Companion.esc
 import com.officeviewer.internal.export.PackageWriter.Companion.hex
 import com.officeviewer.internal.pptx.PptxEditSession
 import com.officeviewer.model.Bullet
+import com.officeviewer.model.ChartElement
 import com.officeviewer.model.Fill
 import com.officeviewer.model.Geometry
 import com.officeviewer.model.HAlign
@@ -158,6 +159,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
             for (e in slide.elements) when (e) {
                 is ShapeElement -> w.write(shape(e, e === title, part))
                 is PictureElement -> w.write(picture(e, part))
+                is ChartElement -> e.preview?.let { w.write(picture(it, part)) }
                 else -> Unit
             }
             w.write("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")

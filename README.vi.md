@@ -293,8 +293,8 @@ OfficeViewer(uri, editState = edit, convertPrompt = { request ->
 Chuyển đổi không cần giao diện (gọi ở luồng nền): `OfficeWriter.convert(source, target, password)`.
 
 Bản sao giữ chữ và định dạng, danh sách, bảng, ảnh, chú thích, bình luận, đầu/chân trang (Word); giá trị, công thức, định dạng
-số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Biểu đồ trong XLS vẫn là biểu đồ thật, nối với các ô (xem mục "Biểu đồ"). Không giữ:
-biểu đồ trong DOC và PPT, SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
+số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Biểu đồ trong XLS vẫn là biểu đồ thật, nối với các ô (xem mục "Biểu đồ"). Biểu đồ trong DOC và PPT
+thành ảnh lưu kèm nó. Không giữ: SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
 trỏ sang tệp khác thành giá trị; ảnh đặt nổi trong DOC thành ảnh cùng dòng chữ; hình trang trí của slide master thành hình
 trên từng slide.
 
@@ -405,13 +405,17 @@ Biểu đồ trong tệp XLS (kể cả trang chỉ chứa biểu đồ) hiện 
 biểu đồ đổi theo. Màu để "tự động" lấy theo bảng màu của Excel 2003. Trang chỉ chứa biểu đồ thành trang tính thường có biểu đồ đó. Bản chuyển không có
 thanh sai số; màu đường là màu gần nhất trong bảng màu của tệp cũ. Biểu đồ không đọc được thì hiện khung báo và không có trong bản chuyển.
 
+Biểu đồ nhúng trong tệp DOC và PPT, làm bằng Microsoft Graph hoặc là trang biểu đồ của Excel, được vẽ từ số liệu của nó, đúng chỗ và đúng cỡ. Loại khác hoặc
+dữ liệu hỏng thì hiện ảnh lưu kèm, không có ảnh thì hiện khung báo. Bảng tính Excel nhúng và đối tượng hiện bằng biểu tượng vẫn hiện bằng ảnh, vì đó không phải biểu đồ.
+Biểu đồ bị cắt bớt trên slide cũng hiện bằng ảnh. Biểu đồ trong khung nổi của tệp DOC chưa hiện.
+
 Trục logarit vẽ theo lũy thừa của cơ số ghi trong tệp. Biểu đồ 3-D (trừ bề mặt) vẽ phẳng, "bánh có cột" vẽ như biểu đồ tròn thường, đường xu hướng
 và thanh sai số không được vẽ.
 
 ## Chưa hỗ trợ
 
 Biểu đồ bản đồ (hiện ảnh Office lưu sẵn trong DOCX/PPTX nếu có, không thì hiện khung
-"Chưa hiển thị được biểu đồ"), biểu đồ trong tệp DOC/PPT cũ, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
+"Chưa hiển thị được biểu đồ"), biểu đồ trong khung nổi của tệp DOC, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
 hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại

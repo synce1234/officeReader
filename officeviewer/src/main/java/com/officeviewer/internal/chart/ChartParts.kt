@@ -3,6 +3,7 @@ package com.officeviewer.internal.chart
 import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.model.Chart
+import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartType
 
 /** Reads chart parts of either kind. */
@@ -28,6 +29,9 @@ internal object ChartParts {
             null
         }
     }
+
+    /** In place of a chart that cannot be read. */
+    fun unsupported() = Chart(null, listOf(ChartPlot(ChartType.UNSUPPORTED, emptyList(), emptyList())), emptyList(), null, border = Chart.BORDER)
 
     /** Nothing of [chart] is drawn but the name of its kind. */
     fun isUnsupported(chart: Chart): Boolean = chart.plots.isNotEmpty() && chart.plots.all { it.type == ChartType.UNSUPPORTED }

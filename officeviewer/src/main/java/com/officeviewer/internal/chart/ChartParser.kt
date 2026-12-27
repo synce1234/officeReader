@@ -62,6 +62,9 @@ internal class ChartParser(
             plots = plots,
             axes = axes,
             legend = legend,
+            legendLeftOut = chart.child("legend")?.children("legendEntry").orEmpty()
+                .filter { it.child("delete")?.boolVal() == true }
+                .mapNotNull { it.child("idx")?.intAttr("val") }.toSet(),
             background = fillOf(spPr, Chart.WHITE),
             border = lineOf(spPr, Chart.BORDER),
             plotBackground = fillOf(plotArea?.child("spPr"), null),
