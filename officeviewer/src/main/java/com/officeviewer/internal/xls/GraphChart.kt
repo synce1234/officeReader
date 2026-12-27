@@ -3,8 +3,16 @@ package com.officeviewer.internal.xls
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.chart.ChartCell
 import com.officeviewer.internal.chart.ChartCells
-import com.officeviewer.internal.ole.LE
 import com.officeviewer.internal.NumberFormatter
+import com.officeviewer.internal.export.XlsxCell
+import com.officeviewer.internal.export.XlsxColumns
+import com.officeviewer.internal.export.XlsxContent
+import com.officeviewer.internal.export.XlsxRow
+import com.officeviewer.internal.export.XlsxSheetContent
+import com.officeviewer.internal.ole.LE
+import com.officeviewer.model.CellKind
+import com.officeviewer.model.CellStyle
+import com.officeviewer.model.Sheet
 import java.nio.charset.Charset
 
 /**
@@ -126,6 +134,28 @@ internal class GraphChart private constructor(private val data: ByteArray) : Xls
     private fun token(vararg values: Int): ByteArray =
         byteArrayOf((values.size * 2).toByte(), 0) + values.flatMap { listOf(it.toByte(), (it shr 8).toByte()) }
 
+    /** The data sheet as a workbook of its own, for a copy of the chart; what is not plotted is hidden there. */
+    fun content(): XlsxContent {
+        val used = sheet.keys.filter { (row, col) -> row < MAX_LINE && col < MAX_LINE }.sortedWith(compareBy({ it.first }, { it.second }))
+        val style = CellStyle(fontName = "Arial", fontSizePt = 10f)
+        fun leftOut(bounds: IntArray, last: Int?) = (1..(last ?: 0)).filterNot { plotted(bounds, it) }
+        return XlsxContent(
+            sheets = listOf(
+                XlsxSheetContent(
+                    sheet = Sheet(SHEET, emptyArray(), FloatArray(0), FloatArray(0), emptyList()),
+                    cells = used.map { at ->
+                        val c = sheet.getValue(at)
+                        XlsxCell(at.first, at.second, if (c.number != null) CellKind.NUMBER else CellKind.TEXT, c.text, c.number ?: 0.0, style, c.format)
+                    },
+                    columns = leftOut(leftOutCols, used.maxOfOrNull { it.second }).map { XlsxColumns(it, it, 9f, hidden = true) },
+                    rows = leftOut(leftOutRows, used.maxOfOrNull { it.first }).associateWith { XlsxRow(15f, custom = false, hidden = true) },
+                ),
+            ),
+            base = style,
+            date1904 = date1904,
+        )
+    }
+
     /** The first [count] plotted cells of row or column [line], or for [kind] 0 the one with the name of its series. */
     private fun cellsOf(kind: Int, line: Int, count: Int): List<Pair<Int, Int>> {
         if (kind == 0) return listOf(at(line, 0))
@@ -171,6 +201,8 @@ internal class GraphChart private constructor(private val data: ByteArray) : Xls
 
     private fun column(i: Int): String = if (i < 26) "${'A' + i}" else column(i / 26 - 1) + ('A' + i % 26)
 
+    override val hidesLeftOut get() = leftOutRows.isNotEmpty() || leftOutCols.isNotEmpty()
+
     override fun cells(hidden: Boolean) = ChartCells { formula, _ -> references[formula]?.map { sheet[it] ?: ChartCell("", null, null) } }
 
     companion object {
@@ -207,7 +239,8 @@ internal class GraphChart private constructor(private val data: ByteArray) : Xls
         /** Whether [workbook] was written by Graph rather than by Excel. */
         fun isGraph(workbook: ByteArray): Boolean = LE.u16(workbook, 0) == BOF && LE.u16(workbook, 4) == VERSION
 
-        /** The chart of a Graph object, from its Workbook stream. */
-        fun read(workbook: ByteArray): XlsChart? = if (isGraph(workbook)) GraphChart(workbook).chart() else null
+        /** The chart of a Graph object, from its Workbook stream, and what holds its data sheet. */
+        fun read(workbook: ByteArray): Pair<XlsChart, GraphChart>? =
+            if (isGraph(workbook)) GraphChart(workbook).let { g -> g.chart()?.let { it to g } } else null
     }
 }

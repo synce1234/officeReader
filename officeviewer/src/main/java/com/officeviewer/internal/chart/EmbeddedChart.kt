@@ -3,6 +3,8 @@ package com.officeviewer.internal.chart
 import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
+import com.officeviewer.internal.export.XlsxContent
+import com.officeviewer.internal.export.XlsxExporter
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.xls.GraphChart
 import com.officeviewer.internal.xls.XlsChart
@@ -16,17 +18,35 @@ import java.io.File
  * workbook open on a chart sheet. An Excel object open on cells is not a chart, even with charts among them: what
  * it shows is the cells.
  */
-internal class EmbeddedChart private constructor(private val source: XlsChart?, private val ready: Chart?) {
+internal class EmbeddedChart private constructor(
+    private val source: XlsChart?,
+    private val ready: Chart? = null,
+    /** Makes the workbook of [source]. */
+    private val workbook: () -> XlsxContent? = { null },
+    private val readyCopy: () -> ChartCopy? = { null },
+) {
 
     /** The size the chart itself has, in points; null when unknown. */
     val size: Pair<Float, Float>? get() = source?.size
 
     /** The chart as shown in a frame of this size, in points; null when it cannot be read. */
     fun chart(widthPt: Float, heightPt: Float): Chart? {
-        val s = source ?: return ready
+        if (source == null) return ready
+        return attempt { xml(widthPt, heightPt)?.let { ChartParser(ColorResolver(Theme.DEFAULT)).parse(Xml.parse(it.byteInputStream())) } }
+    }
+
+    private fun xml(widthPt: Float, heightPt: Float): String? {
+        val s = source ?: return null
         // Objects are resized as pictures are: their text with them.
         s.size?.let { (w, h) -> s.scale = minOf(widthPt / w, heightPt / h).coerceIn(0.05f, 20f) }
-        return attempt { s.xml()?.let { ChartParser(ColorResolver(Theme.DEFAULT)).parse(Xml.parse(it.byteInputStream())) } }
+        return s.xml()
+    }
+
+    /** The chart for another document, in a frame of this size; null when it cannot be read. */
+    fun copy(widthPt: Float, heightPt: Float): ChartCopy? {
+        if (source == null) return attempt(readyCopy)
+        val xml = attempt { xml(widthPt, heightPt) } ?: return null
+        return ChartCopy(xml, attempt { workbook()?.let { written(it) } })
     }
 
     companion object {
@@ -40,15 +60,18 @@ internal class EmbeddedChart private constructor(private val source: XlsChart?, 
         fun of(storage: CompoundFile.Storage?, name: String): EmbeddedChart? {
             val workbook = storage?.stream("Workbook") ?: storage?.stream("Book")
             if (workbook != null) {
-                val chart = attempt { if (GraphChart.isGraph(workbook)) GraphChart.read(workbook) else XlsParser(workbook).activeChart() }
-                if (chart != null) return EmbeddedChart(chart, null)
+                val chart = attempt {
+                    if (GraphChart.isGraph(workbook)) GraphChart.read(workbook)?.let { (chart, book) -> EmbeddedChart(chart, workbook = book::content) }
+                    else XlsParser(workbook).activeChart()?.let { EmbeddedChart(it, workbook = { XlsParser(workbook).content(dataOnly = true) }) }
+                }
+                if (chart != null) return chart
             }
-            storage?.stream("Package")?.let { p -> attempt { inPackage(p) }?.let { return EmbeddedChart(null, it) } }
-            return if (CHARTS.any { name.contains(it, ignoreCase = true) }) EmbeddedChart(null, null) else null
+            storage?.stream("Package")?.let { p -> attempt { inPackage(p) }?.let { return it } }
+            return if (CHARTS.any { name.contains(it, ignoreCase = true) }) EmbeddedChart(null) else null
         }
 
         /** The chart an XLSX opens on. */
-        private fun inPackage(bytes: ByteArray): Chart? {
+        private fun inPackage(bytes: ByteArray): EmbeddedChart? {
             // A ZIP is read from a file.
             val tmp = File.createTempFile("office", ".tmp")
             try {
@@ -62,8 +85,21 @@ internal class EmbeddedChart private constructor(private val source: XlsChart?, 
                     val drawing = pkg.relTarget(sheet, pkg.xml(sheet)?.child("drawing")?.relAttr("id")) ?: return null
                     val chart = pkg.xml(drawing)?.descendants("graphicFrame")?.firstOrNull()?.descendants("chart")?.firstOrNull()
                     val theme = Theme.parse(pkg.xml(pkg.relByType(main, "/theme")))
-                    ChartParts.read(pkg, pkg.relTarget(drawing, chart?.relAttr("id")), ColorResolver(theme))
+                    val part = pkg.relTarget(drawing, chart?.relAttr("id")) ?: return null
+                    val read = ChartParts.read(pkg, part, ColorResolver(theme)) ?: return null
+                    val content = pkg.bytes(part)
+                    EmbeddedChart(null, read, readyCopy = { content?.let { ChartCopy.of(it, theme, bytes) } })
                 }
+            } finally {
+                tmp.delete()
+            }
+        }
+
+        private fun written(book: XlsxContent): ByteArray {
+            val tmp = File.createTempFile("office", ".tmp")
+            try {
+                XlsxExporter.write(book, tmp)
+                return tmp.readBytes()
             } finally {
                 tmp.delete()
             }

@@ -127,7 +127,7 @@ The `sample` module opens files from the device, includes example documents and 
 
 - Map charts are not drawn. In DOC and PPT files, charts made with Microsoft Graph or Excel are drawn from their data; other charts, and damaged ones, show the picture saved with them. Charts in floating frames of DOC files are not shown.
 - Track changes covers text, paragraph breaks, inserted images, character formatting, headings, lists, and added or deleted table rows and columns. Word itself does not record a deleted column, so check such files in Word before relying on it there. Changes to page setup already in a file are kept but not shown.
-- Converting a DOC, XLS or PPT file drops SmartArt and macros. Charts in DOC and PPT files become the picture saved with them. Charts in XLS files stay charts linked to their cells, without error bars; a chart sheet becomes a worksheet that holds the chart.
+- Converting a DOC, XLS or PPT file drops SmartArt and macros. Charts in DOC and PPT files that are drawn from their data stay charts, with a workbook to edit it in; the others become the picture saved with them. None have error bars. Charts in XLS files stay charts linked to their cells; a chart sheet becomes a worksheet that holds the chart.
 - 3-D charts other than surfaces are drawn flat, bar-of-pie charts as a plain pie, and trend lines and error bars are not drawn.
 - Some Excel functions, such as `VDB`, `PRICE`, `YEARFRAC` and `LET`, are not recalculated.
 

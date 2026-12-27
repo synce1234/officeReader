@@ -184,14 +184,20 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
     }
 
     /** The workbook with its hidden sheets, formulas and number formats, to be written as XLSX. */
-    fun content(): XlsxContent {
+    fun content(): XlsxContent = content(dataOnly = false)
+
+    /** With [dataOnly] only the sheets of cells, without charts: what a chart kept elsewhere needs of its workbook. */
+    fun content(dataOnly: Boolean): XlsxContent {
         val all = boundSheets()
         formulas.sheets = all.map { s -> s.name.takeIf { s.worksheet } }
-        val chartSheets = all.filter { it.chart }.mapNotNull { s -> readChartSheet(s)?.let { s to it } }.toMap()
+        val chartSheets = all.filter { it.chart && !dataOnly }.mapNotNull { s -> readChartSheet(s)?.let { s to it } }.toMap()
         val kept = all.withIndex().filter { it.value.worksheet || it.value in chartSheets }
-        if (kept.none { it.value.state == 0 }) throw OfficeReadException("The workbook has no visible worksheets")
+        // The data may be on a sheet that was hidden behind the chart.
+        val showAll = dataOnly && kept.isNotEmpty() && kept.none { it.value.state == 0 }
+        fun state(s: BoundSheet) = if (showAll) null else STATES.getOrNull(s.state)
+        if (!showAll && kept.none { it.value.state == 0 }) throw OfficeReadException("The workbook has no visible worksheets")
         val read = kept.map { (_, s) ->
-            chartSheets[s]?.let { return@map XlsxSheetContent(sheet = it, state = STATES.getOrNull(s.state)) }
+            chartSheets[s]?.let { return@map XlsxSheetContent(sheet = it, state = state(s)) }
             val extras = Extras()
             lateinit var builder: SheetBuilder
             val rules = ArrayList<CondFormat>()
@@ -203,7 +209,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
             XlsxSheetContent(
                 sheet = sheet,
                 cells = extras.cells.values.flatMap { it.values },
-                state = STATES.getOrNull(s.state),
+                state = state(s),
                 defaultColWidthPt = builder.defaultColWidthPt,
                 defaultRowHeightPt = builder.defaultRowHeightPt,
                 columns = extras.columns,
@@ -211,7 +217,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
                 formats = rules,
             )
         }
-        val sheets = read.zip(withCharts(all, read.map { it.sheet })) { s, (sheet, charts) -> s.with(sheet, charts) }
+        val sheets = if (dataOnly) read else read.zip(withCharts(all, read.map { it.sheet })) { s, (sheet, charts) -> s.with(sheet, charts) }
         val places = kept.withIndex().associate { (place, s) -> s.index to place }
         return XlsxContent(
             sheets = sheets,

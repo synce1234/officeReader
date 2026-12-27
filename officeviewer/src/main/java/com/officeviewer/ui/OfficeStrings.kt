@@ -112,7 +112,7 @@ open class OfficeStrings {
     /** What a copy of a [from] file leaves out. */
     open fun convertLosses(from: OfficeFormat): String = when (from) {
         OfficeFormat.XLS -> "Drawings and pictures on sheets, and macros, are not carried over to the copy."
-        else -> "Charts, SmartArt and macros are not carried over to the copy."
+        else -> "SmartArt and macros are not carried over to the copy."
     }
     open val convertKeepsPassword: String get() = "The copy keeps the original file's password."
     open fun convertFailed(detail: String): String = "Can't convert the file: $detail"
@@ -398,7 +398,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
 
     override fun convertLosses(from: OfficeFormat) = when (from) {
         OfficeFormat.XLS -> "Hình vẽ, ảnh trên trang tính và macro không được chuyển sang bản sao."
-        else -> "Biểu đồ, SmartArt và macro không được chuyển sang bản sao."
+        else -> "SmartArt và macro không được chuyển sang bản sao."
     }
     override val convertKeepsPassword get() = "Bản sao giữ mật khẩu của tệp gốc."
     override fun convertFailed(detail: String) = "Không chuyển đổi được: $detail"

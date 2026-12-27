@@ -294,7 +294,7 @@ Chuyển đổi không cần giao diện (gọi ở luồng nền): `OfficeWrite
 
 Bản sao giữ chữ và định dạng, danh sách, bảng, ảnh, chú thích, bình luận, đầu/chân trang (Word); giá trị, công thức, định dạng
 số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Biểu đồ trong XLS vẫn là biểu đồ thật, nối với các ô (xem mục "Biểu đồ"). Biểu đồ trong DOC và PPT
-thành ảnh lưu kèm nó. Không giữ: SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
+cũng vậy, kèm sổ tính chứa số liệu; biểu đồ không đọc được số liệu thì thành ảnh lưu kèm. Không giữ: SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
 trỏ sang tệp khác thành giá trị; ảnh đặt nổi trong DOC thành ảnh cùng dòng chữ; hình trang trí của slide master thành hình
 trên từng slide.
 
@@ -408,6 +408,8 @@ thanh sai số; màu đường là màu gần nhất trong bảng màu của t�
 Biểu đồ nhúng trong tệp DOC và PPT, làm bằng Microsoft Graph hoặc là trang biểu đồ của Excel, được vẽ từ số liệu của nó, đúng chỗ và đúng cỡ. Loại khác hoặc
 dữ liệu hỏng thì hiện ảnh lưu kèm, không có ảnh thì hiện khung báo. Bảng tính Excel nhúng và đối tượng hiện bằng biểu tượng vẫn hiện bằng ảnh, vì đó không phải biểu đồ.
 Biểu đồ bị cắt bớt trên slide cũng hiện bằng ảnh. Biểu đồ trong khung nổi của tệp DOC chưa hiện.
+Khi chuyển sang DOCX hoặc PPTX, biểu đồ vẽ được từ số liệu vẫn là biểu đồ thật, cùng vị trí và cỡ, kèm sổ tính Excel để sửa số liệu trong Word hay PowerPoint. Hàng, cột
+mà biểu đồ Graph bỏ qua thì ẩn trong sổ tính đó. Biểu đồ hiện bằng ảnh, hoặc bị xoay trên slide, thì bản sao giữ ảnh. Bản sao không có thanh sai số.
 
 Trục logarit vẽ theo lũy thừa của cơ số ghi trong tệp. Biểu đồ 3-D (trừ bề mặt) vẽ phẳng, "bánh có cột" vẽ như biểu đồ tròn thường, đường xu hướng
 và thanh sai số không được vẽ.

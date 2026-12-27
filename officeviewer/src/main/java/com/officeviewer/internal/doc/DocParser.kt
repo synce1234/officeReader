@@ -42,7 +42,12 @@ import com.officeviewer.model.WordTableRow
 import java.nio.charset.Charset
 
 /** Parses the Word 97-2003 binary format (MS-DOC). Floating shapes are not read, nor are embedded objects other than charts. */
-internal class DocParser(private val cf: CompoundFile, private val password: String? = null) {
+internal class DocParser(
+    private val cf: CompoundFile,
+    private val password: String? = null,
+    /** Whether a converted copy is being made: charts then keep what it needs of them. */
+    private val copying: Boolean = false,
+) {
     private val wd: ByteArray = cf.stream("WordDocument") ?: throw OfficeReadException("Missing WordDocument stream")
     private var table: ByteArray = ByteArray(0)
     private val dataStream: ByteArray? = cf.stream("Data")
@@ -773,7 +778,10 @@ internal class DocParser(private val cf: CompoundFile, private val password: Str
         val (w, h) = picture?.let { it.widthPt to it.heightPt }?.takeIf { it.first >= 1f && it.second >= 1f } ?: source.size ?: (CHART_WIDTH to CHART_HEIGHT)
         val preview = picture?.inline()
         val chart = source.chart(w, h) ?: if (preview != null) return preview else ChartParts.unsupported()
-        return WordInline.ChartObject(chart, w, h).also { it.preview = preview }
+        return WordInline.ChartObject(chart, w, h).also {
+            it.preview = preview
+            if (copying) it.copy = { source.copy(w, h) }
+        }
     }
 
     private fun picture(fc: Int): Picture? {

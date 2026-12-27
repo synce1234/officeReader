@@ -44,8 +44,8 @@ object OfficeWriter {
 
     /**
      * Writes a copy of the DOC, XLS or PPT file [source] to [target] as DOCX, XLSX or PPTX, and says
-     * which. [source] is only read. The copy holds what this library reads: not macros, charts in DOC and PPT
-     * files or drawings on sheets other than charts, and it has no password, also when [password] was needed to open [source].
+     * which. [source] is only read. The copy holds what this library reads: not macros, SmartArt or
+     * drawings on sheets other than charts, and it has no password, also when [password] was needed to open [source].
      */
     @JvmOverloads
     @Throws(IOException::class)
@@ -61,9 +61,9 @@ object OfficeWriter {
             val cf = CompoundFile(bytes)
             return when {
                 cf.has("EncryptedPackage") -> throw notLegacy()
-                cf.has("WordDocument") -> OfficeFormat.DOCX.also { DocxExporter.write(DocParser(cf, password).parse(), target) }
+                cf.has("WordDocument") -> OfficeFormat.DOCX.also { DocxExporter.write(DocParser(cf, password, copying = true).parse(), target) }
                 cf.has("Workbook") || cf.has("Book") -> OfficeFormat.XLSX.also { XlsxExporter.write(XlsParser(cf, password).content(), target) }
-                cf.has("PowerPoint Document") -> OfficeFormat.PPTX.also { PptxExporter.write(PptParser(cf, password).parse(), target) }
+                cf.has("PowerPoint Document") -> OfficeFormat.PPTX.also { PptxExporter.write(PptParser(cf, password, copying = true).parse(), target) }
                 else -> throw notLegacy()
             }
         } catch (e: IOException) {

@@ -30,7 +30,8 @@ import kotlin.math.roundToLong
 
 /**
  * Writes a [WordDocument] as a new DOCX package: text and its formatting, headings, lists, tables,
- * pictures, headers and footers, notes, comments, links and page setup. Charts and SmartArt are left out.
+ * pictures, headers and footers, notes, comments, links and page setup, and
+ * charts with the workbook of their data. SmartArt is left out.
  *
  * The model holds formatting already worked out, so the commonest look becomes the document's default,
  * the look of the first heading of each level its style, and paragraphs and text name only what differs.
@@ -370,7 +371,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         }
         is WordInline.Image -> picture(i.image, i.widthPt, i.heightPt, part)
         is WordInline.Floating -> i.image?.let { picture(it, i.widthPt, i.heightPt, part) }.orEmpty()
-        is WordInline.ChartObject -> i.preview?.let { picture(it.image, it.widthPt, it.heightPt, part) } ?: ""
+        is WordInline.ChartObject -> chart(i, part)
         is WordInline.DiagramObject -> ""
     }
 
@@ -403,6 +404,16 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
             if (c == '\n') append("<w:br/>") else if (c == '\t') append("<w:tab/>")
             from = i + 1
         }
+    }
+
+    private fun chart(c: WordInline.ChartObject, part: String): String {
+        val copy = c.copy?.invoke() ?: return c.preview?.let { picture(it.image, it.widthPt, it.heightPt, part) } ?: ""
+        val rel = pkg.chart(part, "word", copy)
+        val cx = (c.widthPt * EMU_PER_PT).roundToLong().coerceAtLeast(1)
+        val cy = (c.heightPt * EMU_PER_PT).roundToLong().coerceAtLeast(1)
+        val id = nextId++
+        return """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/><wp:docPr id="$id" name="Chart $id"/><wp:cNvGraphicFramePr/>""" +
+            """<a:graphic><a:graphicData uri="$CHART_NS"><c:chart xmlns:c="$CHART_NS" r:id="$rel"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"""
     }
 
     private fun picture(image: ImageData, widthPt: Float, heightPt: Float, part: String): String {
@@ -496,6 +507,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
 
         /** The readers' own bookmarks between notes and the text that refers to them. */
         private const val NOTE_BOOKMARK = "_Note"
+        private const val CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
         private const val NS = """xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${PackageWriter.REL}" """ +
             """xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="${OpcMedia.A_NS}" xmlns:pic="${OpcMedia.PIC_NS}""""
         private val DATE = Regex("""\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?""")

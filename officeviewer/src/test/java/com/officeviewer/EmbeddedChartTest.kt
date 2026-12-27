@@ -1,5 +1,6 @@
 package com.officeviewer
 
+import com.officeviewer.internal.OpcPackage
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartElement
 import com.officeviewer.model.ChartType
@@ -9,9 +10,11 @@ import com.officeviewer.model.SlideElement
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.Workbook
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import kotlin.random.Random
@@ -90,20 +93,69 @@ class EmbeddedChartTest {
         assertEquals(listOf(2950f, 900f, 2500f, 1700f), listOf(xf.x, xf.y, xf.w, xf.h).map { it / 1587.5f })
     }
 
-    @Test
-    fun convertingKeepsThePictures() {
-        val pictures = word.map { o -> if (o is WordInline.ChartObject) o.preview else o as WordInline.Image }
-        assertNull(pictures[5])
-        assertEquals(1, pictures.count { it == null })
-        val docx = objects(converted("embedded97.doc")(OfficeReader) as WordDocument)
-        assertEquals(pictures.filterNotNull().map { it.image.bytes.toList() }, docx.map { (it as WordInline.Image).image.bytes.toList() })
+    /** What a chart shows, to compare two of them. */
+    private fun shown(c: Chart) = listOf(c.title?.text, c.title?.sizePt, c.textSizePt, c.legendSizePt, c.textColor, c.legend, c.legendLeftOut, c.background, c.border, c.plotBackground) +
+        c.plots.flatMap { p -> listOf(p.type, p.categories) + p.series.flatMap { listOf(it.name, it.values, it.color, it.pointColors?.toList()) } }
 
-        val before = slides.mapNotNull { o -> if (o is ChartElement) o.preview else o as PictureElement }
-        val after = objects(converted("embedded97.ppt")(OfficeReader) as Presentation).map { it as PictureElement }
-        assertEquals(8, before.size)
-        assertEquals(before.map { it.image.bytes.toList() }, after.map { it.image.bytes.toList() })
-        assertEquals(0.5f, after.last().cropLeft, 0.001f)
+    @Test
+    fun convertedDocumentsHoldTheCharts() {
+        val docx = objects(converted("embedded97.doc")(OfficeReader) as WordDocument)
+        // The damaged chart without a picture has nothing to keep.
+        val before = word.filterIndexed { i, _ -> i != 5 }
+        assertEquals(before.size, docx.size)
+        for ((a, b) in before.zip(docx)) {
+            if (a is WordInline.ChartObject) {
+                b as WordInline.ChartObject
+                assertEquals(shown(a.chart), shown(b.chart))
+                assertEquals(listOf(a.widthPt, a.heightPt), listOf(b.widthPt, b.heightPt))
+            } else {
+                assertArrayEquals((a as WordInline.Image).image.bytes, (b as WordInline.Image).image.bytes)
+            }
+        }
+
+        val pptx = objects(converted("embedded97.ppt")(OfficeReader) as Presentation)
+        val old = slides.filterIndexed { i, _ -> i != 5 }
+        assertEquals(old.size, pptx.size)
+        for ((a, b) in old.zip(pptx)) {
+            assertEquals(a.xf, b.xf)
+            if (a is ChartElement) assertEquals(shown(a.chart), shown((b as ChartElement).chart))
+            else assertArrayEquals((a as PictureElement).image.bytes, (b as PictureElement).image.bytes)
+        }
+        // Only the picture can show a part of a chart.
+        assertEquals(0.5f, (pptx.last() as PictureElement).cropLeft, 0.001f)
     }
+
+    @Test
+    fun chartsComeWithTheWorkbookTheyReferTo() {
+        for ((name, dir) in listOf("embedded97.doc" to "word", "embedded97.ppt" to "ppt")) {
+            converted(name)(OfficeReader)
+            OpcPackage(File("build/office-writer/${name}x")).use { pkg ->
+                val charts = pkg.partNames().filter { it.startsWith("$dir/charts/") && !it.contains("_rels") }
+                assertEquals(4, charts.size)
+                for (part in charts) {
+                    val root = pkg.xml(part)!!
+                    val book = pkg.relTarget(part, root.child("externalData")!!.relAttr("id"))!!
+                    val file = File.createTempFile("book", ".xlsx")
+                    val workbook = try {
+                        file.writeBytes(pkg.bytes(book)!!)
+                        OfficeReader.read(file) as Workbook
+                    } finally {
+                        file.delete()
+                    }
+                    for (ref in root.descendants("numRef") + root.descendants("strRef")) {
+                        val (sheetName, range) = ref.child("f")!!.text.split("!")
+                        val sheet = workbook.sheets.single { it.name == sheetName.trim('\'') }
+                        val (from, to) = range.replace("$", "").split(":").let { it.first() to it.last() }.let { (a, b) -> at(a) to at(b) }
+                        val cells = (from.first..to.first).flatMap { r -> (from.second..to.second).mapNotNull { sheet.cell(r, it) } }
+                        val points = ref.descendants("pt").map { it.child("v")!!.text }
+                        for (p in points) assertTrue("$p in $range", cells.any { it.text == p || it.number == p.toDoubleOrNull() })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun at(cell: String): Pair<Int, Int> = cell.dropWhile { it.isLetter() }.toInt() - 1 to cell.first() - 'A'
 
     @Test
     fun damagedObjectsDoNotKeepADocumentFromOpening() {

@@ -1,5 +1,7 @@
 package com.officeviewer.model
 
+import com.officeviewer.internal.chart.ChartCopy
+
 /** A word-processing document (DOCX or DOC). */
 class WordDocument(
     override val format: OfficeFormat,
@@ -175,8 +177,11 @@ sealed interface WordInline {
     class Image(val image: ImageData, val widthPt: Float, val heightPt: Float) : WordInline
     /** A chart in the text flow, sized like a picture. */
     class ChartObject(val chart: Chart, val widthPt: Float, val heightPt: Float) : WordInline {
-        /** The picture kept with a chart embedded as an object, in place of it where charts cannot be written. */
+        /** The picture kept with a chart embedded as an object, in place of it where the chart cannot be written. */
         internal var preview: Image? = null
+
+        /** Makes the chart for a converted copy; only there when one is being made. */
+        internal var copy: (() -> ChartCopy?)? = null
     }
     /** A SmartArt diagram in the text flow, sized like a picture. */
     class DiagramObject(val diagram: Diagram, val widthPt: Float, val heightPt: Float) : WordInline

@@ -52,6 +52,9 @@ internal interface XlsChartBook {
 
     /** The cells charts refer to, with or without those in hidden rows and columns. */
     fun cells(hidden: Boolean): ChartCells
+
+    /** Whether cells the chart leaves out are hidden in the workbook its copy gets, so that they stay left out. */
+    val hidesLeftOut: Boolean get() = false
 }
 
 /**
@@ -182,7 +185,7 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
             2 -> "span"
             else -> "gap"
         }
-        sb.append(flag("plotVisOnly", plotVisibleOnly)).append("<c:dispBlanksAs val=\"$blanks\"/></c:chart>")
+        sb.append(flag("plotVisOnly", plotVisibleOnly || book.hidesLeftOut)).append("<c:dispBlanksAs val=\"$blanks\"/></c:chart>")
         sb.append(c.first(FRAME)?.let { frame(it) } ?: "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>")
         val base = c.children.zipWithNext().firstOrNull { (a, b) -> a.type == DEFAULT_TEXT && b.type == TEXT && b.first(FONT_X) != null }?.second
         sb.append(textLook(font(base) ?: XlsFont("Arial", 10f, bold = false, italic = false, underline = false, strike = false, icv = 0x7FFF), Colors.BLACK))

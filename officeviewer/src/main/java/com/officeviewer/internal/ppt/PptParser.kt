@@ -33,7 +33,12 @@ import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
 /** Parses PowerPoint 97-2003 (MS-PPT) presentations. Of embedded objects only charts are read; animations are not. */
-internal class PptParser(private val cf: CompoundFile, private val password: String? = null) {
+internal class PptParser(
+    private val cf: CompoundFile,
+    private val password: String? = null,
+    /** Whether a converted copy is being made: charts then keep what it needs of them. */
+    private val copying: Boolean = false,
+) {
     private val doc: ByteArray = cf.stream("PowerPoint Document")
         ?: throw OfficeReadException("Missing PowerPoint Document stream")
     private val pictures: ByteArray? = cf.stream("Pictures")
@@ -758,7 +763,10 @@ internal class PptParser(private val cf: CompoundFile, private val password: Str
             val cropped = (0x0100..0x0103).any { crop(it) > 0.01f }
             val chart = if (cropped && picture != null) null else source.chart(w / EMU_PER_PT, h / EMU_PER_PT)
             if (chart != null || picture == null) {
-                out.add(ChartElement(xf, chart ?: ChartParts.unsupported()).also { it.preview = picture })
+                out.add(ChartElement(xf, chart ?: ChartParts.unsupported()).also {
+                    it.preview = picture
+                    if (copying) it.copy = { source.copy(w / EMU_PER_PT, h / EMU_PER_PT) }
+                })
                 return
             }
         }

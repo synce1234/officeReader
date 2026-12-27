@@ -1,5 +1,7 @@
 package com.officeviewer.model
 
+import com.officeviewer.internal.chart.ChartCopy
+
 /** A presentation (PPTX or PPT). Geometry is in EMU (914400 per inch, 12700 per point). */
 class Presentation(
     override val format: OfficeFormat,
@@ -66,8 +68,11 @@ class ChartElement(
     /** Where the chart's frame comes from in the source file, for editing. */
     internal var source: SlideSource? = null
 
-    /** The picture kept with a chart embedded as an object, in place of it where charts cannot be written. */
+    /** The picture kept with a chart embedded as an object, in place of it where the chart cannot be written. */
     internal var preview: PictureElement? = null
+
+    /** Makes the chart for a converted copy; only there when one is being made. */
+    internal var copy: (() -> ChartCopy?)? = null
 }
 
 /** A SmartArt diagram laid out from Office's precomputed drawing part (EMU coordinates). */

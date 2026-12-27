@@ -1,5 +1,6 @@
 package com.officeviewer.internal.export
 
+import com.officeviewer.internal.chart.ChartCopy
 import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.model.ImageData
@@ -26,6 +27,7 @@ internal class PackageWriter(target: File) : Closeable {
     private val defaults = linkedMapOf("rels" to "application/vnd.openxmlformats-package.relationships+xml", "xml" to "application/xml")
     private val pending = LinkedHashMap<String, ByteArray>()
     private val images = LinkedHashMap<String, ImageData>()
+    private var charts = 0
     private val imageParts = IdentityHashMap<ByteArray, String>()
 
     fun part(name: String, contentType: String, xml: String) = part(name, contentType) { it.write(xml) }
@@ -72,6 +74,19 @@ internal class PackageWriter(target: File) : Closeable {
             }
         }
         return rel(owner, "image", part)
+    }
+
+    /** Adds [copy] to the package, its parts under [dir], and gives the id of the relationship from [owner] to it. */
+    fun chart(owner: String, dir: String, copy: ChartCopy): String {
+        val part = "$dir/charts/chart${++charts}.xml"
+        val xml = copy.workbook?.let { book ->
+            val sheet = "$dir/embeddings/Microsoft_Excel_Sheet$charts.xlsx"
+            default("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            later(sheet, null, book)
+            copy.linkedTo(rel(part, "package", sheet))
+        } ?: copy.xml
+        later(part, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml", (HEADER + xml).toByteArray())
+        return rel(owner, "chart", part)
     }
 
     /** The id of a relationship to a web or other outside address; null when it cannot be written as one. */

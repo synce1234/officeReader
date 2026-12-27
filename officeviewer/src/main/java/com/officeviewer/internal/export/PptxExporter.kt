@@ -26,7 +26,7 @@ import kotlin.math.roundToLong
 /**
  * Writes a [Presentation] as a new PPTX package with a plain master and the usual layouts. The model
  * holds each slide as it looks, so the slides say everything themselves: shapes with their text,
- * pictures, backgrounds and speaker's notes. Charts, SmartArt and tables are left out: the formats
+ * pictures, charts, backgrounds and speaker's notes. SmartArt and tables are left out: the formats
  * converted have none that are read.
  */
 internal class PptxExporter private constructor(private val doc: Presentation, private val blank: Boolean, private val pkg: PackageWriter) {
@@ -159,7 +159,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
             for (e in slide.elements) when (e) {
                 is ShapeElement -> w.write(shape(e, e === title, part))
                 is PictureElement -> w.write(picture(e, part))
-                is ChartElement -> e.preview?.let { w.write(picture(it, part)) }
+                is ChartElement -> w.write(chart(e, part))
                 else -> Unit
             }
             w.write("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
@@ -195,6 +195,18 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
         return """<p:pic><p:nvPicPr><p:cNvPr id="$id" name="Picture ${id - 1}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>""" +
             """<p:blipFill><a:blip r:embed="$rel"/>${if (crop.isEmpty()) "" else "<a:srcRect$crop/>"}<a:stretch><a:fillRect/></a:stretch></p:blipFill>""" +
             "<p:spPr>${transform(e.xf)}${geometry(e.geometry)}${line(e.line)}</p:spPr></p:pic>"
+    }
+
+    private fun chart(e: ChartElement, part: String): String {
+        val t = e.xf
+        // PowerPoint does not turn charts.
+        val turned = e.preview != null && (t.rotation != 0f || t.flipH || t.flipV)
+        val copy = (if (turned) null else e.copy?.invoke()) ?: return e.preview?.let { picture(it, part) } ?: ""
+        val rel = pkg.chart(part, "ppt", copy)
+        val id = nextId++
+        return """<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="$id" name="Chart ${id - 1}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>""" +
+            transform(Transform(t.x, t.y, t.w, t.h, 0f, false, false)).replace("a:xfrm", "p:xfrm") +
+            """<a:graphic><a:graphicData uri="$CHART_NS"><c:chart xmlns:c="$CHART_NS" r:id="$rel"/></a:graphicData></a:graphic></p:graphicFrame>"""
     }
 
     private fun transform(t: Transform): String {
@@ -318,6 +330,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
         private const val NOTES_MASTER = "ppt/notesMasters/notesMaster1.xml"
         private const val TYPE = "application/vnd.openxmlformats-officedocument.presentationml"
         private const val THEME_TYPE = "application/vnd.openxmlformats-officedocument.theme+xml"
+        private const val CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
         private const val NS = PptxEditSession.NS
         private const val GROUP = PptxEditSession.GROUP
         private const val MAX_MARGIN = 51206400
