@@ -1,6 +1,7 @@
 package com.officeviewer.internal.diagram
 
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.model.WrapPoint
 
 /** What DOC, XLS and PPT files share in how they keep a shape: a container of records, some of them tables of properties. */
 internal object OfficeArt {
@@ -16,6 +17,13 @@ internal object OfficeArt {
     private const val PICTURE = 0x0104
     private const val HIDDEN = 0x03BF
     private const val PACKAGE = 0x03A9
+    private const val OUTLINE = 0x0383
+
+    /** An array starts with how many there are, for how many there is room, and the size of one. */
+    private const val ARRAY_HEADER = 6
+
+    /** Said for the size of points of two bytes a number instead of four. */
+    private const val SHORT_POINTS = 0xFFF0
 
     /** A record of [type] in [data], what it holds starting at [from] and ending before [end]. */
     class Record(private val data: ByteArray, val type: Int, val from: Int, val end: Int) {
@@ -57,7 +65,24 @@ internal object OfficeArt {
         val anchor: ByteArray? get() = record(CLIENT_ANCHOR, 18)?.let { data.copyOfRange(it.from, it.from + 18) }
 
         /** The Office package kept with the shape by programs that know more than the file format can say. */
-        val savedPackage: ByteArray? get() {
+        val savedPackage: ByteArray? get() = longValue(PACKAGE)
+
+        /** The outline text goes around; null for the frame of the shape. */
+        val wrapOutline: List<WrapPoint>? get() {
+            val points = longValue(OUTLINE)?.takeIf { it.size >= ARRAY_HEADER } ?: return null
+            val short = LE.u16(points, 4) == SHORT_POINTS
+            val size = if (short) 4 else 8
+            val count = LE.u16(points, 0)
+            if (count * size > points.size - ARRAY_HEADER) return null
+            return WrapPoint.outline(count) { i ->
+                val at = ARRAY_HEADER + i * size
+                if (short) LE.u16(points, at).toShort().toInt() to LE.u16(points, at + 2).toShort().toInt()
+                else LE.i32(points, at) to LE.i32(points, at + 4)
+            }
+        }
+
+        /** The value of property [wanted] that is too long for the table of properties. */
+        private fun longValue(wanted: Int): ByteArray? {
             for (r in records(data, from, to)) {
                 if (r.type !in TABLES) continue
                 val count = LE.u16(data, r.start) ushr 4
@@ -71,7 +96,7 @@ internal object OfficeArt {
                     if (id and 0x8000 == 0) continue
                     val size = LE.i32(data, entry + 2)
                     if (size < 0 || size > end - at) break
-                    if (id and 0x3FFF == PACKAGE) return data.copyOfRange(at, at + size)
+                    if (id and 0x3FFF == wanted) return data.copyOfRange(at, at + size)
                     at += size
                 }
             }

@@ -9,9 +9,47 @@ internal data class Span(val left: Float, val right: Float) {
     val width get() = right - left
 }
 
+/** The outline that [wrap] has, of an object of [w] by [h] points at ([x], [y]). */
+internal data class Outline(val x: Float, val y: Float, private val w: Float, private val h: Float, private val wrap: TextWrap) {
+    /**
+     * Where it is over a line from [top] to [bottom], from left to right and with the distance text keeps; in one part unless
+     * [openings] are left out.
+     */
+    fun taken(top: Float, bottom: Float, openings: Boolean): List<Span> {
+        val points = wrap.outline.orEmpty()
+        val from = top - wrap.bottomPt
+        val to = bottom + wrap.topPt
+        fun px(i: Int) = x + points[i % points.size].x * w
+        fun py(i: Int) = y + points[i % points.size].y * h
+        // Between two heights that corners are at, the sides are straight: what is inside are the parts between two of them.
+        val heights = (points.indices.map { py(it) }.filter { it > from && it < to } + from + to).distinct().sorted()
+        val parts = ArrayList<Span>()
+        for ((a, b) in heights.zipWithNext()) {
+            val middle = (a + b) / 2
+            val sides = points.indices.filter { (py(it) <= middle) != (py(it + 1) <= middle) }.map { i ->
+                fun at(height: Float) = px(i) + (px(i + 1) - px(i)) * ((height - py(i)) / (py(i + 1) - py(i))).coerceIn(0f, 1f)
+                Span(min(at(a), at(b)), max(at(a), at(b))) to at(middle)
+            }.sortedBy { it.second }
+            for (k in 0 until sides.size - 1 step 2) parts.add(Span(sides[k].first.left - wrap.leftPt, max(sides[k].first.right, sides[k + 1].first.right) + wrap.rightPt))
+        }
+        if (parts.isEmpty()) return parts
+        if (!openings) return listOf(Span(parts.minOf { it.left }, parts.maxOf { it.right }))
+        val out = ArrayList<Span>()
+        for (p in parts.sortedBy { it.left }) {
+            val last = out.lastOrNull()
+            if (last != null && p.left <= last.right) out[out.size - 1] = Span(last.left, max(last.right, p.right)) else out.add(p)
+        }
+        return out
+    }
+}
+
 /** An area text stays out of: that of an object, with the distance text keeps from it. In points, on a page or in a cell. */
-internal data class Zone(val left: Float, val top: Float, val right: Float, val bottom: Float, val kind: TextWrap.Kind, val sides: TextWrap.Sides) {
-    fun moved(dx: Float, dy: Float) = copy(left = left + dx, top = top + dy, right = right + dx, bottom = bottom + dy)
+internal data class Zone(val left: Float, val top: Float, val right: Float, val bottom: Float, val kind: TextWrap.Kind, val sides: TextWrap.Sides, val outline: Outline? = null) {
+    fun moved(dx: Float, dy: Float) =
+        copy(left = left + dx, top = top + dy, right = right + dx, bottom = bottom + dy, outline = outline?.let { it.copy(x = it.x + dx, y = it.y + dy) })
+
+    /** What a line from [top] to [bottom] cannot have text in, from left to right. */
+    private fun taken(top: Float, bottom: Float): List<Span> = outline?.taken(top, bottom, openings = kind == TextWrap.Kind.THROUGH) ?: listOf(Span(left, right))
 
     fun crosses(top: Float, bottom: Float) = this.top < bottom - EPS && this.bottom > top + EPS
 
@@ -25,8 +63,15 @@ internal data class Zone(val left: Float, val top: Float, val right: Float, val 
         private const val LEAST = 72f
 
         /** The zone around an object at ([x], [y]). */
-        fun around(x: Float, y: Float, w: Float, h: Float, wrap: TextWrap) =
-            Zone(x - wrap.leftPt, y - wrap.topPt, x + w + wrap.rightPt, y + h + wrap.bottomPt, wrap.kind, wrap.sides)
+        fun around(x: Float, y: Float, w: Float, h: Float, wrap: TextWrap): Zone {
+            val points = wrap.outline?.takeIf { it.size >= 3 && (wrap.kind == TextWrap.Kind.TIGHT || wrap.kind == TextWrap.Kind.THROUGH) }
+                ?: return Zone(x - wrap.leftPt, y - wrap.topPt, x + w + wrap.rightPt, y + h + wrap.bottomPt, wrap.kind, wrap.sides)
+            return Zone(
+                x + points.minOf { it.x } * w - wrap.leftPt, y + points.minOf { it.y } * h - wrap.topPt,
+                x + points.maxOf { it.x } * w + wrap.rightPt, y + points.maxOf { it.y } * h + wrap.bottomPt,
+                wrap.kind, wrap.sides, Outline(x, y, w, h, wrap),
+            )
+        }
 
         /** Where in a column from [left] to [right] there is room for a line from [top] to [bottom]. */
         fun room(zones: List<Zone>, left: Float, right: Float, top: Float, bottom: Float): List<Span> {
@@ -35,17 +80,18 @@ internal data class Zone(val left: Float, val top: Float, val right: Float, val 
             for (z in zones) {
                 if (!z.crosses(top, bottom) || !z.over(left, right)) continue
                 if (z.kind == TextWrap.Kind.TOP_AND_BOTTOM) return emptyList()
+                val taken = z.taken(top, bottom)
+                if (taken.isEmpty()) continue
                 cut = true
                 val before = z.left - left
                 val after = right - z.right
                 val useBefore = z.sides == TextWrap.Sides.BOTH || z.sides == TextWrap.Sides.LEFT || (z.sides == TextWrap.Sides.LARGEST && before >= after)
                 val useAfter = z.sides == TextWrap.Sides.BOTH || z.sides == TextWrap.Sides.RIGHT || (z.sides == TextWrap.Sides.LARGEST && before < after)
-                free = free.flatMap { s ->
-                    listOfNotNull(
-                        Span(s.left, min(s.right, z.left)).takeIf { useBefore && it.width > 0 },
-                        Span(max(s.left, z.right), s.right).takeIf { useAfter && it.width > 0 },
-                    )
-                }
+                val open = ArrayList<Span>()
+                if (useBefore) open.add(Span(left, taken.first().left))
+                if (z.sides == TextWrap.Sides.BOTH) taken.zipWithNext { a, b -> open.add(Span(a.right, b.left)) }
+                if (useAfter) open.add(Span(taken.last().right, right))
+                free = free.flatMap { s -> open.map { Span(max(s.left, it.left), min(s.right, it.right)) }.filter { it.width > 0 } }
             }
             return if (cut) free.filter { it.width >= LEAST } else free
         }
@@ -112,7 +158,10 @@ internal class LinesAround(private val left: Float, private val width: Float) : 
                 room = free.map { Span(it.left - left, it.right - left) }
                 break
             }
-            top = zones.filter { it.crosses(top, top + height) }.minOf { it.bottom }
+            val near = zones.filter { it.crosses(top, top + height) }
+            val end = near.minOf { it.bottom }
+            // Beside an outline there may be room before its end.
+            top = if (near.any { it.outline != null }) min(end, top + STEP) else end
         }
         // A line moved down is told apart from those after it, even with the full width.
         if (room == null && top > start + 0.5f) room = listOf(Span(0f, width))
@@ -125,6 +174,11 @@ internal class LinesAround(private val left: Float, private val width: Float) : 
     }
 
     override fun isMovedDown(line: Int) = gaps.getOrElse(line) { 0f } > 0.5f
+
+    private companion object {
+        /** How far down each time to look for room beside an outline. */
+        const val STEP = 3f
+    }
 
     /** Where each line of [m] is, counted like the place [begin] was given; those before that line are at 0. */
     fun places(m: Para): FloatArray {

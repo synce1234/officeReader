@@ -110,6 +110,7 @@ internal class DocDrawings(
                     wrapText = WRAP_TEXTS.getOrNull(a.flags shr 9 and 0xF) ?: "bothSides",
                     distances = DISTANCES.map { (id, usual) -> node.shape.property(id)?.coerceIn(0, MAX_DISTANCE) ?: usual },
                     order = n.order,
+                    outline = n.shape.wrapOutline,
                 ),
             )
         }

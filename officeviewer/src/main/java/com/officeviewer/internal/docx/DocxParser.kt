@@ -45,6 +45,7 @@ import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
+import com.officeviewer.model.WrapPoint
 
 /** Parses WordprocessingML (DOCX). */
 internal class DocxParser(
@@ -1058,14 +1059,25 @@ internal class DocxParser(
             }
         }
 
+        private fun outline(polygon: XElement): List<WrapPoint>? {
+            val points = polygon.children.filter { it.name == "start" || it.name == "lineTo" }
+            return WrapPoint.outline(points.size) { i -> (points[i].intAttr("x") ?: 0) to (points[i].intAttr("y") ?: 0) }
+        }
+
         private fun textWrap(anchor: XElement): TextWrap? {
             val e = anchor.children.firstOrNull { it.name.startsWith("wrap") && it.name != "wrapNone" } ?: return null
             // The distances said with the way of wrapping go before those of the object.
             fun distance(name: String) = ((e.floatAttr(name) ?: anchor.floatAttr(name) ?: 0f) / EMU_PER_PT).coerceIn(0f, MAX_DISTANCE_PT)
             return TextWrap(
-                if (e.name == "wrapTopAndBottom") TextWrap.Kind.TOP_AND_BOTTOM else TextWrap.Kind.SQUARE,
+                when (e.name) {
+                    "wrapTopAndBottom" -> TextWrap.Kind.TOP_AND_BOTTOM
+                    "wrapTight" -> TextWrap.Kind.TIGHT
+                    "wrapThrough" -> TextWrap.Kind.THROUGH
+                    else -> TextWrap.Kind.SQUARE
+                },
                 TextWrap.sides(e.attr("wrapText")),
                 distance("distL"), distance("distT"), distance("distR"), distance("distB"),
+                e.child("wrapPolygon")?.let(::outline),
             )
         }
 

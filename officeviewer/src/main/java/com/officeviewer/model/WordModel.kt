@@ -228,6 +228,30 @@ sealed interface WordInline {
     }
 }
 
+/** A corner of an outline, in parts of the width and height of the frame; it may be outside of that. */
+data class WrapPoint(val x: Float, val y: Float) {
+    internal companion object {
+        /** What files measure an outline in: this many to the width and to the height. */
+        const val UNITS = 21600
+
+        private const val MOST = 200
+        private const val FARTHEST = 10f
+
+        /** The outline through [count] points in [UNITS]; null when that encloses nothing. Of very many it takes some. */
+        fun outline(count: Int, point: (Int) -> Pair<Int, Int>): List<WrapPoint>? {
+            if (count < 3) return null
+            val step = (count + MOST - 1) / MOST
+            val out = (0 until count step step).map { i ->
+                val (x, y) = point(i)
+                WrapPoint((x.toFloat() / UNITS).coerceIn(-FARTHEST, FARTHEST), (y.toFloat() / UNITS).coerceIn(-FARTHEST, FARTHEST))
+            }
+            val flat = out.maxOf { it.x } - out.minOf { it.x } < 0.001f || out.maxOf { it.y } - out.minOf { it.y } < 0.001f
+            // Files may say the first corner again to close it.
+            return if (flat) null else if (out.size > 3 && out.last() == out.first()) out.dropLast(1) else out
+        }
+    }
+}
+
 /** How text goes around an object, and how far it stays away from it on each side. */
 data class TextWrap(
     val kind: Kind,
@@ -236,8 +260,11 @@ data class TextWrap(
     val topPt: Float = 0f,
     val rightPt: Float = 0f,
     val bottomPt: Float = 0f,
+    /** For [Kind.TIGHT] and [Kind.THROUGH]: the corners of what text goes around; null for the frame. */
+    val outline: List<WrapPoint>? = null,
 ) {
-    enum class Kind { SQUARE, TOP_AND_BOTTOM }
+    /** [TIGHT] and [THROUGH] follow the outline; only [THROUGH] has text in openings of it too. */
+    enum class Kind { SQUARE, TOP_AND_BOTTOM, TIGHT, THROUGH }
 
     /** The sides that text is on; [LARGEST] is the one with more room. */
     enum class Sides { BOTH, LEFT, RIGHT, LARGEST }
@@ -271,13 +298,20 @@ internal class WordPlacement(
     val distances: List<Int>,
     /** What has a higher one is drawn over what has a lower one. */
     val order: Int,
+    val outline: List<WrapPoint>? = null,
 ) {
     enum class Wrap { NONE, TOP_AND_BOTTOM, SQUARE, TIGHT, THROUGH }
 
     fun textWrap(): TextWrap? {
-        if (wrap == Wrap.NONE) return null
+        val kind = when (wrap) {
+            Wrap.NONE -> return null
+            Wrap.TOP_AND_BOTTOM -> TextWrap.Kind.TOP_AND_BOTTOM
+            Wrap.SQUARE -> TextWrap.Kind.SQUARE
+            Wrap.TIGHT -> TextWrap.Kind.TIGHT
+            Wrap.THROUGH -> TextWrap.Kind.THROUGH
+        }
         val (left, top, right, bottom) = distances.map { it / 12700f }
-        return TextWrap(if (wrap == Wrap.TOP_AND_BOTTOM) TextWrap.Kind.TOP_AND_BOTTOM else TextWrap.Kind.SQUARE, TextWrap.sides(wrapText), left, top, right, bottom)
+        return TextWrap(kind, TextWrap.sides(wrapText), left, top, right, bottom, outline)
     }
 }
 

@@ -16,6 +16,7 @@ import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WrapPoint
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -246,6 +247,42 @@ class DocFloatingTest {
             assertEquals("114300", a.attr("distR"))
             assertEquals(listOf("127000", "254000"), listOf("positionH", "positionV").map { a.child(it)!!.child("posOffset")!!.text })
         }
+    }
+
+    /** [points] as a shape keeps them: how many, how much room for them, the size of one, and their places in 21600ths of the frame. */
+    private fun outline(vararg points: Pair<Int, Int>, short: Boolean = false): ByteArray =
+        DocDrawing.shorts(points.size, points.size, if (short) 0xFFF0 else 8) +
+            points.map { (x, y) -> if (short) DocDrawing.shorts(x, y) else DocDrawing.ints(x, y) }.fold(ByteArray(0)) { a, b -> a + b }
+
+    private fun outlined(wrap: Int, saved: ByteArray): DocDrawing {
+        val d = drawing()
+        val s = shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png), 0xC383 to saved.size, complex = saved)
+        return d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags(wrap = wrap)), s)
+    }
+
+    @Test
+    fun outlineTextFollowsIsReadAndConverted() {
+        val points = arrayOf(0 to 0, 10800 to 21600, 21600 to -5400)
+        for ((wrap, kind) in listOf(4 to TextWrap.Kind.TIGHT, 5 to TextWrap.Kind.THROUGH)) for (short in listOf(false, true)) {
+            val d = outlined(wrap, outline(*points, short = short))
+            val new = objects((OfficeReader.read(d.converted()) as WordDocument).blocks).single() as WordInline.Floating
+            for (w in listOf(d.floats().single().wrap!!, new.wrap!!)) {
+                assertEquals(kind, w.kind)
+                assertEquals(listOf(WrapPoint(0f, 0f), WrapPoint(0.5f, 1f), WrapPoint(1f, -0.25f)), w.outline)
+            }
+        }
+    }
+
+    @Test
+    fun damagedOutlineIsTheFrame() {
+        val whole = outline(0 to 0, 0 to 21600, 21600 to 21600)
+        for (bad in listOf(outline(), outline(1 to 1, 5 to 5), outline(0 to 0, 0 to 9, 0 to 21600), whole.copyOf(20), byteArrayOf(-1, -1, -1, -1, 8, 0), byteArrayOf(3))) {
+            val w = outlined(4, bad).floats().single().wrap!!
+            assertEquals(TextWrap.Kind.TIGHT, w.kind)
+            assertNull(w.outline)
+        }
+        val many = outlined(5, outline(*Array(60000) { (it * 7919 % 21600) to (it * 104729 % 21600) })).floats().single().wrap!!
+        assertTrue(many.outline!!.size in 3..500)
     }
 
     @Test

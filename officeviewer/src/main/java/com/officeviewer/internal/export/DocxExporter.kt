@@ -26,6 +26,7 @@ import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordPlacement
 import com.officeviewer.model.WordTable
+import com.officeviewer.model.WrapPoint
 import java.io.File
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -457,15 +458,16 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
     }
 
     private fun wrap(place: WordPlacement): String {
-        // The outline text follows is not read: it follows the frame.
-        val outline = """<wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon>"""
+        fun outline() = (place.outline ?: FRAME).let { it + it.first() }.withIndex().joinToString("", """<wp:wrapPolygon edited="0">""", "</wp:wrapPolygon>") { (i, p) ->
+            """<wp:${if (i == 0) "start" else "lineTo"} x="${(p.x * WrapPoint.UNITS).roundToInt()}" y="${(p.y * WrapPoint.UNITS).roundToInt()}"/>"""
+        }
         val sides = """wrapText="${place.wrapText}""""
         return when (place.wrap) {
             WordPlacement.Wrap.NONE -> "<wp:wrapNone/>"
             WordPlacement.Wrap.TOP_AND_BOTTOM -> "<wp:wrapTopAndBottom/>"
             WordPlacement.Wrap.SQUARE -> "<wp:wrapSquare $sides/>"
-            WordPlacement.Wrap.TIGHT -> "<wp:wrapTight $sides>$outline</wp:wrapTight>"
-            WordPlacement.Wrap.THROUGH -> "<wp:wrapThrough $sides>$outline</wp:wrapThrough>"
+            WordPlacement.Wrap.TIGHT -> "<wp:wrapTight $sides>${outline()}</wp:wrapTight>"
+            WordPlacement.Wrap.THROUGH -> "<wp:wrapThrough $sides>${outline()}</wp:wrapThrough>"
         }
     }
 
@@ -543,6 +545,9 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
     }
 
     companion object {
+        /** The outline of a frame. */
+        private val FRAME = listOf(WrapPoint(0f, 0f), WrapPoint(0f, 1f), WrapPoint(1f, 1f), WrapPoint(1f, 0f))
+
         /** With [macros] the file is a .docm. */
         fun write(doc: WordDocument, target: File, macros: VbaProject? = null) = PackageWriter(target).use { DocxExporter(doc, it, macros).write() }
 

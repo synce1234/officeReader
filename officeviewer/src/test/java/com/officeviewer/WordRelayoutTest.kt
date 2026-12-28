@@ -14,6 +14,7 @@ import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
+import com.officeviewer.model.WrapPoint
 import com.officeviewer.ui.word.LineRoom
 import com.officeviewer.ui.word.Page
 import com.officeviewer.ui.word.Para
@@ -76,7 +77,7 @@ class WordRelayoutTest {
         null, rnd.nextInt(20, 400).toFloat(), rnd.nextInt(10, 390).toFloat(), rnd.nextInt(-50, 400).toFloat(), rnd.nextInt(-80, 200).toFloat(),
         listOf("page", "margin", "column").random(rnd), listOf("page", "margin", "paragraph", "paragraph").random(rnd),
         listOf(null, "left", "center", "right").random(rnd), listOf(null, null, "top", "bottom").random(rnd), rnd.nextBoolean(),
-        wrap = if (rnd.nextInt(6) == 0) null else TextWrap(TextWrap.Kind.entries.random(rnd), TextWrap.Sides.entries.random(rnd), 9f, 0f, 9f, rnd.nextInt(9).toFloat()),
+        wrap = if (rnd.nextInt(6) == 0) null else TextWrap(TextWrap.Kind.entries.random(rnd), TextWrap.Sides.entries.random(rnd), 9f, 0f, 9f, rnd.nextInt(9).toFloat(), outline = if (rnd.nextBoolean()) null else List(rnd.nextInt(3, 9)) { WrapPoint(rnd.nextFloat(), rnd.nextFloat() * 1.2f) }),
     )
 
     private val small = PageSetup(widthPt = 594f, heightPt = 400f)
@@ -151,6 +152,29 @@ class WordRelayoutTest {
         // The second paragraph has its first line above the picture, and the others below it.
         val below = tops(page(square(60f, TextWrap.Kind.TOP_AND_BOTTOM)))
         assertEquals(listOf(0f, 48f, 160f, 196f), below.take(4).map { it - below[0] })
+    }
+
+    /** Where the second paragraph starts, after one of 36 characters beside an object of 360 by 96 points. */
+    private fun second(wrap: TextWrap): Float {
+        val f = WordInline.Floating(null, 360f, 96f, 0f, 0f, "column", "margin", null, null, false, wrap = wrap)
+        val pages = WordLayoutEngine(measurer).layout(doc(List(2) { i -> WordParagraph(listOf(text("chữ ".repeat(9))) + listOfNotNull(f.takeIf { i == 0 }), ParagraphProps(), source = i) }))
+        return pages[0].ops.filterIsInstance<RectOp>().let { it[1].y - it[0].y }
+    }
+
+    @Test
+    fun linesFollowTheOutlineOfAnObject() {
+        fun points(vararg p: Float) = p.toList().chunked(2) { (x, y) -> WrapPoint(x, y) }
+        // Beside the frame there is room for two characters in each of eight lines.
+        assertEquals(132f, second(TextWrap(TextWrap.Kind.TIGHT)))
+        // An L leaves room for six beside its upper half.
+        val l = points(0f, 0f, 0.5f, 0f, 0.5f, 0.5f, 1f, 0.5f, 1f, 1f, 0f, 1f)
+        assertEquals(108f, second(TextWrap(TextWrap.Kind.TIGHT, outline = l)))
+        // A U has room for four in it, that only text going through it uses.
+        val u = points(0f, 0f, 0.25f, 0f, 0.25f, 0.5f, 0.75f, 0.5f, 0.75f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
+        assertEquals(132f, second(TextWrap(TextWrap.Kind.TIGHT, outline = u)))
+        assertEquals(108f, second(TextWrap(TextWrap.Kind.THROUGH, outline = u)))
+        // A band at the foot, that sticks out of the frame: six lines above it, of which four are used.
+        assertEquals(48f, second(TextWrap(TextWrap.Kind.TIGHT, outline = points(0f, 0.75f, 1.5f, 0.75f, 1.5f, 1f, 0f, 1f))))
     }
 
     @Test
