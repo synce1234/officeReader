@@ -908,7 +908,7 @@ internal class FormulaParser private constructor(
             "FALSE" -> return Formula.Constant(false)
         }
         found.names = true
-        val text = scope.name(word, on) ?: return scope.table(word)?.let { part(it, TablePart(emptySet(), null, null)) } ?: if (typed) Formula.Constant(FormulaError.NAME) else Formula.Unknown
+        val text = scope.name(word, on) ?: return scope.table(word)?.let { part(it, TablePart(emptySet(), null, null)) } ?: if (typed && !FormulaFunctions.knows(word.uppercase())) Formula.Constant(FormulaError.NAME) else Formula.Unknown
         val at = if (on >= 0) on else sheet
         val same = found.reading.lastOrNull { it.sheet == at && it.name.equals(word, ignoreCase = true) }
         if (same != null) return if (found.lambdas > same.lambdas) same.itself else throw Unreadable()

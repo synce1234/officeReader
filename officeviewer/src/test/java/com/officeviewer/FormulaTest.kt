@@ -749,6 +749,64 @@ class FormulaTest {
         assertFalse("<f" in part(save(state), "xl/worksheets/sheet0.xml"))
     }
 
+    @Test
+    fun lambdaIsCalledForEachValue() {
+        // The sample data of Microsoft's pages is 1 to 6 in A1:C2.
+        val state = open(
+            book(
+                TestSheet(
+                    "S", false, "A1" to "1", "B1" to "2", "C1" to "3", "A2" to "4", "B2" to "5", "C2" to "6",
+                    "E1" to "Large", "F1" to "Red", "E2" to "Large", "F2" to "Blue", "E3" to "Small", "F3" to "Red", "G1" to "a", "H1" to "b", "G2" to "c", "H2" to "d", "J3" to "7",
+                ),
+                names = lambdaNames,
+            ),
+        )
+        fun all(formula: String): String {
+            state.set("A20", "=$formula")
+            return state.all("A20").also { state.set("A20", "") }
+        }
+        val wrong = listOf(
+            // Microsoft's examples
+            "MAP(A1:C2, LAMBDA(a, IF(a>4,a*a,a)))" to "1,2,3;4,25,36", "REDUCE(, A1:C2, LAMBDA(a,b,a+b^2))" to "91", "REDUCE(1,A1:C2,LAMBDA(a,b,IF(b>4,a*b,a)))" to "30",
+            "REDUCE(0,A1:C2,LAMBDA(a,n,IF(ISEVEN(n),1+a, a)))" to "3", "SCAN(1, A1:C2, LAMBDA(a,b,a*b))" to "1,2,6;24,120,720", "SCAN(\"\",G1:H2,LAMBDA(a,b,a&b))" to "a,ab;abc,abcd",
+            "BYROW(A1:C2, LAMBDA(array, MAX(array)))" to "3;6", "BYROW(A1:C2, LAMBDA(array, SUMSQ(array)))" to "14;77", "BYCOL(A1:C2, LAMBDA(array, MAX(array)))" to "4,5,6",
+            "BYCOL(A1:C2,LAMBDA(array,SUMSQ(array)))" to "17,29,45", "MAKEARRAY(3,3,LAMBDA(r,c,r*c))" to "1,2,3;2,4,6;3,6,9",
+            "FILTER(E1:F3,MAP(E1:E3,F1:F3,LAMBDA(s,c,AND(s=\"Large\",c=\"Red\"))))" to "Large,Red",
+            // A first value left out, blank or an error
+            "SCAN(,A1:C1,LAMBDA(a,b,a+b))" to "1,3,6", "REDUCE(10,A1:C2,LAMBDA(a,b,a+b))" to "31", "REDUCE(I1,A1:C1,LAMBDA(a,b,a+b))" to "6", "REDUCE(1/0,A1:C1,LAMBDA(a,b,b))" to "3",
+            // Of several arrays the shorter ones have no more values
+            "MAP(A1:C1,A2:B2,LAMBDA(a,b,a+b))" to "5,7,#N/A", "MAP({1,2;3,4},LAMBDA(x,x+0.5))" to "1.5,2.5;3.5,4.5", "MAP(5,LAMBDA(x,x+1))" to "6",
+            // What is given stays a reference, a blank cell blank
+            "MAP(A1:C2,LAMBDA(x,ROW(x)*10+COLUMN(x)))" to "11,12,13;21,22,23", "BYROW(A1:C2,LAMBDA(x,SUM(INDEX(x,1):INDEX(x,2))))" to "3;9", "MAP(A1:A3,LAMBDA(x,ISBLANK(x)))" to "FALSE;FALSE;TRUE",
+            "BYROW(A1:C2*2,LAMBDA(x,SUM(x)))" to "12;30",
+            // Named LAMBDAs, and LAMBDAs that call for more
+            "MAP(A1:C1,Fact2)" to "1,2,6", "LET(f,LAMBDA(x,x*3),MAP(A1:C1,f))" to "3,6,9", "MAP(A1:B1,LAMBDA(x,SUM(MAP(A2:C2,LAMBDA(y,x*y)))))" to "15,30", "SUM(MAP(A1:C2,LAMBDA(x,x)))" to "21",
+            "REDUCE(0,A1:C1,LAMBDA(a,b,A1:C1+a))" to "3,6,9",
+            // Errors
+            "MAP(A1:C2,LAMBDA(a,b,a))" to "#VALUE!", "MAP(A1:C2,5)" to "#VALUE!", "BYROW(A1:C2,A1)" to "#VALUE!", "MAKEARRAY(0,1,LAMBDA(r,c,1))" to "#VALUE!", "MAKEARRAY(\"x\",1,LAMBDA(r,c,1))" to "#VALUE!",
+            "MAKEARRAY(2,2,LAMBDA(r,1))" to "#VALUE!", "BYROW(A1:C2,LAMBDA(x,x))" to "#CALC!;#CALC!", "BYCOL(A1:C2,LAMBDA(x,x*2))" to "#CALC!,#CALC!,#CALC!", "MAP(A1:B1,LAMBDA(x,A1:C1))" to "#CALC!,#CALC!",
+            "MAP(A1:B1,LAMBDA(x,LAMBDA(y,y)))" to "#CALC!,#CALC!", "SCAN(0,A1:B1,LAMBDA(a,b,A1:C1))" to "#CALC!,#CALC!", "MAP(A1:C1,LAMBDA(x,1/(x-2)))" to "-1,#DIV/0!,1",
+        ).mapNotNull { (formula, text) -> all(formula).let { if (it == text) null else "$formula: $it, not $text" } }
+        assertEquals("", wrong.joinToString("\n"))
+
+        state.set("A10", "=BYROW(A1:C2,LAMBDA(x,SUM(x)))")
+        state.set("B1", "12")
+        assertEquals("16;15", state.all("A10"))
+        // Too many calls: no value is made up, and it does not take long.
+        val start = System.nanoTime()
+        state.set("L1", "=REDUCE(0,A:J,LAMBDA(a,b,a+b))")
+        state.set("L2", "=MAKEARRAY(1000,1000,LAMBDA(r,c,r))")
+        assertEquals(listOf("=REDUCE(0,A:J,LAMBDA(a,b,a+b))", "=MAKEARRAY(1000,1000,LAMBDA(r,c,r))"), listOf("L1", "L2").map { state.show(it) })
+        state.set("L3", "=SUM(MAKEARRAY(400,500,LAMBDA(r,c,1)))")
+        assertEquals("200000", state.show("L3"))
+        assertTrue((System.nanoTime() - start) / 1e9 < 10)
+
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "A10"), "ref=\"A10:A11\"" in cellXml(saved, 0, "A10") && ">_xlfn.BYROW(A1:C2,_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x)))<" in cellXml(saved, 0, "A10"))
+        assertEquals("16;15", open(saved).all("A10"))
+        saved.copyTo(File(File("build/formula").apply { mkdirs() }, "map.xlsx"), overwrite = true)
+    }
+
     // ------------------------------------------------------------------ arrays
 
     /** As Excel writes it, but with another kind of metadata first: formulas that spill have cm="2". */
