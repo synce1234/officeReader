@@ -71,7 +71,7 @@ internal object FormulaFunctions {
     /** Excel's other functions, to tell them from words that are none. */
     val NOT_SUPPORTED: Set<String> = (
         "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS " +
-            "LAMBDA MAP REDUCE SCAN BYROW BYCOL MAKEARRAY XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
+            "MAP REDUCE SCAN BYROW BYCOL MAKEARRAY XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
             "FORECAST FORECAST.LINEAR SLOPE INTERCEPT CORREL RSQ PEARSON COVAR COVARIANCE.P COVARIANCE.S PERCENTILE PERCENTILE.INC PERCENTILE.EXC " +
             "QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTRANK MODE MODE.SNGL MODE.MULT AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA AVEDEV DEVSQ " +
             "GEOMEAN HARMEAN TRIMMEAN KURT SKEW RANK.AVG NORMDIST NORMINV NORMSDIST NORMSINV NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV " +
@@ -86,8 +86,11 @@ internal object FormulaFunctions {
             "BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN"
         ).split(' ').toHashSet()
 
-    /** Whether Excel has a function of that name; LET is no function here but a part of how formulas are written. */
-    fun knows(name: String) = name in ARGUMENTS || name in NOT_SUPPORTED || name == "LET"
+    /** These are no functions here but a part of how formulas are written. */
+    private val WRITTEN = setOf("LET", "LAMBDA", "ISOMITTED")
+
+    /** Whether Excel has a function of that name. */
+    fun knows(name: String) = name in ARGUMENTS || name in NOT_SUPPORTED || name in WRITTEN
 
     /** Whether a function works with single values only, and so with each of an array's. */
     fun takesSingles(name: String) = name in SINGLE || name in TESTS
@@ -114,6 +117,7 @@ internal object FormulaFunctions {
                 }
             }
             in TESTS -> Values.each(listOf(args[0].eval(at)), at) { (v) ->
+                if (v is Formula.Function) throw NoValue()
                 when (name) {
                     "ISBLANK" -> v == null
                     "ISNUMBER" -> v is Double
@@ -313,7 +317,11 @@ internal object FormulaFunctions {
             val t = s(0)
             val old = s(1)
             if (old.isEmpty()) return t
-            if (v.size < 4) return t.replace(old, s(2))
+            if (v.size < 4) {
+                val many = generateSequence(t.indexOf(old)) { t.indexOf(old, it + old.length) }.takeWhile { it >= 0 }.count()
+                if (t.length + many.toLong() * (s(2).length - old.length) > Formula.MAX_TEXT) throw Fail(VALUE)
+                return t.replace(old, s(2))
+            }
             val nth = count(3).also { if (it < 1) throw Fail(VALUE) }
             var i = -1
             repeat(nth) {
@@ -327,7 +335,10 @@ internal object FormulaFunctions {
     // ------------------------------------------------------------------ functions of ranges, and those that choose
 
     private class Other(private val args: List<Formula.Node>, private val at: FormulaPlace) {
-        private fun raw(i: Int): Any? = args[i].eval(at)
+        private fun raw(i: Int): Any? = chosen(i).also { if (it is Formula.Function) throw NoValue() }
+
+        /** What a function that chooses among its arguments gives, which may be a LAMBDA too. */
+        private fun chosen(i: Int): Any? = args[i].eval(at)
         private fun v(i: Int): Any? = Values.checked(Values.scalar(raw(i), at))
         private fun n(i: Int) = Values.number(v(i))
         private fun n(i: Int, default: Double) = if (omitted(i)) default else n(i)
@@ -363,21 +374,21 @@ internal object FormulaFunctions {
                 if (at.arrays && test is Grid && (test.rows > 1 || test.cols > 1)) {
                     Values.each(listOf(test, if (args.size > 1) raw(1) else true, if (args.size > 2) raw(2) else false), at) { (c, a, b) -> if (Values.truth(c)) a else b }
                 } else if (Values.truth(Values.scalar(test, at))) {
-                    if (args.size > 1) raw(1) else true
+                    if (args.size > 1) chosen(1) else true
                 } else {
-                    if (args.size > 2) raw(2) else false
+                    if (args.size > 2) chosen(2) else false
                 }
             }
             "IFS" -> {
                 val hit = (0 until args.size - 1 step 2).firstOrNull { Values.truth(v(it)) }
-                if (hit == null) NA else raw(hit + 1)
+                if (hit == null) NA else chosen(hit + 1)
             }
             "SWITCH" -> {
                 val x = v(0)
                 val hit = (1 until args.size - 1 step 2).firstOrNull { i -> v(i).let { (it == null || x == null || it.javaClass == x.javaClass) && Values.compare(x, it) == 0 } }
-                if (hit != null) raw(hit + 1) else if (args.size % 2 == 0) raw(args.size - 1) else NA
+                if (hit != null) chosen(hit + 1) else if (args.size % 2 == 0) chosen(args.size - 1) else NA
             }
-            "CHOOSE" -> n(0).let { if (it < 1 || it >= args.size) VALUE else raw(it.toInt()) }
+            "CHOOSE" -> n(0).let { if (it < 1 || it >= args.size) VALUE else chosen(it.toInt()) }
             "AND", "OR", "XOR" -> {
                 var trues = 0
                 var count = 0
@@ -484,7 +495,7 @@ internal object FormulaFunctions {
             "ROWS" -> grid(0).rows.toDouble()
             "COLUMNS" -> grid(0).cols.toDouble()
 
-            "CONCATENATE" -> args.indices.joinToString("") { Values.text(v(it)) }
+            "CONCATENATE" -> args.indices.joinToString("") { Values.text(v(it)) }.also { if (it.length > Formula.MAX_TEXT) throw Fail(VALUE) }
             "CONCAT" -> buildString { values { x, _ -> append(Values.text(x)) } }.also { if (it.length > 32_767) throw Fail(VALUE) }
             "TEXTJOIN" -> {
                 val by = Values.text(v(0))

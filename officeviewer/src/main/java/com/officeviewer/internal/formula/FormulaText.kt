@@ -134,11 +134,12 @@ internal object FormulaText {
     fun mapTables(formula: String, change: (table: String?, inner: String) -> String?): String {
         if ('[' !in formula) return formula
         val out = StringBuilder(formula.length + 8)
+        val parameters = optionals(formula)
         var i = 0
         while (i < formula.length) {
             val c = formula[i]
             var e = i + 1
-            if (c == '"' || c == '\'') e = quoteEnd(formula, i) else if (c == '[' || isWordChar(c)) {
+            if (c == '"' || c == '\'') e = quoteEnd(formula, i) else if (i in parameters) e = bracketEnd(formula, i) else if (c == '[' || isWordChar(c)) {
                 var open = i
                 while (open < formula.length && isWordChar(formula[open])) open++
                 e = open
@@ -258,7 +259,7 @@ internal object FormulaText {
             "NUMBERVALUE UNICHAR UNICODE FORMULATEXT ISFORMULA SHEET SHEETS NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV T.DIST T.INV " +
             "T.TEST CHISQ.TEST F.TEST Z.TEST BINOM.DIST POISSON.DIST EXPON.DIST CONFIDENCE.NORM CONFIDENCE.T COVARIANCE.P COVARIANCE.S " +
             "PDURATION RRI ARABIC BASE DECIMAL COMBINA PERMUTATIONA SEC CSC COT ENCODEURL WEBSERVICE FILTERXML " +
-            "LET UNIQUE SEQUENCE SORTBY RANDARRAY TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL"
+            "LET LAMBDA ISOMITTED MAP REDUCE SCAN BYROW BYCOL MAKEARRAY UNIQUE SEQUENCE SORTBY RANDARRAY TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL"
         ).split(' ').toHashSet()
     private const val PREFIX = "_xlfn."
 
@@ -277,59 +278,114 @@ internal object FormulaText {
             if (it.startsWith(SHEET_PREFIX, ignoreCase = true) && it.substring(SHEET_PREFIX.length).uppercase() in SHEET_ONLY) it.substring(SHEET_PREFIX.length)
             else if (it.startsWith(PREFIX, ignoreCase = true) && it.substring(PREFIX.length).uppercase() in NEWER) it.substring(PREFIX.length) else it
         }
-        if (!plain.contains(VARIABLE, ignoreCase = true)) return plain
+        if (!plain.contains(VARIABLE, ignoreCase = true) && !plain.contains(OPTIONAL, ignoreCase = true)) return plain
         val out = StringBuilder(plain.length)
-        walk(plain, { from, to -> out.append(plain, from, to) }) { from, to, _ -> out.append(variableName(plain.substring(from, to))) }
-        // LAMBDA's names, or two with a colon between that look like columns, would not be known again.
+        walk(plain, { from, to -> out.append(plain, from, to) }) { from, to, _ ->
+            val word = plain.substring(from, to)
+            out.append(if (isOptional(word)) "[${variableName(word)}]" else variableName(word))
+        }
+        // Two names with a colon between that look like columns would not be known again.
         return out.toString().takeIf { variables(it).equals(plain, ignoreCase = true) } ?: plain
     }
 
-    // ------------------------------------------------------------------ the names of LET
+    // ------------------------------------------------------------------ the names of LET and LAMBDA
 
-    /** Files have this before each name that LET gives. */
+    /** Files have this before each name that LET or LAMBDA gives. */
     private const val VARIABLE = "_xlpm."
+
+    /** And this where LAMBDA says that a parameter may be left out, which people write as `[x]`. */
+    private const val OPTIONAL = "_xlop."
     private val VARIABLE_NAME = Regex("""[\p{L}_\\][\p{L}\p{N}_.\\?]{0,254}""")
     private val LIKE_R1C1 = Regex("""R\d*(C\d*)?|C\d*|TRUE|FALSE""", RegexOption.IGNORE_CASE)
 
-    fun variableName(word: String) = if (word.startsWith(VARIABLE, ignoreCase = true)) word.substring(VARIABLE.length) else word
+    fun variableName(word: String) = if (word.startsWith(VARIABLE, ignoreCase = true) || isOptional(word)) word.substring(VARIABLE.length) else word
+
+    fun isOptional(word: String) = word.startsWith(OPTIONAL, ignoreCase = true)
+
+    /** Whether LAMBDA may give [name]: Microsoft's examples have r and c, which LET does not take. */
+    fun isParameter(name: String) = '.' !in name && (isVariable(name) || name.equals("r", ignoreCase = true) || name.equals("c", ignoreCase = true))
+
+    /** Where in [s] the parameters of LAMBDAs are that are written as `[x]`. Anywhere else such a thing is a column of a table. */
+    private fun optionals(s: String): Set<Int> {
+        if (!s.contains("LAMBDA(", ignoreCase = true)) return emptySet()
+        val out = HashSet<Int>()
+        val open = ArrayList<Boolean>()
+        var lambda = false
+        var first = false
+        walk(s, { from, to ->
+            when (val c = s[from]) {
+                '(' -> open.add(lambda)
+                ')' -> if (open.isNotEmpty()) open.removeAt(open.size - 1)
+                '[' -> if (first && open.lastOrNull() == true && after(s, to) == ',') out.add(from)
+                else -> if (c.isWhitespace()) return@walk
+            }
+            first = s[from] == '(' || s[from] == ','
+            lambda = false
+        }) { from, to, kind ->
+            first = false
+            lambda = kind == Kind.FUNCTION && isFunction(s.substring(from, to), "LAMBDA")
+        }
+        return out
+    }
+
+    /** The next character of [s] from [i] on that is no space. */
+    private fun after(s: String, i: Int): Char? = (i until s.length).firstOrNull { !s[it].isWhitespace() }?.let { s[it] }
+
+    private fun isFunction(word: String, name: String) = word.equals(name, ignoreCase = true) || word.equals(PREFIX + name, ignoreCase = true)
 
     /** Whether LET may give [name]: not if it looks like a cell. */
     fun isVariable(name: String) = VARIABLE_NAME.matches(name) && !LIKE_R1C1.matches(name) && part(name).let { it == null || it.row < 0 }
 
-    /** What is between two brackets, up to the place reached; [let] if it is what a LET is given. */
-    private class Inside(val let: Boolean) {
+    private enum class Giver { LET, LAMBDA }
+
+    /** What is between two brackets, up to the place reached; [giver] is the function before them, if it is one that gives names. */
+    private class Inside(val giver: Giver?) {
         var argument = 0
         var empty = true
 
         /** The name whose value is next. */
         var next: String? = null
         val names = ArrayList<String>()
+
+        /** Whether a name may be here: every other argument of a LET, all but the last of a LAMBDA. */
+        val takesName: Boolean get() = empty && (giver == Giver.LAMBDA || giver == Giver.LET && argument % 2 == 0)
+        val whole: Boolean get() = !empty && (giver != Giver.LET || (argument >= 2 && argument % 2 == 0))
+        fun mayGive(name: String) = (if (giver == Giver.LAMBDA) isParameter(name) else isVariable(name)) && names.none { it.equals(name, ignoreCase = true) }
     }
 
-    /** [formula] with the prefix of files before the names that LET gives, or null if Excel would not take one of its LETs. */
+    /** [formula] with the prefix of files before the names that LET and LAMBDA give, or null if Excel would not take one of those. */
     fun variables(formula: String): String? {
-        if (!formula.contains("LET(", ignoreCase = true)) return formula
+        if (!formula.contains("LET(", ignoreCase = true) && !formula.contains("LAMBDA(", ignoreCase = true)) return formula
+        val optionals = optionals(formula)
         val out = StringBuilder(formula.length + 32)
         val open = ArrayList<Inside>()
         var ok = true
-        var let = false
+        var giver: Giver? = null
         var onSheet = false
         walk(formula, { from, to ->
-            out.append(formula, from, to)
             val top = open.lastOrNull()
+            if (from in optionals) {
+                val name = formula.substring(from + 1, to - 1).trim()
+                if (top == null || !top.mayGive(name)) ok = false
+                top?.next = name
+                top?.empty = false
+                out.append(OPTIONAL).append(name)
+                return@walk
+            }
+            out.append(formula, from, to)
             when (val c = if (to - from == 1) formula[from] else '"') {
                 '(', '{' -> {
                     top?.empty = false
-                    open.add(Inside(c == '(' && let))
+                    open.add(Inside(if (c == '(') giver else null))
                 }
                 ')', '}' -> if (top != null) {
-                    if (top.let && (top.argument < 2 || top.argument % 2 != 0 || top.empty)) ok = false
+                    if (top.giver != null && !top.whole) ok = false
                     open.removeAt(open.size - 1)
                 }
                 ',' -> if (top != null) {
                     val name = top.next
-                    if (top.let && name == null) ok = false
-                    if (top.argument % 2 != 0 && name != null) {
+                    if (top.giver != null && name == null) ok = false
+                    if ((top.giver == Giver.LAMBDA || top.argument % 2 != 0) && name != null) {
                         top.names.add(name)
                         top.next = null
                     }
@@ -338,25 +394,23 @@ internal object FormulaText {
                 }
                 else -> if (!c.isWhitespace()) top?.empty = false
             }
-            let = false
+            giver = null
             onSheet = false
         }) { from, to, kind ->
             val word = formula.substring(from, to)
             val name = variableName(word)
             val top = open.lastOrNull()
-            var after = to
-            while (after < formula.length && formula[after].isWhitespace()) after++
-            if (top != null && top.let && top.argument % 2 == 0 && top.empty && formula.getOrNull(after) == ',') {
-                if (!isVariable(name) || top.names.any { it.equals(name, ignoreCase = true) }) ok = false
+            if (top != null && top.takesName && after(formula, to) == ',') {
+                if (!top.mayGive(name)) ok = false
                 top.next = name
-                out.append(VARIABLE).append(name)
+                out.append(if (isOptional(word)) OPTIONAL else VARIABLE).append(name)
             } else {
                 val free = kind == Kind.OTHER && formula.getOrNull(to) != '[' || kind == Kind.FUNCTION && !FormulaFunctions.knows(name.uppercase())
                 val known = if (!free || onSheet) null else open.asReversed().firstNotNullOfOrNull { o -> o.names.firstOrNull { it.equals(name, ignoreCase = true) } }
                 if (known != null) out.append(VARIABLE).append(known) else out.append(word)
             }
             top?.empty = false
-            let = kind == Kind.FUNCTION && (word.equals("LET", ignoreCase = true) || word.equals(PREFIX + "LET", ignoreCase = true))
+            giver = if (kind != Kind.FUNCTION) null else Giver.entries.firstOrNull { isFunction(word, it.name) }
             onSheet = kind == Kind.SHEET
         }
         return if (ok) out.toString() else null

@@ -160,7 +160,10 @@ internal class ArrayShape {
     /** Set when something that works with single values is given more. */
     private var spreads = false
 
-    fun needsArray(root: Formula.Node): Boolean = many(root) || spreads
+    /** Set when a LAMBDA is called: what it gives is only known when it is worked out. */
+    private var calls = false
+
+    fun needsArray(root: Formula.Node): Boolean = many(root) || spreads || calls
 
     /** For each variable of a LET, whether it has more than one value. */
     private val variables = HashMap<Formula.Variable, Boolean>()
@@ -186,8 +189,9 @@ internal class ArrayShape {
         is Formula.Unary -> spread(many(n.x))
         is Formula.Binary -> spread(many(n.a) or many(n.b))
         is Formula.Call -> call(n.name, n.args)
+        is Formula.Invoke, is Formula.Lambda, is Formula.Itself -> true.also { calls = true }
         is Formula.Let -> {
-            for (v in n.variables) variables[v] = many(v.value)
+            for (v in n.variables) variables[v] = many(v.value!!)
             many(n.body)
         }
         is Formula.Variable -> variables[n] == true

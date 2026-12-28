@@ -24,6 +24,9 @@ internal class Fail(val error: FormulaError) : RuntimeException(null, null, fals
 /** Ends the work on a whole formula: its value cannot be known here, such as for a function not supported. */
 internal class NoValue : RuntimeException(null, null, false, false)
 
+/** Ends the work on a whole formula whose LAMBDAs call each other without an end. */
+internal class TooDeep : RuntimeException(null, null, false, false)
+
 /** Puts off a formula that turns out to read cells not worked out yet; see [FormulaGraph.settle]. */
 internal class NotYet : RuntimeException(null, null, false, false)
 
@@ -58,8 +61,28 @@ internal class FormulaRun(
 
 /** Where a formula is worked out. With [arrays], operators and functions take whole ranges, cell by cell. */
 internal class FormulaPlace(val run: FormulaRun, val sheet: Int, val row: Int, val col: Int, var arrays: Boolean) {
-    /** What the variables of each LET at work stand for. */
-    val variables = HashMap<Formula.Variable, Formula.Slot>()
+    /** What the names given by the LETs and LAMBDAs around the place at work stand for. */
+    var frame: Frame? = null
+
+    /** How many LAMBDAs are at work inside each other, and how many have been called in all. */
+    var depth = 0
+    var calls = 0
+
+    /** A name with what it stands for, and the names around it. */
+    class Frame(val name: Formula.Variable, val slot: Formula.Slot, val outer: Frame?)
+
+    fun find(name: Formula.Variable): Formula.Slot = generateSequence(frame) { it.outer }.first { it.name === name }.slot
+
+    /** Does [work] where the names of [inside] are known. */
+    inline fun <T> within(inside: Frame?, work: () -> T): T {
+        val before = frame
+        frame = inside
+        try {
+            return work()
+        } finally {
+            frame = before
+        }
+    }
 }
 
 /** Values in rows and columns. Those past [usedRows] and [usedCols] are blank. */
@@ -120,24 +143,34 @@ internal class Formula(
 
     /** The value: Double, String, Boolean or [FormulaError]. Throws [NoValue] when it cannot be worked out. */
     fun eval(run: FormulaRun, sheet: Int, row: Int, col: Int, array: Boolean): Any {
-        val place = FormulaPlace(run, sheet, row, col, array)
-        val v = try {
-            Values.scalar(root.eval(place), place)
+        return result(work(run, sheet, row, col, array) { Values.scalar(root.eval(it), it) })
+    }
+
+    private fun work(run: FormulaRun, sheet: Int, row: Int, col: Int, array: Boolean, work: (FormulaPlace) -> Any?): Any? {
+        fun once() = try {
+            work(FormulaPlace(run, sheet, row, col, array))
         } catch (e: Fail) {
             e.error
+        } catch (_: TooDeep) {
+            FormulaError.NUM
         }
-        return result(v)
+        return try {
+            once()
+        } catch (_: StackOverflowError) {
+            // A LAMBDA that calls itself takes more room than most threads have.
+            var out: Result<Any?>? = null
+            Thread(null, { out = runCatching { once() } }, "formula", STACK).apply {
+                start()
+                join()
+            }
+            out!!.getOrThrow()
+        }
     }
 
     /** All its values, as a [Grid], or the only one. */
     fun evalArray(run: FormulaRun, sheet: Int, row: Int, col: Int): Any {
-        val place = FormulaPlace(run, sheet, row, col, true)
-        val v = try {
-            root.eval(place)
-        } catch (e: Fail) {
-            e.error
-        }
-        return if (v is Grid && (v.rows > 1 || v.cols > 1)) v else result(Values.scalar(v, place))
+        val v = work(run, sheet, row, col, true) { root.eval(it) }
+        return if (v !is Grid) result(v) else if (v.rows > 1 || v.cols > 1) v else result(v.get(0, 0))
     }
 
     abstract class Node {
@@ -194,7 +227,7 @@ internal class Formula(
 
         private fun apply(x: Any?, y: Any?): Any {
             when (op) {
-                "&" -> return Values.text(x) + Values.text(y)
+                "&" -> return (Values.text(x) + Values.text(y)).also { if (it.length > MAX_TEXT) throw Fail(FormulaError.VALUE) }
                 "=" -> return Values.compare(x, y) == 0
                 "<>" -> return Values.compare(x, y) != 0
                 "<" -> return Values.compare(x, y) < 0
@@ -225,37 +258,106 @@ internal class Formula(
         }
     }
 
-    /** A name that LET gives to [value]. References and constants need none: they stand wherever their name does. */
-    class Variable(val value: Node) : Node() {
-        override fun eval(at: FormulaPlace): Any? = at.variables.getValue(this).get(value, at)
+    /**
+     * A name that LET gives to [value], or that LAMBDA gives to what it is called with. References and constants
+     * that LET names need none: they stand wherever their name does.
+     */
+    class Variable(val value: Node?) : Node() {
+        override fun eval(at: FormulaPlace): Any? = at.find(this).get(at)
     }
 
-    /** The value of a variable, worked out when it is first needed and only then; [arrays] is as it was at its LET. */
-    class Slot(private val arrays: Boolean) {
-        private var known = false
-        private var value: Any? = null
+    /** What a [Variable] stands for: a value, or [node], worked out as at [from] when it is first needed and only then. */
+    class Slot private constructor(private var node: Node?, private var value: Any?, from: FormulaPlace?, val omitted: Boolean) {
+        private val arrays = from?.arrays == true
+        private val frame = from?.frame
 
-        fun get(node: Node, at: FormulaPlace): Any? {
-            if (known) return value
+        constructor(node: Node, from: FormulaPlace) : this(node, null, from, false)
+        constructor(value: Any?) : this(null, value, null, false)
+
+        fun get(at: FormulaPlace): Any? {
+            val n = node ?: return value
             val before = at.arrays
             at.arrays = arrays
             try {
-                value = node.eval(at)
+                value = at.within(frame) { n.eval(at) }
             } catch (e: Fail) {
                 value = e.error
             } finally {
                 at.arrays = before
             }
-            known = true
+            node = null
             return value
+        }
+
+        companion object {
+            /** For a parameter that nothing was given for. */
+            val OMITTED = Slot(null, null, null, true)
         }
     }
 
     class Let(val variables: List<Variable>, val body: Node) : Node() {
-        override fun eval(at: FormulaPlace): Any? {
-            for (v in variables) at.variables[v] = Slot(at.arrays)
-            return body.eval(at)
+        override fun eval(at: FormulaPlace): Any? = at.within(at.frame) {
+            for (v in variables) at.frame = FormulaPlace.Frame(v, Slot(v.value!!, at), at.frame)
+            body.eval(at)
         }
+    }
+
+    /** LAMBDA(x,y,x+y), of whose parameters the first [required] have to be given. */
+    class Lambda(val parameters: List<Variable>, val required: Int, val body: Node) : Node() {
+        override fun eval(at: FormulaPlace): Any = Function(this, at.frame)
+    }
+
+    /** The value of a LAMBDA, which knows the names there were around it. */
+    class Function(private val lambda: Lambda, private val frame: FormulaPlace.Frame?) {
+        fun takes(count: Int) = count in lambda.required..lambda.parameters.size
+
+        fun call(args: List<Slot>, at: FormulaPlace): Any? {
+            if (!takes(args.size)) throw Fail(FormulaError.VALUE)
+            if (++at.calls > MAX_CALLS) throw NoValue()
+            if (at.depth >= MAX_CALLS_DEEP) throw TooDeep()
+            at.depth++
+            try {
+                return at.within(frame) {
+                    lambda.parameters.forEachIndexed { i, p -> at.frame = FormulaPlace.Frame(p, args.getOrNull(i) ?: Slot.OMITTED, at.frame) }
+                    lambda.body.eval(at)
+                }
+            } finally {
+                at.depth--
+            }
+        }
+    }
+
+    /** What is before brackets called with what is in them, as LAMBDA(x,x+1)(2). */
+    class Invoke(private val function: Node, private val args: List<Node>) : Node() {
+        override fun eval(at: FormulaPlace): Any? {
+            val f = function.eval(at)
+            if (f is FormulaError) return f
+            // What Excel says of something else that is called is not documented.
+            if (f !is Function) throw NoValue()
+            return f.call(
+                args.map { a ->
+                    if (a is Constant && a.value == null) Slot.OMITTED else Slot(
+                        try {
+                            a.eval(at)
+                        } catch (e: Fail) {
+                            e.error
+                        },
+                    )
+                },
+                at,
+            )
+        }
+    }
+
+    /** ISOMITTED */
+    class IsOmitted(private val x: Node) : Node() {
+        override fun eval(at: FormulaPlace): Any = if (x is Variable) at.find(x).omitted else throw NoValue()
+    }
+
+    /** A defined name inside its own LAMBDA. */
+    class Itself : Node() {
+        lateinit var node: Node
+        override fun eval(at: FormulaPlace): Any? = at.within(null) { node.eval(at) }
     }
 
     companion object {
@@ -263,8 +365,22 @@ internal class Formula(
         fun result(v: Any?): Any = when (v) {
             null -> 0.0
             is Double -> if (v.isNaN() || v.isInfinite()) FormulaError.NUM else v
+            // One that is not called.
+            is Function -> FormulaError.CALC
             else -> v
         }
+
+        /** The longest text of a cell; Excel makes no longer ones. */
+        const val MAX_TEXT = 32_767
+
+        /** So many LAMBDAs inside each other are taken for a circle. How many Excel allows is not documented. */
+        private const val MAX_CALLS_DEEP = 5_000
+
+        /** A formula that calls more LAMBDAs is not worked out. */
+        private const val MAX_CALLS = 500_000
+
+        /** The room, in bytes, for formulas that need more than usual. */
+        private const val STACK = 128L shl 20
     }
 }
 
@@ -272,7 +388,7 @@ internal class Formula(
 internal object Values {
     private const val MAX_ARRAY = 2_000_000
 
-    fun checked(v: Any?): Any? = if (v is FormulaError) throw Fail(v) else v
+    fun checked(v: Any?): Any? = if (v is FormulaError) throw Fail(v) else if (v is Formula.Function) throw NoValue() else v
 
     /** One value of [v]: of a range, the cell in the formula's own row or column. */
     fun scalar(v: Any?, at: FormulaPlace): Any? {
@@ -447,6 +563,14 @@ internal class FormulaParser private constructor(
         var names = false
         var finds = false
         var array = false
+
+        /** The defined names being read, each inside the one before, with the number of LAMBDAs around it. */
+        val reading = ArrayList<Name>()
+        var lambdas = 0
+    }
+
+    private class Name(val name: String, val sheet: Int, val lambdas: Int) {
+        val itself = Formula.Itself()
     }
 
     private class Unreadable : RuntimeException(null, null, false, false)
@@ -454,7 +578,7 @@ internal class FormulaParser private constructor(
     private var i = 0
     private var depth = 0
 
-    /** The names that the LETs around this place have given, and what they stand for. */
+    /** The names that the LETs and LAMBDAs around this place have given, and what they stand for. */
     private val variables = ArrayList<Pair<String, Formula.Node>>()
 
     private fun space() {
@@ -517,7 +641,7 @@ internal class FormulaParser private constructor(
         while (true) if (eat("-")) signs.append('-') else if (eat("+")) signs.append('+') else break
         if (signs.length > MAX_DEPTH) throw Unreadable()
         var n = primary()
-        while ((n is Formula.Reference || n is Formula.Call || n is Formula.Span || n is Formula.Variable || n is Formula.Unknown) && eat(":")) {
+        while ((n is Formula.Reference || n is Formula.Call || n is Formula.Span || n is Formula.Variable || n is Formula.Invoke || n is Formula.Unknown) && eat(":")) {
             space()
             // "A1:Sheet2!B2" is no reference.
             if (s.getOrElse(i + peekWord().length) { ' ' } == '!') throw Unreadable()
@@ -534,7 +658,12 @@ internal class FormulaParser private constructor(
     }
 
     private fun primary(): Formula.Node {
-        val n = operand()
+        var n = operand()
+        // A function that is a value.
+        while (i < s.length && s[i] == '(') {
+            i++
+            n = Formula.Invoke(n, arguments())
+        }
         // All that the formula in the cell fills.
         if (n is Formula.Reference && n.area.single && i < s.length && s[i] == '#') {
             i++
@@ -673,11 +802,12 @@ internal class FormulaParser private constructor(
         }
         val variable = variable(word, e)
         if (next == '(') {
-            i = e + 1
-            if (variable == null || FormulaFunctions.knows(word.uppercase())) return call(word)
+            if (FormulaFunctions.knows(functionName(word)) || (variable == null && scope.name(word, sheet) == null)) {
+                i = e + 1
+                return call(word)
+            }
             // It stands for a function.
-            arguments()
-            return Formula.Unknown
+            if (variable == null) return reference(sheet)
         }
         if (variable == null) return reference(sheet)
         i = e
@@ -721,6 +851,35 @@ internal class FormulaParser private constructor(
         return if (own.isEmpty()) body else Formula.Let(own, body)
     }
 
+    /** What follows `LAMBDA(`: names for what it will be called with, and what to work out with them. */
+    private fun lambda(): Formula.Node {
+        val outside = variables.size
+        val own = ArrayList<Formula.Variable>()
+        var required = 0
+        found.lambdas++
+        while (true) {
+            space()
+            val from = i
+            val optional = s.getOrNull(i) == '['
+            i = if (optional) FormulaText.bracketEnd(s, i) else i + peekWord().length
+            val word = if (optional) s.substring(from + 1, max(from + 1, i - 1)).trim() else s.substring(from, i)
+            if (!eat(",")) {
+                i = from
+                break
+            }
+            val name = FormulaText.variableName(word)
+            if (!FormulaText.isParameter(name) || (outside until variables.size).any { variables[it].first.equals(name, ignoreCase = true) }) throw Unreadable()
+            own.add(Formula.Variable(null))
+            variables.add(name to own.last())
+            if (!optional && !FormulaText.isOptional(word)) required = own.size
+        }
+        val body = comparison()
+        if (!eat(")")) throw Unreadable()
+        found.lambdas--
+        while (variables.size > outside) variables.removeAt(variables.size - 1)
+        return Formula.Lambda(own, required, body)
+    }
+
     /** A cell, a range or a name at [i], on sheet [on]. */
     private fun reference(on: Int): Formula.Node {
         val word = peekWord()
@@ -750,10 +909,18 @@ internal class FormulaParser private constructor(
         }
         found.names = true
         val text = scope.name(word, on) ?: return scope.table(word)?.let { part(it, TablePart(emptySet(), null, null)) } ?: if (typed) Formula.Constant(FormulaError.NAME) else Formula.Unknown
+        val at = if (on >= 0) on else sheet
+        val same = found.reading.lastOrNull { it.sheet == at && it.name.equals(word, ignoreCase = true) }
+        if (same != null) return if (found.lambdas > same.lambdas) same.itself else throw Unreadable()
         if (nested >= MAX_NAMES) throw Unreadable()
+        val own = Name(word, at, found.lambdas)
+        found.reading.add(own)
         // A name's relative references are as seen from A1.
         val moved = FormulaShifter.offsetRelative(text.removePrefix("="), row, col)
-        return FormulaParser(moved, scope, if (on >= 0) on else sheet, row, col, typed, found, nested + 1).whole()
+        return FormulaParser(moved, scope, at, row, col, typed, found, nested + 1).whole().also {
+            own.itself.node = it
+            found.reading.removeAt(found.reading.size - 1)
+        }
     }
 
     /** The part in brackets at [i] of a table. */
@@ -804,10 +971,14 @@ internal class FormulaParser private constructor(
         return args
     }
 
+    private fun functionName(word: String) = word.uppercase().removePrefix("_XLFN.").removePrefix("_XLWS.")
+
     private fun call(word: String): Formula.Node {
-        val name = word.uppercase().removePrefix("_XLFN.").removePrefix("_XLWS.")
+        val name = functionName(word)
         if (name == "LET") return let()
+        if (name == "LAMBDA") return lambda()
         val args = arguments()
+        if (name == "ISOMITTED") return if (args.size == 1) Formula.IsOmitted(args[0]) else throw Unreadable()
         if (name in VOLATILE) found.volatile = true
         if (name == "OFFSET" || name == "INDIRECT") found.finds = true
         if (name in FormulaArrays.NAMES) found.array = true

@@ -643,6 +643,112 @@ class FormulaTest {
         assertEquals("#REF!", state.show("C5"))
     }
 
+    // ------------------------------------------------------------------ LAMBDA
+
+    /** The LAMBDAs of Microsoft's page, and some more. */
+    private val lambdaNames = listOf(
+        "ToCelsius" to "(_xlpm.temp,(5/9)*(_xlpm.temp-32))",
+        "HYPOTENUSE" to "(_xlpm.a,_xlpm.b,SQRT((_xlpm.a^2+_xlpm.b^2)))",
+        "CountWords" to "(_xlpm.text,LEN(TRIM(_xlpm.text))-LEN(SUBSTITUTE(TRIM(_xlpm.text),\" \",\"\"))+1)",
+        "ThanksgivingDate" to "(_xlpm.year,TEXT(DATE(_xlpm.year,11,CHOOSE(WEEKDAY(DATE(_xlpm.year,11,1)),26,25,24,23,22,28,27)),\"mm/dd/yyyy\"))",
+        "Fact2" to "(_xlpm.n,IF(_xlpm.n<2,1,_xlpm.n*Fact2(_xlpm.n-1)))",
+        "Fib" to "(_xlpm.n,IF(_xlpm.n<2,_xlpm.n,Fib(_xlpm.n-1)+Fib(_xlpm.n-2)))",
+        "Count.Down" to "(_xlpm.n,IF(_xlpm.n<=0,0,1+Count.Down(_xlpm.n-1)))",
+        "IsEven2" to "(_xlpm.n,IF(_xlpm.n=0,TRUE,IsOdd2(_xlpm.n-1)))",
+        "IsOdd2" to "(_xlpm.n,IF(_xlpm.n=0,FALSE,IsEven2(_xlpm.n-1)))",
+        "Forever" to "(_xlpm.n,Forever(_xlpm.n)+Forever(_xlpm.n))",
+        "Grow" to "(_xlpm.t,Grow(_xlpm.t&_xlpm.t))",
+        "AddA1" to "(_xlpm.n,_xlpm.n+S!\$A\$1)",
+        "Opt" to "(_xlpm.x,_xlop.y,IF(ISOMITTED(_xlpm.y),\"none\",_xlpm.x+_xlpm.y))",
+    ).joinToString("") { (name, text) -> "<definedName name=\"$name\">_xlfn.LAMBDA${esc(text)}</definedName>" } +
+        "<definedName name=\"Around\">Around+1</definedName><definedName name=\"Two\">2</definedName>"
+
+    private fun OfficeEditState.check(vararg cases: Pair<String, String>) {
+        val wrong = cases.mapIndexedNotNull { i, (formula, text) ->
+            setCell(0, i, 30, "=$formula")
+            val shown = (document as Workbook).sheets[0].cell(i, 30)?.text
+            if (shown == text) null else "$formula: $shown, not $text"
+        }
+        assertEquals("", wrong.joinToString("\n"))
+    }
+
+    @Test
+    fun lambdaIsWorkedOut() {
+        open(book(TestSheet("S", false, "A1" to "2", "A2" to "3", "A3" to "5", "B1" to "I came, I saw, I conquered."), names = lambdaNames)).check(
+            // Microsoft's examples
+            "LAMBDA(number, number + 1)(1)" to "2", "ToCelsius(104)" to "40", "TOCELSIUS(32)" to "0", "HYPOTENUSE(9,40)" to "41", "CountWords(B1)" to "6",
+            "THANKSGIVINGDATE(2024)" to "11/28/2024", "LAMBDA(x,y, IF(ISOMITTED(y),\"Missing second argument\",x+y))(1,)" to "Missing second argument",
+            // Called in place, by a name of LET, or as what another function gives
+            "LAMBDA(x,x+1)(2)" to "3", "LAMBDA(5)()" to "5", "1+LAMBDA(x,x*2)(A2)^2" to "37", "LET(f,LAMBDA(x,x+1),f(f(2)))" to "4", "LET(f,LAMBDA(x,x+1),g,LAMBDA(x,f(x)*2),g(A1))" to "6",
+            "IF(A1>1,LAMBDA(x,x+1),LAMBDA(x,x-1))(10)" to "11", "CHOOSE(2,LAMBDA(x,1),LAMBDA(x,x*3))(5)" to "15", "LAMBDA(x,LAMBDA(y,x-y))(10)(3)" to "7",
+            "LAMBDA(f,f(4))(LAMBDA(x,x*x))" to "16", "LAMBDA(f,f(9,40))(HYPOTENUSE)" to "41", "S!Fact2(4)" to "24",
+            // Names around it, and the same name inside
+            "LET(a,10,f,LAMBDA(x,x+a),f(1))" to "11", "LET(x,10,LAMBDA(x,x+1)(2)+x)" to "13", "LET(x,1,f,LAMBDA(y,x+y),LET(x,100,f(1)))" to "2", "LAMBDA(x,LET(x,x*2,x+1))(5)" to "11",
+            "LAMBDA(x,LAMBDA(x,x*2)(x+1)+x)(3)" to "11", "LAMBDA(sum,SUM(sum,1))(2)" to "3",
+            // Ranges stay ranges, arrays arrays
+            "LAMBDA(r,SUM(r)+ROWS(r))(A1:A3)" to "13", "LAMBDA(r,ROW(r))(A3)" to "3", "LAMBDA(r,SUM(r:A3))(A2)" to "8", "LAMBDA(r,SUM(r*2))(A1:A3)" to "20", "SUM(LAMBDA(r,r*2)(A1:A3))" to "20",
+            "LAMBDA(r,SUMIF(r,\">2\"))(A1:A3)" to "8", "LAMBDA(t,t&\"x,\")(\"a\")" to "ax,",
+            // Calls to itself
+            "Fact2(10)" to "3628800", "Fib(15)" to "610", "Count.Down(1000)" to "1000", "Count.Down(4000)" to "4000", "IsEven2(10)" to "TRUE", "AddA1(1)" to "3",
+            "LET(f,LAMBDA(self,n,IF(n=0,0,n+self(self,n-1))),f(f,100))" to "5050",
+            // Errors
+            "LAMBDA(x,x+1)" to "#CALC!", "LET(f,LAMBDA(x,x),f)" to "#CALC!", "LAMBDA(x,x)()" to "#VALUE!", "LAMBDA(x,x)(1,2)" to "#VALUE!", "HYPOTENUSE(1)" to "#VALUE!", "Forever(1)" to "#NUM!", "Grow(\"ab\")" to "#NUM!",
+            "LAMBDA(x,x)(1/0)" to "#DIV/0!", "LAMBDA(x,5)(1/0)" to "5", "IFERROR(LAMBDA(x,1/x)(0),\"e\")" to "e", "nobody(1)" to "#NAME?",
+            // Parameters left out
+            "LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(1)" to "1", "LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(1,5)" to "6", "LAMBDA(x,y,x+y)(1,)" to "1", "Opt(1)" to "none", "Opt(1,2)" to "3", "Opt()" to "#VALUE!",
+            "LAMBDA(x,ISOMITTED(x))(C9)" to "FALSE",
+        )
+    }
+
+    @Test
+    fun lambdaFollowsItsCells() {
+        val state = open(book(TestSheet("S", false, "A1" to "2", "B1" to "=_xlfn.LAMBDA(_xlpm.x,_xlpm.x+A1)(10)|12", "C1" to "=AddA1(B1)|14", "D1" to "=Two(1)|7"), names = lambdaNames))
+        assertEquals("=LAMBDA(x,x+A1)(10)", state.raw("B1"))
+        state.set("A1", "3")
+        assertEquals(listOf("13", "16", "7"), listOf("B1", "C1", "D1").map { state.show(it) })
+        state.set("A1", "=LAMBDA(x,x)(C1)")
+        assertEquals("#REF!", state.show("C1"))
+        state.set("A1", "=LAMBDA(x,5)(A1:A5)")
+        state.set("A1", "1")
+        assertEquals(listOf("11", "12"), listOf("B1", "C1").map { state.show(it) })
+        state.set("F1", "=LAMBDA(v,v*2)(A1:C1)")
+        assertEquals("2,22,24", state.all("F1"))
+        // More work than is done for one cell: nothing is said of its value, and the app goes on.
+        state.set("E5", "=Fib(60)")
+        assertNotEquals("0", state.show("E5"))
+        state.set("E6", "=Around")
+        assertEquals("a name in a circle has no value", "=Around", state.show("E6"))
+    }
+
+    @Test
+    fun lambdaIsSavedAsExcelDoes() {
+        val kept = listOf(
+            "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1)", "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f(2))",
+            "_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.y,_xlpm.x+_xlpm.y))(1)(2)+x", "Opt(1,2)",
+        )
+        val state = open(book(TestSheet("S", false, "A1" to "1", *kept.mapIndexed { i, f -> "B${i + 1}" to "=$f|3" }.toTypedArray()), names = lambdaNames))
+        assertEquals("=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(1)", state.raw("B1"))
+        assertEquals("=LET(f,LAMBDA(x,x+1),f(2))", state.raw("B2"))
+        kept.indices.forEach { state.set("C${it + 1}", state.raw("B${it + 1}")) }
+        state.set("D1", "=lambda( [Giá] , sum, giá+SUM(sum,x))(1,2)")
+        val saved = save(state)
+        fun formula(ref: String) = Regex("<f[^>]*>(.*?)</f>").find(cellXml(saved, 0, ref))?.groupValues?.get(1)
+        assertEquals(kept, kept.indices.map { formula("C${it + 1}") })
+        assertEquals("_xlfn.LAMBDA( _xlop.Giá , _xlpm.sum, _xlpm.Giá+SUM(_xlpm.sum,x))(1,2)", formula("D1"))
+        assertTrue(cellXml(saved, 0, "C2"), "t=\"array\"" in cellXml(saved, 0, "C2"))
+        assertEquals("=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(1)", open(saved).raw("C1"))
+        saved.copyTo(File(File("build/formula").apply { mkdirs() }, "lambda.xlsx"), overwrite = true)
+    }
+
+    @Test
+    fun lambdaThatExcelRefusesIsText() {
+        val state = open(book(TestSheet("S", false, "A1" to "1")))
+        val bad = listOf("LAMBDA()", "LAMBDA(x,)", "LAMBDA(1,2)", "LAMBDA(A1,1)", "LAMBDA(x,x,1)", "LAMBDA(x.y,1)", "LAMBDA([x+1],1)(1)", "LAMBDA(x,x+1,2)")
+        bad.forEachIndexed { i, f -> state.set("B${i + 1}", "=$f") }
+        bad.forEachIndexed { i, f -> assertEquals("=$f", state.show("B${i + 1}")) }
+        assertFalse("<f" in part(save(state), "xl/worksheets/sheet0.xml"))
+    }
+
     // ------------------------------------------------------------------ arrays
 
     /** As Excel writes it, but with another kind of metadata first: formulas that spill have cm="2". */
