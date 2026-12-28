@@ -161,7 +161,43 @@ class ChartSeries(
     val negativeColor: Int? = null,
     /** For [ChartType.BOX_WHISKER]: the box of each category; null where there are no values. */
     val boxes: List<ChartBox?> = emptyList(),
+    val trendlines: List<ChartTrendline> = emptyList(),
 )
+
+enum class TrendlineType { LINEAR, EXPONENTIAL, LOGARITHMIC, POLYNOMIAL, POWER, MOVING_AVERAGE }
+
+/** A line that shows where the values of a series are heading. X counts categories from 1. */
+class ChartTrendline(
+    val type: TrendlineType,
+    /** Null for the usual name, made of the type and the series. */
+    val name: String?,
+    val color: Int,
+    val lineWidthPt: Float = 1f,
+    /** Lengths of dashes and gaps in widths of the line; empty for a solid one. */
+    val dashes: List<Float> = emptyList(),
+    /** The X values where the line starts and ends, forecasts included. */
+    val from: Double = 0.0,
+    val to: Double = 0.0,
+    /**
+     * Of the powers of x from 0 on for lines and polynomials; c and b of c·e^(bx) and c·x^b; b and a of b + a·ln(x).
+     * Empty for a moving average.
+     */
+    val coefficients: List<Double> = emptyList(),
+    val rSquared: Double? = null,
+    /** How many points each value of a moving average is of. */
+    val period: Int = 0,
+    /** For [TrendlineType.MOVING_AVERAGE]: its value at each point; null where there is none. */
+    val averages: List<Double?> = emptyList(),
+    /** The equation and R², as far as they are shown. */
+    val label: String? = null,
+    /** How far the label was moved from its usual place, in widths and heights of the chart. */
+    val labelDx: Float = 0f,
+    val labelDy: Float = 0f,
+    private val curve: (Double) -> Double = { Double.NaN },
+) {
+    /** The height of the line at [x]; not for moving averages. */
+    fun valueAt(x: Double): Double = curve(x)
+}
 
 enum class LabelPosition { CENTER, LEFT, RIGHT, ABOVE, BELOW, INSIDE_END, INSIDE_BASE }
 

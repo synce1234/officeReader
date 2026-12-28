@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -38,6 +39,8 @@ import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartNode
 import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
+import com.officeviewer.model.ChartTrendline
+import com.officeviewer.model.TrendlineType
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.ChartView3D
 import com.officeviewer.model.DataLabels
@@ -50,6 +53,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -150,7 +154,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
     // ---------------------------------------------------------------- legend
 
-    private class LegendEntry(val label: String, val color: Int, val line: Boolean, val marker: Boolean)
+    private class LegendEntry(val label: String, val color: Int, val line: Boolean, val marker: Boolean, val trend: ChartTrendline? = null)
 
     private fun legendEntries(chart: Chart, surface: Surface?, highestFirst: Boolean): List<LegendEntry> {
         if (surface != null) {
@@ -176,12 +180,17 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         chart.plots.firstOrNull { it.nodes.isNotEmpty() }?.let { p ->
             return p.nodes.distinctBy { it.label }.map { LegendEntry(it.label, it.color, false, false) }
         }
-        return chart.plots.filter { it.type != ChartType.UNSUPPORTED && it.showInLegend }.flatMap { p ->
+        val shown = chart.plots.filter { it.type != ChartType.UNSUPPORTED && it.showInLegend }
+        val series = shown.flatMap { p ->
             p.series.map { s ->
                 val lineLike = p.type == ChartType.LINE || p.type == ChartType.SCATTER || p.type == ChartType.RADAR && !p.filled
                 LegendEntry(s.name, s.color, lineLike && s.showLine, lineLike && s.showMarkers || p.type == ChartType.BUBBLE)
             }
-        }.filterIndexed { i, _ -> i !in chart.legendLeftOut }
+        }
+        val trends = shown.flatMap { it.series }.flatMap { s ->
+            s.trendlines.map { LegendEntry(it.name ?: strings.trendlineName(it.type, it.period, s.name), it.color, line = true, marker = false, trend = it) }
+        }
+        return (series + trends).filterIndexed { i, _ -> i !in chart.legendLeftOut }
     }
 
     private fun DrawScope.drawLegend(chart: Chart, surface: Surface?, pos: LegendPosition, area: Rect): Rect {
@@ -246,7 +255,8 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         val cy = y + lineH / 2
         val c = Color(e.color)
         val sw = (if (e.line || e.marker) 14f else 6f) * k
-        if (e.line) drawLine(c, Offset(x, cy), Offset(x + sw, cy), 2f * k, cap = StrokeCap.Round)
+        if (e.trend != null) drawLine(c, Offset(x, cy), Offset(x + sw, cy), min(e.trend.lineWidthPt, 3f) * k, pathEffect = dashes(e.trend.dashes, min(e.trend.lineWidthPt, 3f) * k))
+        else if (e.line) drawLine(c, Offset(x, cy), Offset(x + sw, cy), 2f * k, cap = StrokeCap.Round)
         if (e.marker) drawCircle(c, 2.5f * k, Offset(x + sw / 2, cy))
         if (!e.line && !e.marker) drawRect(c, Offset(x, cy - sw / 2), Size(sw, sw))
         drawLayout(l, x + sw + 3f, cy - height(l) / 2)
@@ -462,6 +472,14 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         val categories = plots.firstOrNull { it.categories.isNotEmpty() && !it.type.isXY }?.categories
             ?: List(nCat) { "${it + 1}" }
 
+        private fun forecast(length: (ChartTrendline) -> Double): Int =
+            if (scatterOnly) 0 else ceil((plots.maxOf { p -> p.series.maxOf { s -> s.trendlines.filter { it.type != TrendlineType.MOVING_AVERAGE }.maxOfOrNull(length) ?: 0.0 } }) - 0.5).coerceIn(0.0, MAX_FORECAST).toInt()
+
+        /** Empty places before the first category and after the last, for the forecasts of trendlines. */
+        val lead = forecast { 1 - it.from }
+        val tail = forecast { it.to - nCat }
+        val slots = lead + nCat + tail
+
         fun axis(id: Long?): ChartAxis? = chart.axes.firstOrNull { it.id == id }
 
         val primary = plots.first()
@@ -553,6 +571,18 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             return lo to hi
         }
 
+        /** Points of trendline [t] with values from start to end, close enough to look curved. */
+        fun curve(t: ChartTrendline, logX: Boolean): List<Pair<Double, Double>> {
+            if (t.type == TrendlineType.LINEAR) return listOf(t.from, t.to).map { it to t.valueAt(it) }
+            if (t.type == TrendlineType.MOVING_AVERAGE) return emptyList()
+            val byPowers = logX && t.from > 0
+            return List(CURVE_STEPS + 1) { i ->
+                val f = i.toDouble() / CURVE_STEPS
+                val x = if (byPowers) t.from * (t.to / t.from).pow(f) else t.from + (t.to - t.from) * f
+                x to t.valueAt(x)
+            }.filter { it.second.isFinite() }
+        }
+
         fun xOf(s: ChartSeries, i: Int): Double? = if (s.xValues?.any { it != null } == true) s.xValues.getOrNull(i) else i + 1.0
 
         fun extent(sec: Boolean): Pair<Double, Double> {
@@ -572,6 +602,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     for (v in to) if (v != null) { lo = min(lo, v); hi = max(hi, v) }
                     if (fromCounts) for (v in from) if (v != null) { lo = min(lo, v); hi = max(hi, v) }
                 }
+                for (t in p.series.flatMap { it.trendlines }) for ((_, v) in curve(t, false)) if (v.isFinite()) { lo = min(lo, v); hi = max(hi, v) }
             }
             if (lo > hi) return 0.0 to 1.0
             return lo to hi
@@ -614,6 +645,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             var hi = Double.NEGATIVE_INFINITY
             for (p in plots) for (s in p.series) {
                 for (i in s.values.indices) xOf(s, i)?.let { v -> lo = min(lo, v); hi = max(hi, v) }
+                for (t in s.trendlines) if (t.type != TrendlineType.MOVING_AVERAGE) { lo = min(lo, t.from); hi = max(hi, t.to) }
             }
             if (lo > hi) {
                 lo = 0.0
@@ -712,6 +744,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                         }
                     }
                 }
+                for (p in plots) drawTrendlines(p, if (isSecondary(p)) secScale!! else scale, if (isSecondary(p)) secValAx else primaryValAx, xScale, plot)
             }
 
             // The category axis line, where the values cross zero.
@@ -763,14 +796,14 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
         /** Lines the category labels under columns take: 1, or 2 when they must wrap. */
         fun categoryLines(plotW: Float): Int {
-            val band = plotW / nCat
+            val band = plotW / slots
             val widest = categories.maxOfOrNull { width(text(it, chart.textSizePt, chart.textColor)) } ?: 0f
             return if (widest > band * 0.95f && band >= 24f) 2 else 1
         }
 
         fun DrawScope.drawCategoryLabels(plot: Rect) {
             val len = if (horizontal) plot.height else plot.width
-            val band = len / nCat
+            val band = len / slots
             val lines = if (horizontal) 1 else categoryLines(plot.width)
             val widest = categories.maxOfOrNull { width(text(it, chart.textSizePt, chart.textColor)) } ?: 0f
             val lineH = height(text("0", chart.textSizePt, chart.textColor))
@@ -808,9 +841,11 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         }
 
         /** Center of category [i], or with [edges] its position when points sit on the plot's edges. */
-        fun categoryCenter(i: Int, plot: Rect, edges: Boolean): Float {
+        fun categoryCenter(i: Int, plot: Rect, edges: Boolean): Float = categoryPos(i.toFloat(), plot, edges)
+
+        fun categoryPos(i: Float, plot: Rect, edges: Boolean): Float {
             val len = if (horizontal) plot.height else plot.width
-            val f = if (edges && nCat > 1) i.toFloat() / (nCat - 1) else (i + 0.5f) / nCat
+            val f = if (edges && slots > 1) (i + lead) / (slots - 1) else (i + lead + 0.5f) / slots
             val ff = if (catAx?.reversed == true) 1f - f else f
             // Horizontal bar charts list the first category at the bottom.
             return if (horizontal) plot.bottom - ff * len else plot.left + ff * len
@@ -821,7 +856,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         fun DrawScope.drawBars(p: ChartPlot, s: AxisScale, ax: ChartAxis?, plot: Rect) {
             val st = stacks.getValue(p)
             val len = if (horizontal) plot.height else plot.width
-            val band = len / nCat
+            val band = len / slots
             val k = if (stacked(p)) 1 else p.series.size.coerceAtLeast(1)
             val ov = if (stacked(p)) 1f else (p.overlapPct / 100f).coerceIn(-1f, 1f)
             val gap = (p.gapWidthPct / 100f).coerceIn(0f, 5f)
@@ -890,7 +925,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         }
 
         fun DrawScope.drawBoxes(p: ChartPlot, s: AxisScale, ax: ChartAxis?, plot: Rect) {
-            val slot = plot.width / nCat / (p.series.size + (p.gapWidthPct / 100f).coerceIn(0f, 5f))
+            val slot = plot.width / slots / (p.series.size + (p.gapWidthPct / 100f).coerceIn(0f, 5f))
             val boxW = if (p.series.size > 1) slot * 0.9f else slot
             val flip = if (catAx?.reversed == true) -1 else 1
             p.series.forEachIndexed { si, ser ->
@@ -986,6 +1021,34 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             }
         }
 
+        fun DrawScope.drawTrendlines(p: ChartPlot, s: AxisScale, ax: ChartAxis?, xs: AxisScale?, plot: Rect) {
+            val edges = if (p.type == ChartType.AREA) primaryValAx?.betweenCategories != true else p.type == ChartType.LINE && primaryValAx?.betweenCategories == false
+            for (ser in p.series) for (t in ser.trendlines) {
+                val average = t.type == TrendlineType.MOVING_AVERAGE
+                val line = if (average) {
+                    t.averages.mapIndexedNotNull { i, v -> if (v == null) null else xOf(ser.takeIf { p.type.isXY } ?: PLAIN, i)?.let { it to v } }
+                } else {
+                    curve(t, xs != null && catAx?.logBase != null)
+                }
+                val pts = line.map { (x, v) ->
+                    val at = valuePos(s, v, plot, ax)
+                    if (xs != null) Offset(xPos(xs, x, plot), at) else point(categoryPos((x - 1).toFloat(), plot, edges), at)
+                }
+                if (pts.size < 2) continue
+                val path = scratchPath.apply { reset() }
+                pts.forEachIndexed { i, o -> if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y) }
+                drawPath(path, Color(t.color), style = Stroke(t.lineWidthPt, join = StrokeJoin.Round, pathEffect = dashes(t.dashes, t.lineWidthPt)))
+                t.label?.let {
+                    // Over the end of the line, unless it was moved from there.
+                    val l = text(it, chart.textSizePt, chart.textColor, maxWidth = plot.width, maxLines = 6)
+                    val end = pts.last()
+                    val x = end.x - width(l) + t.labelDx * outer.width
+                    val y = end.y - height(l) - 4f + t.labelDy * outer.height
+                    drawLayout(l, x.coerceIn(plot.left, max(plot.left, plot.right - width(l))), y.coerceIn(plot.top, max(plot.top, plot.bottom - height(l))))
+                }
+            }
+        }
+
         fun xyPoint(ser: ChartSeries, i: Int, s: AxisScale, ax: ChartAxis?, xs: AxisScale, plot: Rect): Offset? {
             val y = ser.values.getOrNull(i) ?: return null
             val x = xOf(ser, i) ?: return null
@@ -1014,6 +1077,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             for (b in all) drawPointLabel(chart, p, b.series, b.i, b.at, b.radius + 2f)
         }
     }
+
+    private fun dashes(lengths: List<Float>, width: Float): PathEffect? =
+        if (lengths.isEmpty()) null else PathEffect.dashPathEffect(FloatArray(lengths.size) { lengths[it] * width })
 
     // ---------------------------------------------------------------- series lines, points and labels
 
@@ -1386,6 +1452,13 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         const val LABEL_DARK = 0xFF404040.toInt()
         const val BOX_LINE = 0.75f
         const val NODE_LINE = 1.5f
+        const val CURVE_STEPS = 80
+
+        /** Forecasts longer than this many categories are cut off. */
+        const val MAX_FORECAST = 1000.0
+
+        /** Stands for series whose X values are only their numbers. */
+        val PLAIN = ChartSeries("", emptyList(), color = 0)
 
         /** Names of branches are larger than those of values. */
         const val PARENT_SCALE = 1.25f

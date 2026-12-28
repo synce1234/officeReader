@@ -11,11 +11,13 @@ import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartTitle
+import com.officeviewer.model.ChartTrendline
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.ChartView3D
 import com.officeviewer.model.DataLabels
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
+import com.officeviewer.model.TrendlineType
 
 /**
  * Reads a DrawingML chart part (c:chartSpace) into a [Chart], using the values cached in the
@@ -30,6 +32,7 @@ internal class ChartParser(
 ) : ChartFormats(colors, defaultTitlePt) {
 
     private var date1904 = false
+    private var dateAxes = emptySet<Long>()
 
     fun parse(chartSpace: XElement): Chart {
         date1904 = chartSpace.child("date1904")?.boolVal() == true
@@ -37,6 +40,7 @@ internal class ChartParser(
         val chart = chartSpace.child("chart") ?: return Chart(null, emptyList(), emptyList(), null)
         val plotArea = chart.child("plotArea")
         val axes = plotArea?.children?.mapNotNull { axis(it) }.orEmpty()
+        dateAxes = plotArea?.children("dateAx").orEmpty().mapNotNull { it.child("axId")?.attr("val")?.toLongOrNull() }.toSet()
         val plots = plotArea?.children?.mapNotNull { plot(it, chart.child("view3D")) }.orEmpty()
 
         val autoDeleted = chart.child("autoTitleDeleted")?.boolVal() == true
@@ -103,6 +107,7 @@ internal class ChartParser(
         val scatterStyle = e.child("scatterStyle")?.attr("val") ?: "lineMarker"
         val radarStyle = e.child("radarStyle")?.attr("val") ?: "standard"
         val filled = type == ChartType.RADAR && radarStyle == "filled"
+        val flat = "3D" !in e.name
 
         val serEls = e.children("ser").sortedBy { it.child("order")?.intAttr("val") ?: 0 }
         var categories: List<String> = emptyList()
@@ -165,6 +170,12 @@ internal class ChartParser(
                 } else {
                     null
                 },
+                trendlines = if (flat && type.hasTrendlines && grouping == ChartGrouping.CLUSTERED) {
+                    val dates = if (axIds.any { it in dateAxes }) numbers(s.child("cat")).first else null
+                    s.children("trendline").mapNotNull { trendline(it, values, xValues, dates) }
+                } else {
+                    emptyList()
+                },
             )
         }
         val bar = type == ChartType.BAR
@@ -219,6 +230,66 @@ internal class ChartParser(
             depthPct = (value("depthPercent") ?: 100f).coerceIn(20f, 2000f),
         )
     }
+
+    /** c:trendline of a series; null when there is no such line through its points. */
+    private fun trendline(e: XElement, values: List<Double?>, xValues: List<Double?>?, dates: List<Double?>?): ChartTrendline? {
+        val type = when (e.child("trendlineType")?.attr("val")) {
+            "exp" -> TrendlineType.EXPONENTIAL
+            "log" -> TrendlineType.LOGARITHMIC
+            "poly" -> TrendlineType.POLYNOMIAL
+            "power" -> TrendlineType.POWER
+            "movingAvg" -> TrendlineType.MOVING_AVERAGE
+            else -> TrendlineType.LINEAR
+        }
+        fun number(name: String) = e.child(name)?.attr("val")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        fun points(xs: List<Double?>?) = values.indices.mapNotNull { i ->
+            val x = if (xs == null) i + 1.0 else xs.getOrNull(i) ?: return@mapNotNull null
+            values[i]?.let { x to it }
+        }
+        // X values that are all text count from 1, as they are drawn.
+        val points = points(xValues?.takeIf { xs -> xs.any { it != null } })
+        if (points.isEmpty()) return null
+        val spPr = e.child("spPr")
+        val ln = spPr?.child("ln")
+        val color = lineOf(spPr, Colors.BLACK) ?: return null
+        val name = e.child("name")?.text?.takeIf { it.isNotBlank() }
+        val width = ln?.floatAttr("w")?.let { it / EMU_PER_PT } ?: 1f
+        val dashes = DASHES[ln?.child("prstDash")?.attr("val")].orEmpty()
+        if (type == TrendlineType.MOVING_AVERAGE) {
+            val period = (number("period") ?: 2.0).toInt().coerceAtLeast(2)
+            val averages = values.indices.map { i ->
+                if (i + 1 < period) null else values.subList(i + 1 - period, i + 1).filterNotNull().takeIf { it.isNotEmpty() }?.average()
+            }
+            return ChartTrendline(type, name, color, width, dashes, period = period, averages = averages)
+        }
+        val order = number("order")?.toInt() ?: 2
+        val intercept = number("intercept")
+        val trend = Trend.fit(type, points, order, intercept) ?: return null
+        val label = e.child("trendlineLbl")
+        // Days are drawn evenly, but the equation is in days.
+        val shown = dates?.takeIf { d -> d.any { it != null } }?.let { Trend.fit(type, points(it), order, intercept) } ?: trend
+        val format = label?.child("numFmt")?.attr("formatCode")?.takeIf { !it.equals("General", ignoreCase = true) }
+        fun written(v: Double) = if (format == null) Trend.number(v) else NumberFormatter.format(v, format).text
+        val lines = listOfNotNull(
+            if (e.child("dispEq")?.boolVal() == true) shown.equation(::written) else null,
+            if (e.child("dispRSqr")?.boolVal() == true) shown.rSquared?.let { "R² = ${written(it)}" } else null,
+        )
+        val layout = label?.path("layout", "manualLayout")
+        return ChartTrendline(
+            type, name, color, width, dashes,
+            from = points.minOf { it.first } - (number("backward") ?: 0.0).coerceIn(0.0, MAX_FORECAST),
+            to = points.maxOf { it.first } + (number("forward") ?: 0.0).coerceIn(0.0, MAX_FORECAST),
+            coefficients = trend.coefficients,
+            rSquared = trend.rSquared,
+            // Text the author typed goes before what was worked out.
+            label = if (lines.isEmpty()) null else label?.let { text(it) } ?: lines.joinToString("\n"),
+            labelDx = layout?.child("x")?.floatAttr("val") ?: 0f,
+            labelDy = layout?.child("y")?.floatAttr("val") ?: 0f,
+            curve = trend::valueAt,
+        )
+    }
+
+    private val ChartType.hasTrendlines get() = this == ChartType.BAR || this == ChartType.LINE || this == ChartType.AREA || isXY
 
     private fun labels(d: XElement?): DataLabels? {
         d ?: return null
@@ -344,5 +415,13 @@ internal class ChartParser(
         private const val EMU_PER_PT = 12700f
         private const val MAX_POINTS = 100_000
         private const val MAX_BANDS = 240
+        private const val MAX_FORECAST = 1e6
+
+        /** Lengths of dashes and gaps, in widths of the line. */
+        private val DASHES = mapOf(
+            "dot" to listOf(1f, 3f), "sysDot" to listOf(1f, 1f), "dash" to listOf(4f, 3f), "sysDash" to listOf(3f, 1f), "lgDash" to listOf(8f, 3f),
+            "dashDot" to listOf(4f, 3f, 1f, 3f), "sysDashDot" to listOf(3f, 1f, 1f, 1f), "lgDashDot" to listOf(8f, 3f, 1f, 3f),
+            "lgDashDotDot" to listOf(8f, 3f, 1f, 3f, 1f, 3f), "sysDashDotDot" to listOf(3f, 1f, 1f, 1f, 1f, 1f),
+        )
     }
 }

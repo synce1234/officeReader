@@ -9,6 +9,7 @@ import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.model.FormatAspect
 import com.officeviewer.model.FormatDetail
 import com.officeviewer.model.OfficeFormat
+import com.officeviewer.model.TrendlineType
 import com.officeviewer.model.TablePart
 import java.util.Locale
 
@@ -163,6 +164,16 @@ open class OfficeStrings {
     open val chartIncrease: String get() = "Increase"
     open val chartDecrease: String get() = "Decrease"
     open val chartTotal: String get() = "Total"
+
+    /** Name of a trendline of [series] in the legend; [period] is how many points a moving average is of. */
+    open fun trendlineName(type: TrendlineType, period: Int, series: String): String = when (type) {
+        TrendlineType.LINEAR -> "Linear ($series)"
+        TrendlineType.EXPONENTIAL -> "Expon. ($series)"
+        TrendlineType.LOGARITHMIC -> "Log. ($series)"
+        TrendlineType.POLYNOMIAL -> "Poly. ($series)"
+        TrendlineType.POWER -> "Power ($series)"
+        TrendlineType.MOVING_AVERAGE -> "$period per. Mov. Avg. ($series)"
+    }
 
     // ---- Pictures and slides being edited
     open val imageUnreadable: String get() = "This picture can't be read."
@@ -445,6 +456,14 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val chartIncrease get() = "Tăng"
     override val chartDecrease get() = "Giảm"
     override val chartTotal get() = "Tổng"
+    override fun trendlineName(type: TrendlineType, period: Int, series: String) = when (type) {
+        TrendlineType.LINEAR -> "Tuyến tính ($series)"
+        TrendlineType.EXPONENTIAL -> "Hàm mũ ($series)"
+        TrendlineType.LOGARITHMIC -> "Logarit ($series)"
+        TrendlineType.POLYNOMIAL -> "Đa thức ($series)"
+        TrendlineType.POWER -> "Lũy thừa ($series)"
+        TrendlineType.MOVING_AVERAGE -> "Trung bình trượt $period kỳ ($series)"
+    }
 
     override val imageUnreadable get() = "Không đọc được ảnh này."
     override val image get() = "Ảnh"
