@@ -288,14 +288,25 @@ internal class ChartParser(
         if (points.isEmpty()) return null
         val spPr = e.child("spPr")
         val ln = spPr?.child("ln")
-        val color = lineOf(spPr, Colors.BLACK) ?: return null
+        // One without a color still has its equation and its place in the legend.
+        val color = lineOf(spPr, Colors.BLACK) ?: 0
         val name = e.child("name")?.text?.takeIf { it.isNotBlank() }
         val width = ln?.floatAttr("w")?.let { it / EMU_PER_PT } ?: 1f
         val dashes = DASHES[ln?.child("prstDash")?.attr("val")].orEmpty()
         if (type == TrendlineType.MOVING_AVERAGE) {
             val period = (number("period") ?: 2.0).toInt().coerceAtLeast(2)
+            var sum = 0.0
+            var count = 0
             val averages = values.indices.map { i ->
-                if (i + 1 < period) null else values.subList(i + 1 - period, i + 1).filterNotNull().takeIf { it.isNotEmpty() }?.average()
+                values[i]?.let {
+                    sum += it
+                    count++
+                }
+                values.getOrNull(i - period)?.let {
+                    sum -= it
+                    count--
+                }
+                if (i + 1 < period || count == 0) null else sum / count
             }
             return ChartTrendline(type, name, color, width, dashes, period = period, averages = averages)
         }
@@ -312,10 +323,14 @@ internal class ChartParser(
             if (e.child("dispRSqr")?.boolVal() == true) shown.rSquared?.let { "R² = ${written(it)}" } else null,
         )
         val layout = label?.path("layout", "manualLayout")
+        // Forecasts are in the units of the axis: with dates closer than months in days, of which each place has several.
+        val days = dates.orEmpty().filterNotNull()
+        val place = if (days.size < 2) 1.0 else ((days.max() - days.min()) / (days.size - 1)).takeIf { it > 0 && it < 28 } ?: 1.0
+        fun forecast(name: String) = ((number(name) ?: 0.0) / place).coerceIn(0.0, MAX_FORECAST)
         return ChartTrendline(
             type, name, color, width, dashes,
-            from = points.minOf { it.first } - (number("backward") ?: 0.0).coerceIn(0.0, MAX_FORECAST),
-            to = points.maxOf { it.first } + (number("forward") ?: 0.0).coerceIn(0.0, MAX_FORECAST),
+            from = points.minOf { it.first } - forecast("backward"),
+            to = points.maxOf { it.first } + forecast("forward"),
             coefficients = trend.coefficients,
             rSquared = trend.rSquared,
             // Text the author typed goes before what was worked out.

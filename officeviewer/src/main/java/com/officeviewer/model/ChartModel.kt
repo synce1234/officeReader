@@ -57,8 +57,6 @@ class ChartPlot(
     val holeSizePct: Float = 50f,
     /** Degrees clockwise from 12 o'clock where the first pie slice starts. */
     val firstSliceAngle: Float = 0f,
-    /** For [ChartType.PIE]: the plot beside the pie that shows some of its slices, in pie-of-pie and bar-of-pie charts. */
-    val second: SecondPlot? = null,
     /** For [ChartType.RADAR]: the series are filled shapes instead of lines. */
     val filled: Boolean = false,
     /** For [ChartType.BUBBLE]: percent of the usual size, where the largest bubble is a quarter of the plot area. */
@@ -94,6 +92,8 @@ class ChartPlot(
     val meanLine: Boolean = false,
     /** For [ChartType.UNSUPPORTED]: the kind of chart, as the file names it, such as "treemap". */
     val sourceName: String? = null,
+    /** For [ChartType.PIE]: the plot beside the pie that shows some of its slices, in pie-of-pie and bar-of-pie charts. */
+    val second: SecondPlot? = null,
 )
 
 enum class ParentLabels { NONE, BANNER, OVERLAPPING }

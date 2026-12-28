@@ -149,4 +149,27 @@ class TrendlineTest {
         assertEquals(TrendlineType.LINEAR, old.type)
         assertEquals(old.coefficients, trends(copy).single().coefficients)
     }
+
+    @Test
+    fun anUnseenLineKeepsItsEquation() {
+        val line = """<c:trendline><c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:trendlineType val="linear"/><c:dispEq val="1"/></c:trendline>"""
+        val t = ChartFile.read(ChartFile.columns(listOf("a", "b", "c"), listOf(3.0, 5.0, 7.0), line)).plots[0].series[0].trendlines.single()
+        assertEquals("y = 2x + 1", t.label)
+        assertEquals(0, t.color ushr 24)
+    }
+
+    /** On a date axis a forecast is in days, while each date has as much room as the next. */
+    @Test
+    fun forecastsAreInDaysOnADateAxis() {
+        val line = """<c:trendline><c:trendlineType val="linear"/><c:forward val="14"/><c:backward val="7"/></c:trendline>"""
+        fun read(vararg dates: Double) = ChartFile.read(
+            ChartFile.columns(listOf("a"), listOf(3.0, 5.0, 7.0), line).replace("catAx", "dateAx").replace(ChartFile.texts("cat", listOf("a")), ChartFile.numbers("cat", dates.toList())),
+        ).plots[0].series[0].trendlines.single()
+        val weeks = read(100.0, 107.0, 114.0)
+        assertEquals(0.0, weeks.from, 1e-9)
+        assertEquals(5.0, weeks.to, 1e-9)
+        assertEquals(17.0, read(100.0, 101.0, 102.0).to, 1e-9)
+        // Months are counted as such.
+        assertEquals(17.0, read(0.0, 31.0, 59.0).to, 1e-9)
+    }
 }

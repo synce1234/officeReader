@@ -542,7 +542,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             ?: List(nCat) { "${it + 1}" }
 
         private fun forecast(length: (ChartTrendline) -> Double): Int =
-            if (scatterOnly) 0 else ceil((plots.maxOf { p -> p.series.maxOf { s -> s.trendlines.filter { it.type != TrendlineType.MOVING_AVERAGE }.maxOfOrNull(length) ?: 0.0 } }) - 0.5).coerceIn(0.0, MAX_FORECAST).toInt()
+            if (scatterOnly) 0 else ceil((plots.filter { !it.type.isXY }.maxOf { p -> p.series.maxOf { s -> s.trendlines.filter { it.type != TrendlineType.MOVING_AVERAGE }.maxOfOrNull(length) ?: 0.0 } }) - 0.5).coerceIn(0.0, MAX_FORECAST).toInt()
 
         /** Empty places before the first category and after the last, for the forecasts of trendlines. */
         val lead = forecast { 1 - it.from }
@@ -842,7 +842,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                         }
                     }
                 }
-                for (p in plots) drawTrendlines(p, if (isSecondary(p)) secScale!! else scale, if (isSecondary(p)) secValAx else primaryValAx, xScale, plot)
+                for (p in plots) drawTrendlines(p, if (isSecondary(p)) secScale!! else scale, if (isSecondary(p)) secValAx else primaryValAx, xScale ?: if (p.type.isXY) scatterXScale(plot) else null, plot)
             }
 
             // The category axis line, where the values cross zero.

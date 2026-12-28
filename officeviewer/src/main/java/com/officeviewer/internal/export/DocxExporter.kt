@@ -10,7 +10,6 @@ import com.officeviewer.internal.vba.VbaProject
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.FieldType
 import com.officeviewer.model.HAlign
-import com.officeviewer.model.ImageData
 import com.officeviewer.model.LineRule
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.ParagraphProps
