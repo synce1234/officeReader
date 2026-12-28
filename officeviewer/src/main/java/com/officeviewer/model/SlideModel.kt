@@ -2,6 +2,8 @@ package com.officeviewer.model
 
 import com.officeviewer.internal.chart.ChartCopy
 import com.officeviewer.internal.diagram.DiagramCopy
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** A presentation (PPTX or PPT). Geometry is in EMU (914400 per inch, 12700 per point). */
 class Presentation(
@@ -29,7 +31,28 @@ data class Transform(
     val rotation: Float = 0f,
     val flipH: Boolean = false,
     val flipV: Boolean = false,
-)
+) {
+    /** Where this box ends up when the [group] it is in is mirrored and turned about its own middle. */
+    internal fun turnedWith(group: Transform): Transform {
+        val gx = group.x + group.w / 2
+        val gy = group.y + group.h / 2
+        var dx = x + w / 2 - gx
+        var dy = y + h / 2 - gy
+        var turn = rotation
+        if (group.flipH) {
+            dx = -dx
+            turn = -turn
+        }
+        if (group.flipV) {
+            dy = -dy
+            turn = -turn
+        }
+        val a = Math.toRadians(group.rotation.toDouble())
+        val cx = gx + (dx * cos(a) - dy * sin(a)).toFloat()
+        val cy = gy + (dx * sin(a) + dy * cos(a)).toFloat()
+        return Transform(cx - w / 2, cy - h / 2, w, h, turn + group.rotation, flipH != group.flipH, flipV != group.flipV)
+    }
+}
 
 sealed interface SlideElement {
     val xf: Transform

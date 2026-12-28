@@ -48,6 +48,7 @@ import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
+import com.officeviewer.model.withTextBoxes
 import com.officeviewer.ui.OfficeStrings
 import com.officeviewer.ui.officeStrings
 import com.officeviewer.ui.rememberImages
@@ -70,12 +71,13 @@ private const val MAX_PT = 24f
  */
 @Composable
 internal fun WordFlowEditor(doc: WordDocument, editor: WordEditor, modifier: Modifier = Modifier) {
-    val keys = remember(doc) { flowKeys(doc.blocks) }
+    val blocks = remember(doc) { doc.blocks.withTextBoxes() }
+    val keys = remember(blocks) { flowKeys(blocks) }
     val state = rememberLazyListState()
     val active = editor.active ?: editor.change?.paragraph
     // Composed only when on screen, the field must be brought there before it can take the focus.
     LaunchedEffect(active) {
-        val index = active?.let { id -> doc.blocks.indexOfFirst { holds(it, id) } }?.takeIf { it >= 0 } ?: return@LaunchedEffect
+        val index = active?.let { id -> blocks.indexOfFirst { holds(it, id) } }?.takeIf { it >= 0 } ?: return@LaunchedEffect
         val info = state.layoutInfo
         val item = info.visibleItemsInfo.firstOrNull { it.index == index }
         if (item == null || item.offset < 0 || item.offset > info.viewportEndOffset - info.viewportSize.height / 8) {
@@ -89,7 +91,7 @@ internal fun WordFlowEditor(doc: WordDocument, editor: WordEditor, modifier: Mod
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            itemsIndexed(doc.blocks, key = { i, _ -> keys[i] }) { _, block ->
+            itemsIndexed(blocks, key = { i, _ -> keys[i] }) { _, block ->
                 Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()) { FlowBlock(block, editor) }
             }
         }
@@ -116,7 +118,7 @@ private fun firstSource(b: WordBlock): Int? = when (b) {
 
 private fun holds(b: WordBlock, id: Int): Boolean = when (b) {
     is WordParagraph -> b.source == id
-    is WordTable -> b.rows.any { r -> r.cells.any { c -> c.blocks.any { holds(it, id) } } }
+    is WordTable -> b.rows.any { r -> r.cells.any { c -> c.blocks.withTextBoxes().any { holds(it, id) } } }
 }
 
 @Composable
@@ -147,7 +149,7 @@ private fun FlowTable(table: WordTable, editor: WordEditor) {
                             .border(0.5.dp, Color(0xFFB0B0B0))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
-                        if (cell.vMerge != VMerge.CONTINUE) for (b in cell.blocks) FlowBlock(b, editor)
+                        if (cell.vMerge != VMerge.CONTINUE) for (b in cell.blocks.withTextBoxes()) FlowBlock(b, editor)
                     }
                 }
             }

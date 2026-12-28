@@ -120,6 +120,42 @@ internal object OfficeArt {
         }
     }
 
+    /** Whether shapes of type [spt] are letters bent along lines, which are not drawn. */
+    fun isWordArt(spt: Int) = spt in 24..31 || spt in 136..175
+
+    /** The name DrawingML has for a shape of type [spt]; "rect" for those that are not told apart. */
+    fun preset(spt: Int): String = when (spt) {
+        2 -> "roundRect"
+        3 -> "ellipse"
+        4 -> "diamond"
+        5 -> "triangle"
+        6 -> "rtTriangle"
+        7 -> "parallelogram"
+        8 -> "trapezoid"
+        9 -> "hexagon"
+        10 -> "octagon"
+        11 -> "plus"
+        12 -> "star5"
+        13 -> "rightArrow"
+        15 -> "homePlate"
+        16 -> "cube"
+        20, 32 -> "line"
+        21 -> "plaque"
+        22 -> "can"
+        23 -> "donut"
+        33 -> "bentConnector2"
+        34 -> "bentConnector3"
+        37, 38 -> "curvedConnector3"
+        55 -> "chevron"
+        56 -> "pentagon"
+        66 -> "leftArrow"
+        67 -> "downArrow"
+        68 -> "upArrow"
+        69 -> "leftRightArrow"
+        70 -> "upDownArrow"
+        else -> "rect"
+    }
+
     /** The last shape in [d], which may be cut short after it: the containers around it go on in later records. */
     fun lastShape(d: ByteArray): Shape? {
         var p = 0

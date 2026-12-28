@@ -810,7 +810,7 @@ internal class PptParser(
         }
 
         val text = textBody(sp, all, ctx)
-        val preset = preset(spt)
+        val preset = OfficeArt.preset(spt)
         val isLine = preset == "line" || preset.startsWith("bentConnector") || preset.startsWith("curvedConnector")
         val fill = if (isLine) null else fill(own, all, ctx.scheme, !plain)
         val line = line(own, all, ctx.scheme, !plain)
@@ -1095,38 +1095,6 @@ internal class PptParser(
         font = fonts.getOrNull(c.font ?: 0),
         baseline = (c.position ?: 0) / 100f,
     )
-
-    private fun preset(spt: Int): String = when (spt) {
-        2 -> "roundRect"
-        3 -> "ellipse"
-        4 -> "diamond"
-        5 -> "triangle"
-        6 -> "rtTriangle"
-        7 -> "parallelogram"
-        8 -> "trapezoid"
-        9 -> "hexagon"
-        10 -> "octagon"
-        11 -> "plus"
-        12 -> "star5"
-        13 -> "rightArrow"
-        15 -> "homePlate"
-        16 -> "cube"
-        20, 32 -> "line"
-        21 -> "plaque"
-        22 -> "can"
-        23 -> "donut"
-        33 -> "bentConnector2"
-        34 -> "bentConnector3"
-        37, 38 -> "curvedConnector3"
-        55 -> "chevron"
-        56 -> "pentagon"
-        66 -> "leftArrow"
-        67 -> "downArrow"
-        68 -> "upArrow"
-        69 -> "leftRightArrow"
-        70 -> "upDownArrow"
-        else -> "rect"
-    }
 
     companion object {
         /** Master units are 576 per inch. */

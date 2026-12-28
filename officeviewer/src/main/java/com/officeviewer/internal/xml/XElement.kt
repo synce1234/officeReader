@@ -78,6 +78,15 @@ class XElement(val ns: String, val name: String) {
         return v == "1" || v.equals("true", true) || v.equals("on", true)
     }
 
+    /** Writes all there is in the element to [out], but nothing of the descendants named [without], so that equal ones can be told. */
+    internal fun describe(out: StringBuilder, without: String) {
+        out.append('<').append(name)
+        for (i in attrNames.indices) out.append(' ').append(attrNames[i]).append('=').append(attrValues[i]).append('"')
+        out.append('>').append(text)
+        for (c in children) if (c.name == without) out.append(c.name) else c.describe(out, without)
+        out.append("</>")
+    }
+
     override fun toString(): String = "<$name>"
 
     companion object {

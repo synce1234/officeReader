@@ -1,5 +1,6 @@
 package com.officeviewer.ui.word
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -42,23 +43,59 @@ import com.officeviewer.model.VertAlign
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
+import com.officeviewer.model.withTextBoxes
 import com.officeviewer.model.PageSetup
 import java.util.IdentityHashMap
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Text is measured with 1pt = [U] pixels so that font metrics are not rounded at tiny sizes. */
 internal const val U = 4f
 
 /** Something drawn on a page. Coordinates are in points from the page's top-left corner. */
 internal sealed interface PageOp {
+    val stance: Stance
+
     fun moved(dx: Float, dy: Float): PageOp
+    fun with(stance: Stance): PageOp
+}
+
+/** A turn of [degrees] clockwise about ([x], [y]), in points on the page. */
+internal data class Turn(val degrees: Float, val x: Float, val y: Float) {
+    /** Where the point now at [p] is without the turn. */
+    fun undo(p: Offset) = turned(p, -degrees)
+    fun apply(p: Offset) = turned(p, degrees)
+
+    /** The box around [r] once turned. */
+    fun apply(r: Rect): Rect {
+        val corners = listOf(r.topLeft, r.topRight, r.bottomLeft, r.bottomRight).map { apply(it) }
+        return Rect(corners.minOf { it.x }, corners.minOf { it.y }, corners.maxOf { it.x }, corners.maxOf { it.y })
+    }
+
+    private fun turned(p: Offset, by: Float): Offset {
+        val a = Math.toRadians(by.toDouble())
+        val dx = p.x - x
+        val dy = p.y - y
+        return Offset(x + (dx * cos(a) - dy * sin(a)).toFloat(), y + (dx * sin(a) + dy * cos(a)).toFloat())
+    }
+}
+
+/** How something is on the page besides its place: turned, and over what has a lower [order] among floating objects. */
+internal data class Stance(val order: Long = 0, val turn: Turn? = null) {
+    fun moved(dx: Float, dy: Float) = if (turn == null) this else copy(turn = turn.copy(x = turn.x + dx, y = turn.y + dy))
+
+    companion object {
+        val PLAIN = Stance()
+    }
 }
 
 internal data class RectOp(
@@ -69,8 +106,10 @@ internal data class RectOp(
     val color: Int,
     /** Ids of the tracked changes of the table cell it is behind. */
     val changes: List<Int> = emptyList(),
+    override val stance: Stance = Stance.PLAIN,
 ) : PageOp {
-    override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
+    override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy, stance = stance.moved(dx, dy))
+    override fun with(stance: Stance) = copy(stance = stance)
 }
 
 internal data class LineOp(
@@ -81,8 +120,10 @@ internal data class LineOp(
     val width: Float,
     val color: Int,
     val dashed: Boolean,
+    override val stance: Stance = Stance.PLAIN,
 ) : PageOp {
-    override fun moved(dx: Float, dy: Float) = copy(x1 = x1 + dx, y1 = y1 + dy, x2 = x2 + dx, y2 = y2 + dy)
+    override fun moved(dx: Float, dy: Float) = copy(x1 = x1 + dx, y1 = y1 + dy, x2 = x2 + dx, y2 = y2 + dy, stance = stance.moved(dx, dy))
+    override fun with(stance: Stance) = copy(stance = stance)
 }
 
 /** A picture, or a [chart] / [diagram] when [image] is null. */
@@ -94,8 +135,12 @@ internal data class ImageOp(
     val image: ImageData?,
     val chart: Chart? = null,
     val diagram: Diagram? = null,
+    /** Shapes and text boxes, which are taken apart when they are placed: no page has them. */
+    val drawing: WordDrawing? = null,
+    override val stance: Stance = Stance.PLAIN,
 ) : PageOp {
-    override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
+    override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy, stance = stance.moved(dx, dy))
+    override fun with(stance: Stance) = copy(stance = stance)
 }
 
 /** A tab leader drawn inside [rect] (layout units). */
@@ -132,8 +177,16 @@ internal data class TextOp(
     /** Empty room of the layout above and below the band, in points, for marks that stick out of its lines. */
     val spareAbove: Float = 0f,
     val spareBelow: Float = 0f,
+    override val stance: Stance = Stance.PLAIN,
 ) : PageOp {
-    override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
+    /** Where [p] on the page is in the text as it is laid out, that is, before it is turned. */
+    fun local(p: Offset): Offset = stance.turn?.undo(p) ?: p
+
+    /** The box on the page of [r], a box before the text is turned. */
+    fun onPage(r: Rect): Rect = stance.turn?.apply(r) ?: r
+
+    override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy, stance = stance.moved(dx, dy))
+    override fun with(stance: Stance) = copy(stance = stance)
 }
 
 internal class Page(
@@ -347,7 +400,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         zones = ArrayList(fixedZones)
         for (o in reserved) if (o.page == raw.size) {
             zones.add(o.zone)
-            if (o.behind) behind.add(o.op) else front.add(o.op)
+            draw(o.op, o.behind)
         }
     }
 
@@ -592,13 +645,12 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             val footerOps = ArrayList<PageOp>()
             var extra = headerOps
             fun place(s: Stack, top: Float) {
-                s.ops.forEach { op ->
-                    val moved = op.moved(pg.marginLeftPt, top)
-                    extra.add(if (moved is TextOp) moved.copy(repeated = true) else moved)
+                fun add(op: PageOp) {
+                    extra.add(if (op is TextOp) op.copy(repeated = true) else op)
                 }
-                s.floats.forEach { f ->
-                    val op = resolveFloat(f.f, top + f.paraTop)
-                    if (f.f.behindText) extraBehind.add(op) else extra.add(op)
+                s.ops.forEach { add(it.moved(pg.marginLeftPt, top)) }
+                for (f in s.floats.sortedBy { it.f.order }) {
+                    apart(resolveFloat(f.f, top + f.paraTop)) { op -> if (f.f.behindText && op !is TextOp) extraBehind.add(op) else add(op) }
                 }
             }
             if (doc.header.isNotEmpty()) place(fixedHeader ?: headerStack(), pg.headerDistancePt)
@@ -608,14 +660,14 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                 place(s, footerTop(s.height))
             }
             // Ops run in reading order: header, body, footer.
-            Page(pg.widthPt, pg.heightPt, extraBehind + page.behind, headerOps + page.ops + page.front + footerOps)
+            Page(pg.widthPt, pg.heightPt, extraBehind + page.behind.sortedBy { it.stance.order }, headerOps + page.ops + page.front.sortedBy { it.stance.order } + footerOps)
         }
     }
 
     /** Whether [blocks] show a page number, or a field of [type] when given. */
     private fun hasFields(blocks: List<WordBlock>, type: FieldType? = null): Boolean = blocks.any { b ->
         when (b) {
-            is WordParagraph -> b.inlines.any { it is WordInline.Field && (type == null || it.type == type) }
+            is WordParagraph -> b.inlines.any { it is WordInline.Field && (type == null || it.type == type) } || listOf(b).withTextBoxes().drop(1).let { it.isNotEmpty() && hasFields(it, type) }
             is WordTable -> b.rows.any { r -> r.cells.any { hasFields(it.blocks, type) } }
         }
     }
@@ -711,7 +763,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
 
     private fun put(o: Reserved) {
         zones.add(o.zone)
-        if (o.behind) behind.add(o.op) else front.add(o.op)
+        draw(o.op, o.behind)
     }
 
     /** The lines of [p], which go around objects where there are any. */
@@ -771,15 +823,14 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                     ),
                 )
             }
-            ops.add(m.op(pg.marginLeftPt, at, range.first, range.last + 1))
+            lineOps(m, pg.marginLeftPt, at, range) { ops.add(it) }
             y = at + h
         }
         addNotes(m.notesIn(from, to))
         if (first) {
             for (f in m.floats) {
                 if (f.wrap != null) continue
-                val op = resolveFloat(f, top)
-                if (f.behindText) behind.add(op) else front.add(op)
+                draw(resolveFloat(f, top), f.behindText)
             }
         }
         pageHasContent = true
@@ -802,8 +853,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             row.ops.forEach { ops.add(it.moved(pg.marginLeftPt, y)) }
             addNotes(row.notes)
             row.floats.forEach { f ->
-                val op = resolveFloat(f.f, y + f.paraTop)
-                if (f.f.behindText) behind.add(op) else front.add(op)
+                draw(resolveFloat(f.f, y + f.paraTop), f.f.behindText)
             }
             y += row.height
             pageHasContent = true
@@ -845,7 +895,49 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             // What text goes around is kept on the page, as Word does.
             if (f.wrap == null) it else it.coerceIn(0f, max(0f, pg.heightPt - f.heightPt))
         }
-        return ImageOp(x, yy, f.widthPt, f.heightPt, f.image, f.chart, f.diagram)
+        return ImageOp(x, yy, f.widthPt, f.heightPt, f.image, f.chart, f.diagram, f.drawing, Stance(f.order))
+    }
+
+    /** Draws floating object [op] on the page being filled. Text is over that of the page even when its box is under it. */
+    private fun draw(op: ImageOp, behindText: Boolean) = apart(op) { if (behindText && it !is TextOp) behind.add(it) else front.add(it) }
+
+    /** Gives [add] what draws lines [range] of [m] with the first at ([x], [y]), and shapes in them. */
+    private fun lineOps(m: Para, x: Float, y: Float, range: IntRange, add: (PageOp) -> Unit) {
+        add(m.op(x, y, range.first, range.last + 1))
+        for (d in m.drawings) {
+            if (d.line in range) apart(ImageOp(x + d.x, y - m.lineTop(range.first) + d.y, 0f, 0f, null, drawing = d.drawing), add)
+        }
+    }
+
+    /** Gives [add] what [op] consists of: itself, or the shapes and the laid-out text of a drawing. */
+    private fun apart(op: ImageOp, add: (PageOp) -> Unit) {
+        val drawing = op.drawing
+        if (drawing == null) {
+            add(op)
+            return
+        }
+        for (l in drawing.layers) {
+            add(ImageOp(op.x + l.xPt, op.y + l.yPt, l.shapes.widthEmu / EMU_PT, l.shapes.heightEmu / EMU_PT, null, diagram = l.shapes, stance = op.stance))
+            val box = l.box ?: continue
+            val width = (box.widthPt - box.insetLeftPt - box.insetRightPt).coerceAtLeast(12f)
+            val text = stack(l.blocks, width)
+            val spare = max(0f, box.heightPt - box.insetTopPt - box.insetBottomPt - text.height)
+            val left = op.x + box.xPt
+            val top = op.y + box.yPt
+            val dx = left + box.insetLeftPt
+            val dy = top + box.insetTopPt + when (box.anchor) {
+                VAlign.CENTER -> spare / 2
+                VAlign.BOTTOM -> spare
+                else -> 0f
+            }
+            val turn = if (box.rotation % 360f == 0f) null else Turn(box.rotation, left + box.widthPt / 2, top + box.heightPt / 2)
+            fun place(o: PageOp) {
+                val moved = o.moved(dx, dy)
+                add(moved.with(Stance(op.stance.order, moved.stance.turn ?: turn)))
+            }
+            text.ops.forEach(::place)
+            for (f in text.floats) apart(inColumn(f.f, f.paraTop, width), ::place)
+        }
     }
 
     // ------------------------------------------------------------------ unpaginated stacks (cells, headers)
@@ -869,7 +961,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             else -> f.xPt.coerceIn(0f, room)
         }
         val top = if (f.vRelative == "paragraph" || f.vRelative == "line") paraTop else 0f
-        return ImageOp(x, max(0f, top + if (f.vAlign == null) f.yPt else 0f), f.widthPt, f.heightPt, f.image, f.chart, f.diagram)
+        return ImageOp(x, max(0f, top + if (f.vAlign == null) f.yPt else 0f), f.widthPt, f.heightPt, f.image, f.chart, f.diagram, f.drawing, Stance(f.order))
     }
 
     /** As [stack], but null when an object was found, and added to [known], that text above it goes around. */
@@ -905,7 +997,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                             }
                             zones.add(zone)
                         }
-                        objects.add(op)
+                        apart(op) { objects.add(it) }
                     }
                     lines.layFrom(0, yy, zones)
                     val m = lines.m
@@ -914,7 +1006,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                         b.props.shading?.let {
                             out.add(RectOp(b.props.indentLeftPt, at, width - b.props.indentLeftPt - b.props.indentRightPt, h, it))
                         }
-                        out.add(m.op(0f, at, range.first, range.last + 1))
+                        lineOps(m, 0f, at, range) { out.add(it) }
                         yy = at + h
                     }
                     notes.addAll(m.notesIn(0, m.lineCount))
@@ -1048,6 +1140,8 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         const val OBJ = '￼'
         /** Height of the band holding the rule above footnotes and endnotes: one line of 11pt text. */
         const val SEPARATOR_H = 13f
+
+        private const val EMU_PT = 12700f
     }
 }
 
@@ -1064,6 +1158,11 @@ internal abstract class Para(
 
     /** Lines [fromLine] until [toLine], with the first of them at ([x], [y]). */
     abstract fun op(x: Float, y: Float, fromLine: Int, toLine: Int): PageOp
+
+    /** Shapes in the lines, with where they are in the paragraph. */
+    open val drawings: List<InLine> get() = emptyList()
+
+    class InLine(val line: Int, val x: Float, val y: Float, val drawing: WordDrawing)
 
     val height get() = if (lineCount == 0) 0f else lineBottom(lineCount - 1)
 
@@ -1103,7 +1202,15 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         val shown: IntArray? = null,
         /** Empty room at the top of lines, by number, which is not part of them. */
         val raised: Map<Int, Float> = emptyMap(),
+        slotDrawings: List<Pair<Int, WordDrawing>> = emptyList(),
     ) : Para(props, floats, notes) {
+        override val drawings = slotDrawings.mapNotNull { (i, d) ->
+            layout.placeholderRects.getOrNull(i)?.let { r ->
+                val line = layout.getLineForVerticalPosition(r.center.y)
+                InLine(shown?.indexOf(line)?.coerceAtLeast(0) ?: line, boxLeft + r.left / U, r.top / U, d)
+            }
+        }
+
         override val lineCount get() = shown?.size ?: layout.lineCount
 
         override fun lineTop(i: Int) = layout.getLineTop(shown?.get(i) ?: i) / U + (raised[i] ?: 0f)
@@ -1146,6 +1253,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         val h: Float,
         val chart: Chart? = null,
         val diagram: Diagram? = null,
+        val drawing: WordDrawing? = null,
     ) : Slot
 
     /** A paragraph ready to be broken into lines. */
@@ -1290,6 +1398,11 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
                     slots.add(ImageSlot(b.length, null, inl.widthPt.coerceAtLeast(1f), inl.heightPt.coerceAtLeast(1f), diagram = inl.diagram))
                     b.append(WordLayoutEngine.OBJ)
                 }
+                is WordInline.DrawingObject -> {
+                    hasImage = true
+                    slots.add(ImageSlot(b.length, null, inl.widthPt.coerceAtLeast(1f), inl.heightPt.coerceAtLeast(1f), drawing = inl.drawing))
+                    b.append(WordLayoutEngine.OBJ)
+                }
                 is WordInline.Floating -> floats.add(inl)
                 is WordInline.NoteRef -> {
                     inl.footnote?.let { notes.add(b.length to it) }
@@ -1341,10 +1454,11 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         val images = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.image?.let { i to it } }
         val charts = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.chart?.let { i to it } }
         val diagrams = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.diagram?.let { i to it } }
+        val drawings = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.drawing?.let { i to it } }
         val leaders = slots.indices.mapNotNull { i -> if (content.tabWidths[i] < 2f) null else content.leaders[i]?.let { i to it } }
         val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
         val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)).let { shown?.indexOf(it)?.coerceAtLeast(0) ?: it } to i }
-        return TextPara(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source, shown, wrapped?.raised.orEmpty())
+        return TextPara(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source, shown, wrapped?.raised.orEmpty(), drawings)
     }
 
     /**

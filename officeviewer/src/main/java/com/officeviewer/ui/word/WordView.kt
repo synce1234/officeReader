@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.CompositingStrategy
@@ -347,16 +348,17 @@ internal fun commentsAt(page: Page, x: Float, y: Float, slop: Float): List<Int>?
     spanAt(page, x, y, slop) { it.comments }
 
 private inline fun <T> spanAt(page: Page, x: Float, y: Float, slop: Float, spans: (TextOp) -> List<Pair<IntRange, T>>): T? {
-    for (op in page.ops) {
+    for (op in page.ops.asReversed()) {
         if (op !is TextOp) continue
         val list = spans(op)
         if (list.isEmpty()) continue
-        val ly = y - op.y
+        val p = op.local(Offset(x, y))
+        val ly = p.y - op.y
         if (ly < op.clipTop - slop || ly > op.clipBottom + slop) continue
         val layout = op.layout
         val line = layout.getLineForVerticalPosition(ly * U)
         if (ly < layout.getLineTop(line) / U - slop || ly > layout.getLineBottom(line) / U + slop) continue
-        val lx = (x - op.x) * U
+        val lx = (p.x - op.x) * U
         for ((range, value) in list) {
             for (i in range) {
                 if (i >= layout.layoutInput.text.length || layout.getLineForOffset(i) != line) continue
@@ -372,7 +374,7 @@ private inline fun <T> spanAt(page: Page, x: Float, y: Float, slop: Float, spans
 internal fun bookmarkAt(pages: List<Page>, name: String): Pair<Int, Float>? {
     pages.forEachIndexed { i, page ->
         for (op in page.ops) {
-            if (op is TextOp && op.bookmarks.any { it.equals(name, ignoreCase = true) }) return i to op.y + op.clipTop
+            if (op is TextOp && op.bookmarks.any { it.equals(name, ignoreCase = true) }) return i to op.onPage(Rect(op.x, op.y + op.clipTop, op.x + op.layout.size.width / U, op.y + op.clipBottom)).top
         }
     }
     return null
@@ -406,7 +408,7 @@ private fun rangeBoxes(op: TextOp, range: IntRange): List<Rect> {
         }
     }
     box?.let { boxes.add(it) }
-    return boxes.map { Rect(op.x + it.left / U, op.y + it.top / U, op.x + it.right / U, op.y + it.bottom / U) }
+    return boxes.map { op.onPage(Rect(op.x + it.left / U, op.y + it.top / U, op.x + it.right / U, op.y + it.bottom / U)) }
 }
 
 /** Matches of [folded] (see [TextSearch.query]) in the text of [pages], in reading order. */
@@ -501,7 +503,7 @@ private fun PageView(
                         e.openAt(last.source, text, text.length)
                         return@tapWhere true
                     } ?: return@tapWhere false
-                    val offset = op.layout.getOffsetForPosition(Offset((px - op.x) * U, (py - op.y) * U))
+                    val offset = op.layout.getOffsetForPosition((op.local(Offset(px, py)) - Offset(op.x, op.y)) * U)
                     e.openAt(op.source, op.layout.layoutInput.text, offset)
                     return@tapWhere true
                 }
@@ -522,8 +524,8 @@ private fun PageView(
                 pageLayer.compositingStrategy = if (zoomed) CompositingStrategy.Auto else CompositingStrategy.Offscreen
                 pageLayer.record {
                     scale(s, s, pivot = Offset.Zero) {
-                        for (op in page.behind) drawOp(op, images, page, s, charts, diagrams)
-                        for (op in page.ops) drawOp(op, images, page, s, charts, diagrams)
+                        for (op in page.behind) turned(op) { drawOp(op, images, page, s, charts, diagrams) }
+                        for (op in page.ops) turned(op) { drawOp(op, images, page, s, charts, diagrams) }
                     }
                 }
                 onDrawBehind {
@@ -553,8 +555,10 @@ private fun PageView(
                             for (r in marks) drawRect(MARK, r.topLeft, r.size)
                             for (r in currentMarks) drawRect(CURRENT_MARK, r.topLeft, r.size)
                             for ((op, path) in selected) {
-                                clipRect(-page.widthPt, op.y + op.clipTop, page.widthPt * 2, op.y + op.clipBottom) {
-                                    translate(op.x, op.y) { scale(1f / U, 1f / U, pivot = Offset.Zero) { drawPath(path, SELECTION) } }
+                                turned(op) {
+                                    clipRect(-page.widthPt, op.y + op.clipTop, page.widthPt * 2, op.y + op.clipBottom) {
+                                        translate(op.x, op.y) { scale(1f / U, 1f / U, pivot = Offset.Zero) { drawPath(path, SELECTION) } }
+                                    }
                                 }
                             }
                             if (handles.isNotEmpty()) {
@@ -573,6 +577,12 @@ private val wordDashCache = HashMap<Int, PathEffect>()
 private fun cachedDash(on: Float, off: Float): PathEffect {
     val k = ((on * 100f).roundToInt() shl 16) xor (off * 100f).roundToInt()
     return wordDashCache.getOrPut(k) { PathEffect.dashPathEffect(floatArrayOf(on, off)) }
+}
+
+/** Draws [op] by [draw], turned as it is on the page. */
+private inline fun DrawScope.turned(op: PageOp, draw: DrawScope.() -> Unit) {
+    val turn = op.stance.turn
+    if (turn == null) draw() else rotate(turn.degrees, Offset(turn.x, turn.y), draw)
 }
 
 private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, page: Page, scale: Float, charts: ChartPainter, diagrams: DiagramPainter) {

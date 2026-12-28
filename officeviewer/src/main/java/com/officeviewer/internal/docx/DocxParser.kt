@@ -24,6 +24,7 @@ import com.officeviewer.model.LineRule
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.PageSetup
 import com.officeviewer.model.ParagraphProps
+import com.officeviewer.model.PictureElement
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.TabAlign
 import com.officeviewer.model.TabStop
@@ -39,6 +40,7 @@ import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordComment
 import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
@@ -1009,8 +1011,12 @@ internal class DocxParser(
             val w = (ext?.floatAttr("cx") ?: 0f) / EMU_PER_PT
             val h = (ext?.floatAttr("cy") ?: 0f) / EMU_PER_PT
 
-            container.descendants("txbxContent").forEach { tx ->
-                extra.addAll(Reader(part).blocks(tx.children, null))
+            // A shape, a group of them or a canvas.
+            container.path("graphic", "graphicData")?.children?.firstOrNull { it.name in WORD_SHAPES }?.let { shape ->
+                if (container.child("docPr")?.attr("hidden").isTrue()) return
+                val drawing = shapes(shape, "$w#$h", extra) { DocxShapes.read(pkg, part, shape, theme, w * EMU_PER_PT, h * EMU_PER_PT) } ?: return
+                out.add(if (container.name == "anchor") floating(container, w, h, drawing = drawing) else WordInline.DrawingObject(drawing, w, h))
+                return
             }
             // A chart (c:chart), a SmartArt diagram (dgm:relIds), else a picture.
             val gd = container.descendants("graphicData").firstOrNull()
@@ -1031,25 +1037,7 @@ internal class DocxParser(
             if (w <= 0f || h <= 0f) return
 
             if (container.name == "anchor") {
-                val ph = container.child("positionH")
-                val pv = container.child("positionV")
-                out.add(
-                    WordInline.Floating(
-                        image = img,
-                        widthPt = w,
-                        heightPt = h,
-                        xPt = (ph?.child("posOffset")?.text?.trim()?.toFloatOrNull() ?: 0f) / EMU_PER_PT,
-                        yPt = (pv?.child("posOffset")?.text?.trim()?.toFloatOrNull() ?: 0f) / EMU_PER_PT,
-                        hRelative = ph?.attr("relativeFrom") ?: "column",
-                        vRelative = pv?.attr("relativeFrom") ?: "paragraph",
-                        hAlign = ph?.child("align")?.text?.trim(),
-                        vAlign = pv?.child("align")?.text?.trim(),
-                        behindText = container.attr("behindDoc") == "1",
-                        chart = chart,
-                        diagram = diagram,
-                        wrap = textWrap(container),
-                    ),
-                )
+                out.add(floating(container, w, h, img, chart, diagram))
             } else if (img != null) {
                 out.add(WordInline.Image(img, w, h))
             } else if (chart != null) {
@@ -1081,15 +1069,133 @@ internal class DocxParser(
             )
         }
 
+        private fun floating(
+            anchor: XElement,
+            w: Float,
+            h: Float,
+            image: ImageData? = null,
+            chart: Chart? = null,
+            diagram: Diagram? = null,
+            drawing: WordDrawing? = null,
+        ): WordInline.Floating {
+            val ph = anchor.child("positionH")
+            val pv = anchor.child("positionV")
+            return WordInline.Floating(
+                image = image,
+                widthPt = w,
+                heightPt = h,
+                xPt = (ph?.child("posOffset")?.text?.trim()?.toFloatOrNull() ?: 0f) / EMU_PER_PT,
+                yPt = (pv?.child("posOffset")?.text?.trim()?.toFloatOrNull() ?: 0f) / EMU_PER_PT,
+                hRelative = ph?.attr("relativeFrom") ?: "column",
+                vRelative = pv?.attr("relativeFrom") ?: "paragraph",
+                hAlign = ph?.child("align")?.text?.trim(),
+                vAlign = pv?.child("align")?.text?.trim(),
+                behindText = anchor.attr("behindDoc") == "1",
+                chart = chart,
+                diagram = diagram,
+                wrap = textWrap(anchor),
+                drawing = drawing,
+                order = anchor.attr("relativeHeight")?.trim()?.toLongOrNull() ?: 0,
+            )
+        }
+
+        /**
+         * What [read] gets from [e], with the text of its text boxes; null when that is nothing. Text of shapes that are not
+         * shown goes to [extra], after the paragraph. Shapes read before are the same objects, told by [e] and [size].
+         */
+        @Suppress("UNCHECKED_CAST")
+        private fun shapes(e: XElement, size: String, extra: MutableList<WordBlock>, read: () -> List<DrawnShape>): WordDrawing? {
+            val texts = DocxShapes.texts(e)
+            val key = StringBuilder(part).append("#shapes#").append(size).also { e.describe(it, DocxShapes.TEXT) }.toString()
+            val layers = drawingCache.getOrPut(key) { runCatching { DocxShapes.layers(read()) }.getOrDefault(emptyList()) } as List<DocxShapes.Layer>
+            fun blocks(i: Int) = Reader(part).blocks(texts[i].children, null)
+            val shown = layers.mapNotNullTo(HashSet()) { it.text }
+            for (i in texts.indices) if (i !in shown) extra.addAll(blocks(i))
+            if (layers.isEmpty()) return null
+            return DocxShapes.drawing(layers) { i, color -> blocks(i).let { if (color == null) it else colored(it, color) } }
+        }
+
+        /** [blocks] with text of [color] where they do not say. */
+        private fun colored(blocks: List<WordBlock>, color: Int): List<WordBlock> {
+            fun of(p: RunProps) = if (p.color == null) p.copy(color = color) else p
+            return blocks.map { b ->
+                when (b) {
+                    is WordParagraph -> WordParagraph(
+                        b.inlines.map { i ->
+                            when (i) {
+                                is WordInline.Text -> WordInline.Text(i.text, of(i.props))
+                                is WordInline.Field -> WordInline.Field(i.type, of(i.props))
+                                else -> i
+                            }
+                        },
+                        b.props, b.listLabel, b.listLabelRun?.let(::of), b.bookmarks, b.source,
+                    )
+                    is WordTable -> WordTable(
+                        b.rows.map { r ->
+                            WordTableRow(
+                                r.cells.map { with(it) { WordTableCell(colored(this.blocks, color), gridSpan, vMerge, shading, borders, vAlign, marginLeftPt, marginRightPt, changes) } },
+                                r.heightPt, r.exactHeight,
+                            )
+                        },
+                        b.gridColumnsPt, b.alignment, b.indentPt,
+                    )
+                }
+            }
+        }
+
         private fun vml(e: XElement, out: MutableList<WordInline>, extra: MutableList<WordBlock>) {
-            e.descendants("txbxContent").forEach { tx -> extra.addAll(Reader(part).blocks(tx.children, null)) }
-            val shape = e.descendants("shape").firstOrNull() ?: e.descendants("rect").firstOrNull() ?: return
-            val data = shape.child("imagedata") ?: return
-            val img = image(data.relAttr("id") ?: data.attr("id")) ?: return
-            val style = parseCssStyle(shape.attr("style"))
-            val w = style["width"]?.let { cssLength(it) } ?: return
-            val h = style["height"]?.let { cssLength(it) } ?: return
-            out.add(WordInline.Image(img, w, h))
+            for (shape in e.children) {
+                if (shape.name !in VmlShapes.SHAPES) continue
+                val style = parseCssStyle(shape.attr("style"))
+                // Read even when the shapes are known, for where they are.
+                val drawn = runCatching { VmlShapes(::image).read(shape) }.getOrNull()
+                val drawing = shapes(shape, "", extra) { drawn?.shapes.orEmpty() }
+                if (drawing == null || drawn == null) continue
+                // A picture alone stays one.
+                val picture = (drawn.shapes.singleOrNull()?.takeIf { it.text == null }?.element as? PictureElement)?.image?.let { image(shape.child("imagedata")?.let { i -> i.relAttr("id") ?: i.attr("id") }) }
+                if (style["position"] != "absolute") {
+                    out.add(if (picture != null) WordInline.Image(picture, drawn.w, drawn.h) else WordInline.DrawingObject(drawing, drawn.w, drawn.h))
+                    continue
+                }
+                fun relative(axis: String, line: String) = when (val r = style["mso-position-$axis-relative"]) {
+                    null, "text", "char", "line" -> line
+                    else -> r.split('-').mapIndexed { i, s -> if (i == 0) s else s.replaceFirstChar { it.uppercase() } }.joinToString("").removeSuffix("Area")
+                }
+                fun align(axis: String, names: Set<String>) = style["mso-position-$axis"]?.takeIf { it in names }
+                val order = style["z-index"]?.toLongOrNull() ?: 0
+                out.add(
+                    WordInline.Floating(
+                        picture, drawn.w, drawn.h, drawn.x, drawn.y,
+                        hRelative = relative("horizontal", "column"),
+                        vRelative = relative("vertical", "paragraph"),
+                        hAlign = align("horizontal", setOf("left", "center", "right")),
+                        vAlign = align("vertical", setOf("top", "center", "bottom")),
+                        behindText = order < 0,
+                        wrap = vmlWrap(shape, style),
+                        drawing = drawing.takeIf { picture == null },
+                        order = order,
+                    ),
+                )
+            }
+            // What is not a shape, such as a control, may have text too.
+            for (other in e.children) if (other.name !in VmlShapes.SHAPES) DocxShapes.texts(other).forEach { extra.addAll(Reader(part).blocks(it.children, null)) }
+        }
+
+        private fun vmlWrap(shape: XElement, style: Map<String, String>): TextWrap? {
+            val e = shape.child("wrap") ?: return null
+            val kind = when (e.attr("type")) {
+                "square" -> TextWrap.Kind.SQUARE
+                "tight" -> TextWrap.Kind.TIGHT
+                "through" -> TextWrap.Kind.THROUGH
+                "topAndBottom" -> TextWrap.Kind.TOP_AND_BOTTOM
+                else -> return null
+            }
+            fun distance(side: String, usual: Float) = (style["mso-wrap-distance-$side"]?.let { cssLength(it) } ?: usual).coerceIn(0f, MAX_DISTANCE_PT)
+            val corners = shape.attr("wrapcoords").orEmpty().split(' ', ',').mapNotNull { it.trim().toIntOrNull() }
+            return TextWrap(
+                kind, TextWrap.sides(e.attr("side")), distance("left", 9f), distance("top", 0f), distance("right", 9f), distance("bottom", 0f),
+                WrapPoint.outline(corners.size / 2) { corners[it * 2] to corners[it * 2 + 1] },
+            )
         }
 
         // ------------------------------------------------------------ tables
@@ -1378,6 +1484,9 @@ internal class DocxParser(
         private const val DELETED_OBJECT = '▣'
 
         const val EMU_PER_PT = 12700f
+
+        /** What a drawing holds when it is shapes: one, a group or a canvas. */
+        private val WORD_SHAPES = setOf("wsp", "wgp", "wpc")
 
         /** The most Word allows between an object and the text around it. */
         const val MAX_DISTANCE_PT = 22 * 72f

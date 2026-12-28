@@ -40,19 +40,22 @@ internal fun wordPosAt(pages: List<Page>, pi: Int, x: Float, y: Float, slop: Flo
     var bestScore = Float.MAX_VALUE
     page.ops.forEachIndexed { k, op ->
         if (op !is TextOp) return@forEachIndexed
-        val dx = max(max(op.x - x, x - (op.x + op.layout.size.width / U)), 0f)
-        val dy = max(max(op.y + op.clipTop - y, y - (op.y + op.clipBottom)), 0f)
+        val p = op.local(Offset(x, y))
+        val dx = max(max(op.x - p.x, p.x - (op.x + op.layout.size.width / U)), 0f)
+        val dy = max(max(op.y + op.clipTop - p.y, p.y - (op.y + op.clipBottom)), 0f)
         if (slop != null && (dx > slop || dy > slop)) return@forEachIndexed
         // Being beside a line matters more than being above or below the text.
         val score = dy * 4f + dx
-        if (score < bestScore) {
+        // Of texts one over the other, the one on top.
+        if (score < bestScore || score == 0f) {
             bestScore = score
             best = k
         }
     }
     val op = page.textOp(best) ?: return null
-    val ly = if (op.clipBottom > op.clipTop) (y - op.y).coerceIn(op.clipTop + 0.01f, op.clipBottom - 0.01f) else op.clipTop
-    val off = op.layout.getOffsetForPosition(Offset((x - op.x) * U, ly * U))
+    val p = op.local(Offset(x, y))
+    val ly = if (op.clipBottom > op.clipTop) (p.y - op.y).coerceIn(op.clipTop + 0.01f, op.clipBottom - 0.01f) else op.clipTop
+    val off = op.layout.getOffsetForPosition(Offset((p.x - op.x) * U, ly * U))
     val shown = shownRange(op)
     return WordPos(pi, best, if (shown.isEmpty()) off else off.coerceIn(shown.first, shown.last + 1))
 }
@@ -168,8 +171,8 @@ internal fun selectAll(pages: List<Page>): WordSelection? {
     return if (start < end) WordSelection(start, end) else null
 }
 
-/** Where a handle stands: its x and the top and bottom of its line, in points on page [page]. */
-internal class HandleLine(val page: Int, val x: Float, val top: Float, val bottom: Float)
+/** Where a handle stands: its x, the top and bottom of its line and the [middle] of that, in points on page [page]. */
+internal class HandleLine(val page: Int, val x: Float, val top: Float, val bottom: Float, val middle: Offset)
 
 /** Where handle [h] of [sel] stands. */
 internal fun handleLine(pages: List<Page>, sel: WordSelection, h: Handle): HandleLine? {
@@ -182,7 +185,11 @@ internal fun handleLine(pages: List<Page>, sel: WordSelection, h: Handle): Handl
     val shown = shownRange(op)
     val line = if (h == Handle.END && off > 0 && off > shown.first) l.getLineForOffset(off - 1) else l.getLineForOffset(off)
     val x = if (h == Handle.END && l.getLineForOffset(off) != line) l.getLineRight(line) else l.getHorizontalPosition(off, true)
-    return HandleLine(pos.page, op.x + x / U, op.y + l.getLineTop(line) / U, op.y + l.getLineBottom(line) / U)
+    val at = Rect(op.x + x / U, op.y + l.getLineTop(line) / U, op.x + x / U, op.y + l.getLineBottom(line) / U)
+    val turn = op.stance.turn ?: return HandleLine(pos.page, at.left, at.top, at.bottom, at.center)
+    val foot = turn.apply(at.bottomLeft)
+    val head = turn.apply(at.topLeft)
+    return HandleLine(pos.page, foot.x, min(head.y, foot.y), foot.y, turn.apply(at.center))
 }
 
 /** The highlight of [sel] on page [pi]: for each text op, the path to fill, in that op's layout pixels. */
@@ -252,7 +259,7 @@ internal class WordSelector(
     override fun handlePoint(h: Handle): Offset? {
         val sel = get() ?: return null
         val line = handleLine(pages, sel, h) ?: return null
-        return toBox(line.page, line.x, (line.top + line.bottom) / 2)
+        return toBox(line.page, line.middle.x, line.middle.y)
     }
 
     override fun selectAt(p: Offset): Boolean {

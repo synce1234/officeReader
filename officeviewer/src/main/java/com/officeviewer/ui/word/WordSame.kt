@@ -1,6 +1,7 @@
 package com.officeviewer.ui.word
 
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
@@ -49,8 +50,13 @@ private fun WordInline.sameAs(o: WordInline): Boolean = this === o || when (this
     is WordInline.DiagramObject -> o is WordInline.DiagramObject && diagram === o.diagram && widthPt == o.widthPt && heightPt == o.heightPt
     is WordInline.Floating -> o is WordInline.Floating && image === o.image && chart === o.chart && diagram === o.diagram &&
         widthPt == o.widthPt && heightPt == o.heightPt && xPt == o.xPt && yPt == o.yPt &&
-        hRelative == o.hRelative && vRelative == o.vRelative && hAlign == o.hAlign && vAlign == o.vAlign && behindText == o.behindText && wrap == o.wrap
+        hRelative == o.hRelative && vRelative == o.vRelative && hAlign == o.hAlign && vAlign == o.vAlign && behindText == o.behindText && wrap == o.wrap &&
+        order == o.order && (if (drawing == null || o.drawing == null) drawing === o.drawing else drawing.sameAs(o.drawing))
+    is WordInline.DrawingObject -> o is WordInline.DrawingObject && widthPt == o.widthPt && heightPt == o.heightPt && drawing.sameAs(o.drawing)
 }
+
+private fun WordDrawing.sameAs(o: WordDrawing): Boolean = this === o ||
+    sameLists(layers, o.layers) { a, b -> a.shapes === b.shapes && a.xPt == b.xPt && a.yPt == b.yPt && a.box == b.box && sameBlocks(a.blocks, b.blocks) }
 
 private inline fun <T> sameLists(a: List<T>, b: List<T>, same: (T, T) -> Boolean): Boolean {
     if (a.size != b.size) return false

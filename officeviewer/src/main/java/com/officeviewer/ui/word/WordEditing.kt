@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -953,7 +954,10 @@ internal fun WordNotice(editor: WordEditor, modifier: Modifier = Modifier) {
 // ------------------------------------------------------------------ paragraphs on pages
 
 /** The box of [op]'s lines on its page, in points. */
-private fun boxOf(op: TextOp) = Rect(op.x, op.y + op.clipTop, op.x + op.layout.size.width / U, op.y + op.clipBottom)
+private fun boxOf(op: TextOp) = op.onPage(flatBox(op))
+
+/** The same before the text is turned. */
+private fun flatBox(op: TextOp) = Rect(op.x, op.y + op.clipTop, op.x + op.layout.size.width / U, op.y + op.clipBottom)
 
 /** The text at ([x], [y]), in points on [page], or the nearest within [slop] (between two paragraphs). */
 internal fun textAt(page: Page, x: Float, y: Float, slop: Float): TextOp? {
@@ -961,10 +965,12 @@ internal fun textAt(page: Page, x: Float, y: Float, slop: Float): TextOp? {
     var bestD = slop * 2
     for (op in page.ops) {
         if (op !is TextOp) continue
-        val b = boxOf(op)
-        if (x < b.left - slop || x > b.right + slop) continue
-        val d = maxOf(b.top - y, y - b.bottom, 0f)
-        if (d < bestD) {
+        val b = flatBox(op)
+        val p = op.local(Offset(x, y))
+        if (p.x < b.left - slop || p.x > b.right + slop) continue
+        val d = maxOf(b.top - p.y, p.y - b.bottom, 0f)
+        // Of texts one over the other, the one on top.
+        if (d < bestD || d == 0f && p.x in b.left..b.right) {
             best = op
             bestD = d
         }

@@ -302,6 +302,43 @@ internal class PptxParser(
         }
     }
 
+    /** A shape in a Word document, without the text that [source] has for it. */
+    class WordShape(val element: SlideElement, val source: XElement)
+
+    /** Adds what [e] draws to [out]; [frame] is where it is when it does not say. */
+    private fun wordShape(e: XElement, part: String, ctx: Ctx, xf: Xf, frame: Transform?, out: MutableList<WordShape>) {
+        if (isHidden(e) || e.child("cNvPr")?.attr("hidden").let { it == "1" || it == "true" }) return
+        when (e.name) {
+            "wsp", "sp", "cxnSp" -> {
+                val spPr = e.child("spPr")
+                val style = e.child("style")
+                val t = transform(spPr?.child("xfrm"), xf) ?: frame ?: return
+                val fill = if (hasFill(spPr)) fill(spPr!!, part, ctx.colors) else styleFill(style, ctx.colors)
+                out.add(WordShape(ShapeElement(t, geometry(spPr) ?: Geometry(), fill, lineOf(spPr?.child("ln"), style, ctx.colors), null), e))
+            }
+            "pic" -> picture(e, part, ctx, xf)?.let { out.add(WordShape(it, e)) }
+            "wgp", "grpSp" -> {
+                val xfrm = e.child("grpSpPr")?.child("xfrm")
+                val group = transform(xfrm, xf)
+                val inner = ArrayList<WordShape>()
+                for (c in e.children) wordShape(c, part, ctx, xf.then(groupXf(xfrm)), null, inner)
+                out.addAll(if (group == null) inner else inner.map { WordShape(it.element.turnedWith(group), it.source) })
+            }
+            "wpc" -> for (c in e.children) wordShape(c, part, ctx, xf, null, out)
+        }
+    }
+
+    /** This element of a group that is itself turned or mirrored, as [group] says. */
+    private fun SlideElement.turnedWith(group: Transform): SlideElement {
+        if (group.rotation == 0f && !group.flipH && !group.flipV) return this
+        val moved = xf.turnedWith(group)
+        return when (this) {
+            is ShapeElement -> ShapeElement(moved, geometry, fill, line, text)
+            is PictureElement -> PictureElement(moved, image, cropLeft, cropTop, cropRight, cropBottom, line, geometry)
+            is TableElement, is ChartElement -> this
+        }
+    }
+
     private fun picture(e: XElement, part: String, ctx: Ctx, xf: Xf): PictureElement? {
         val (lay, mas) = inherited(e, ctx)
         val spPr = e.child("spPr")
@@ -852,6 +889,22 @@ internal class PptxParser(
         private val FILL_NAMES = setOf("noFill", "solidFill", "gradFill", "blipFill", "pattFill")
         private const val NO_STYLE_GRID = "{5940675A-B579-460E-94D1-54222C63F5DA}"
         private const val NO_STYLE_NO_GRID = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"
+
+        /** The color text in shape [e] has where it says none; null when the shape does not say either. */
+        fun textColor(e: XElement, theme: Theme): Int? = e.child("style")?.child("fontRef")?.let { ColorResolver(theme).resolve(it) }
+
+        /**
+         * Reads the shapes of a Word document in [root], a shape (wsp), a group (wgp) or a canvas (wpc) that fills a frame of
+         * [widthEmu] by [heightEmu]. Their text is Word's, so it is left to the caller: [WordShape.source] is where it is.
+         */
+        fun wordShapes(pkg: OpcPackage, part: String, root: XElement, theme: Theme, widthEmu: Float, heightEmu: Float): List<WordShape> {
+            val parser = PptxParser(pkg, part, defaultTextPt = 11f)
+            val colors = ColorResolver(theme)
+            val ctx = Ctx(MasterInfo(Template(part, XElement("", "sldMaster"), emptyList()), colors, theme), null, colors, 1, 0)
+            val out = ArrayList<WordShape>()
+            parser.wordShape(root, part, ctx, Xf.IDENTITY, Transform(0f, 0f, widthEmu, heightEmu), out)
+            return out
+        }
 
         /**
          * Reads a SmartArt diagram (from Office's precomputed diagrams/drawing*.xml) for Word or Excel,

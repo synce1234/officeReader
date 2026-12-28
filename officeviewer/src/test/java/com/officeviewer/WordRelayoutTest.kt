@@ -1,26 +1,34 @@
 package com.officeviewer
 
+import com.officeviewer.model.Diagram
 import com.officeviewer.model.FieldType
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.PageSetup
 import com.officeviewer.model.ParagraphProps
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.TextWrap
+import com.officeviewer.model.VAlign
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WordShapes
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
+import com.officeviewer.model.WordTextBox
 import com.officeviewer.model.WrapPoint
+import com.officeviewer.ui.word.ImageOp
 import com.officeviewer.ui.word.LineRoom
 import com.officeviewer.ui.word.Page
 import com.officeviewer.ui.word.Para
 import com.officeviewer.ui.word.ParagraphMeasurer
 import com.officeviewer.ui.word.RectOp
 import com.officeviewer.ui.word.Span
+import com.officeviewer.ui.word.Stance
+import com.officeviewer.ui.word.Turn
 import com.officeviewer.ui.word.WordLayoutEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -79,6 +87,36 @@ class WordRelayoutTest {
         listOf(null, "left", "center", "right").random(rnd), listOf(null, null, "top", "bottom").random(rnd), rnd.nextBoolean(),
         wrap = if (rnd.nextInt(6) == 0) null else TextWrap(TextWrap.Kind.entries.random(rnd), TextWrap.Sides.entries.random(rnd), 9f, 0f, 9f, rnd.nextInt(9).toFloat(), outline = if (rnd.nextBoolean()) null else List(rnd.nextInt(3, 9)) { WrapPoint(rnd.nextFloat(), rnd.nextFloat() * 1.2f) }),
     )
+
+    /** Text in a box somewhere on the page, turned or not. */
+    private fun textBox(rnd: Random): WordInline.Floating {
+        val p = picture(rnd)
+        val box = WordTextBox(0f, 0f, p.widthPt, p.heightPt, listOf(0f, 90f).random(rnd), anchor = VAlign.entries.random(rnd))
+        val drawing = WordDrawing(listOf(WordShapes(0f, 0f, Diagram(p.widthPt * 12700, p.heightPt * 12700, emptyList()), box, listOf(para(-9, "hộp ".repeat(rnd.nextInt(9)))))))
+        return WordInline.Floating(null, p.widthPt, p.heightPt, p.xPt, p.yPt, p.hRelative, p.vRelative, p.hAlign, p.vAlign, p.behindText, wrap = p.wrap, drawing = drawing, order = rnd.nextInt(3).toLong())
+    }
+
+    @Test
+    fun textOfABoxIsInsideItAndTurnsWithIt() {
+        fun ops(rotation: Float, anchor: VAlign): Page {
+            val box = WordTextBox(0f, 0f, 200f, 60f, rotation, 10f, 5f, 10f, 5f, anchor)
+            val drawing = WordDrawing(listOf(WordShapes(0f, 0f, Diagram(200f * 12700, 60f * 12700, emptyList()), box, listOf(para(-1, "hộp", props = ParagraphProps())))))
+            val f = WordInline.Floating(null, 200f, 60f, 100f, 50f, "page", "page", null, null, false, drawing = drawing)
+            return WordLayoutEngine(measurer).layout(doc(listOf(para(1, "a", f)))).single()
+        }
+        fun text(p: Page) = p.ops.filterIsInstance<RectOp>().last()
+        assertEquals(110f to 55f, text(ops(0f, VAlign.TOP)).let { it.x to it.y })
+        assertEquals("in the middle", 74f, text(ops(0f, VAlign.CENTER)).y, 0.01f)
+        assertEquals("at the bottom", 93f, text(ops(0f, VAlign.BOTTOM)).y, 0.01f)
+        assertEquals(Stance(0, Turn(90f, 200f, 80f)), text(ops(90f, VAlign.TOP)).stance)
+    }
+
+    @Test
+    fun objectsAreDrawnInTheirOrder() {
+        fun f(x: Float, order: Long) = WordInline.Floating(null, 50f, 50f, x, 0f, "page", "page", null, null, false, order = order)
+        val page = WordLayoutEngine(measurer).layout(doc(listOf(para(1, "a", f(1f, 9), f(2f, 3)), para(2, "b", f(3f, 5))))).single()
+        assertEquals(listOf(2f, 3f, 1f), page.ops.filterIsInstance<ImageOp>().map { it.x })
+    }
 
     private val small = PageSetup(widthPt = 594f, heightPt = 400f)
 
@@ -191,7 +229,7 @@ class WordRelayoutTest {
                 1 -> para(nextId++, words(), props = ParagraphProps(pageBreakBefore = true, spaceBeforePt = 9f))
                 2 -> if (seed % 3 == 0) para(nextId++, words(), WordInline.Field(FieldType.PAGE, RunProps())) else para(nextId++, words())
                 3 -> para(nextId++, words(), WordInline.NoteRef("*", RunProps(), -1))
-                4, 5 -> if (seed % 2 == 0) para(nextId++, words(), picture(rnd)) else para(nextId++, words())
+                4, 5 -> if (seed % 2 == 0) para(nextId++, words(), if (rnd.nextInt(3) == 0) textBox(rnd) else picture(rnd)) else para(nextId++, words())
                 else -> para(nextId++, words())
             }
 

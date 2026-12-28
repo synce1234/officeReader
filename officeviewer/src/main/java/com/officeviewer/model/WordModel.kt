@@ -192,6 +192,9 @@ sealed interface WordInline {
         internal var preview: Image? = null
         internal var placement: WordPlacement? = null
     }
+    /** Shapes and text boxes in the text flow, sized like a picture. */
+    class DrawingObject(val drawing: WordDrawing, val widthPt: Float, val heightPt: Float) : WordInline
+
     /** Page number fields, resolved when the page is laid out. */
     class Field(val type: FieldType, val props: RunProps) : WordInline
 
@@ -222,10 +225,44 @@ sealed interface WordInline {
         val diagram: Diagram? = null,
         /** How text goes around it; null when it does not, but runs over or under it. */
         val wrap: TextWrap? = null,
+        /** Shapes and text boxes, when there is nothing of the others. */
+        val drawing: WordDrawing? = null,
+        /** What has a higher one is drawn over what has a lower one. */
+        val order: Long = 0,
     ) : WordInline {
         /** What floats, as it would be in the text flow, with its placement; only there when read from an old file. */
         internal var content: WordInline? = null
     }
+}
+
+/** Shapes drawn in a document and the text in them, those further on over those before. Places are in points from the top left of the drawing. */
+class WordDrawing(val layers: List<WordShapes>)
+
+/**
+ * Some shapes of a drawing, with their top left at ([xPt], [yPt]), and the text of the last of them: [blocks], in [box].
+ * The text of [shapes] themselves is always empty.
+ */
+class WordShapes(val xPt: Float, val yPt: Float, val shapes: Diagram, val box: WordTextBox? = null, val blocks: List<WordBlock> = emptyList())
+
+/** Room for text, turned [rotation] degrees clockwise about its middle. Its size and insets are those before that. */
+data class WordTextBox(
+    val xPt: Float,
+    val yPt: Float,
+    val widthPt: Float,
+    val heightPt: Float,
+    val rotation: Float = 0f,
+    val insetLeftPt: Float = 7.2f,
+    val insetTopPt: Float = 3.6f,
+    val insetRightPt: Float = 7.2f,
+    val insetBottomPt: Float = 3.6f,
+    val anchor: VAlign = VAlign.TOP,
+)
+
+/** These blocks, each paragraph followed by what is in its text boxes. Text in cells of tables stays there. */
+internal fun List<WordBlock>.withTextBoxes(): List<WordBlock> {
+    fun drawings(p: WordParagraph) = p.inlines.mapNotNull { (it as? WordInline.Floating)?.drawing ?: (it as? WordInline.DrawingObject)?.drawing }
+    if (none { b -> b is WordParagraph && drawings(b).isNotEmpty() }) return this
+    return flatMap { b -> if (b !is WordParagraph) listOf(b) else listOf(b) + drawings(b).flatMap { d -> d.layers.flatMap { it.blocks.withTextBoxes() } } }
 }
 
 /** A corner of an outline, in parts of the width and height of the frame; it may be outside of that. */
