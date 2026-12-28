@@ -159,28 +159,99 @@ internal object FormulaFinance {
         return sum
     }
 
-    /** What to pay for 100 of a bond on the day [settlement] for a yield of [yld], [times] payments a year; [basis] is how days count. */
-    fun price(dates: FormulaDates, settlement: Double, maturity: Double, rate: Double, yld: Double, redemption: Double, times: Double, basis: Double): Double {
-        if (settlement >= maturity || rate < 0 || yld < 0 || redemption <= 0 || times !in setOf(1.0, 2.0, 4.0) || basis !in setOf(0.0, 1.0, 2.0, 3.0, 4.0)) throw Fail(NUM)
-        val months = 12 / times
-        // Payments go back from the last one; the next is [n] payments before the end.
-        var n = 1
-        while (dates.monthsBefore(maturity, n * months) > settlement) n++
-        val before = dates.monthsBefore(maturity, n * months)
-        val next = dates.monthsBefore(maturity, (n - 1) * months)
-        val whole = when (basis) {
-            1.0 -> next - before
-            3.0 -> 365 / times
-            else -> 360 / times
+    /**
+     * A bond with [times] payments a year of [rate] on 100, seen from the day [settlement]; [basis] is how days count.
+     * What is owed at the end is not part of it.
+     */
+    class Bond(dates: FormulaDates, settlement: Double, maturity: Double, rate: Double, private val times: Double, basis: Double) {
+        private val coupon = 100 * rate / times
+
+        /** How many payments are left. */
+        private val left: Int
+
+        /** The days of the period between payments that it is in, and how many of them are over and to go. */
+        private val whole: Double
+        private val gone: Double
+        private val toGo: Double
+
+        init {
+            if (settlement >= maturity || rate < 0 || times !in setOf(1.0, 2.0, 4.0) || basis !in setOf(0.0, 1.0, 2.0, 3.0, 4.0)) throw Fail(NUM)
+            val months = 12 / times
+            // Payments go back from the last one; the next is [n] payments before the end.
+            var n = 1
+            while (dates.monthsBefore(maturity, n * months) > settlement) n++
+            val before = dates.monthsBefore(maturity, n * months)
+            val next = dates.monthsBefore(maturity, (n - 1) * months)
+            left = n
+            whole = when (basis) {
+                1.0 -> next - before
+                3.0 -> 365 / times
+                else -> 360 / times
+            }
+            gone = dates.days(before, settlement, basis)
+            toGo = if (basis == 0.0 || basis == 4.0) whole - gone else next - settlement
         }
-        val gone = dates.days(before, settlement, basis)
-        val toGo = if (basis == 0.0 || basis == 4.0) whole - gone else next - settlement
-        val coupon = 100 * rate / times
-        val growth = yld / times
-        val accrued = coupon * gone / whole
-        if (n == 1) return (redemption + coupon) / (1 + toGo / whole * growth) - accrued
-        val coupons = (0 until n).sumOf { coupon / (1 + growth).pow(it + toGo / whole) }
-        return redemption / (1 + growth).pow(n - 1 + toGo / whole) + coupons - accrued
+
+        private val accrued = coupon * gone / whole
+
+        /** What to pay for it, for a yield of [yld]. */
+        fun price(yld: Double, redemption: Double): Double {
+            if (yld < 0 || redemption <= 0) throw Fail(NUM)
+            return priceFor(yld / times, redemption)
+        }
+
+        private fun priceFor(growth: Double, redemption: Double): Double {
+            if (left == 1) return (redemption + coupon) / (1 + toGo / whole * growth) - accrued
+            val coupons = (0 until left).sumOf { coupon / (1 + growth).pow(it + toGo / whole) }
+            return redemption / (1 + growth).pow(left - 1 + toGo / whole) + coupons - accrued
+        }
+
+        /** The yield for which [price] is what to pay. */
+        fun yieldFor(price: Double, redemption: Double): Double {
+            if (price <= 0 || redemption <= 0) throw Fail(NUM)
+            if (left == 1) return ((redemption + coupon) / (price + accrued) - 1) * whole / toGo * times
+            return solve(coupon / 100) { growth -> priceFor(growth, redemption) - price } * times
+        }
+
+        /** In how many years its payments come on average, each counted by its value now (Macaulay). */
+        fun duration(yld: Double): Double {
+            if (yld < 0) throw Fail(NUM)
+            var value = 0.0
+            var weighted = 0.0
+            for (k in 0 until left) {
+                val time = k + toGo / whole
+                val now = (if (k == left - 1) coupon + 100 else coupon) / (1 + yld / times).pow(time)
+                value += now
+                weighted += now * time
+            }
+            return weighted / value / times
+        }
+
+        fun modifiedDuration(yld: Double) = duration(yld) / (1 + yld / times)
+    }
+
+    /** The discount rate of what costs [price] and brings [redemption]. */
+    fun disc(dates: FormulaDates, settlement: Double, maturity: Double, price: Double, redemption: Double, basis: Double): Double {
+        if (price <= 0 || redemption <= 0 || settlement >= maturity) throw Fail(NUM)
+        return (1 - price / redemption) / dates.years(settlement, maturity, basis)
+    }
+
+    /** The days that a Treasury bill, of a year at most, still runs. */
+    private fun billDays(dates: FormulaDates, settlement: Double, maturity: Double): Double {
+        if (settlement > maturity || maturity > dates.monthsAfter(settlement, 12.0)) throw Fail(NUM)
+        return maturity - settlement
+    }
+
+    fun billPrice(dates: FormulaDates, settlement: Double, maturity: Double, discount: Double): Double {
+        val days = billDays(dates, settlement, maturity)
+        if (discount <= 0) throw Fail(NUM)
+        return 100 * (1 - discount * days / 360)
+    }
+
+    fun billYield(dates: FormulaDates, settlement: Double, maturity: Double, price: Double): Double {
+        val days = billDays(dates, settlement, maturity)
+        if (price <= 0 || days == 0.0) throw Fail(NUM)
+        return (100 - price) / price * 360 / days
     }
 
     fun effect(rate: Double, times: Double): Double = if (rate <= 0 || times < 1) throw Fail(NUM) else (1 + rate / times).pow(times) - 1

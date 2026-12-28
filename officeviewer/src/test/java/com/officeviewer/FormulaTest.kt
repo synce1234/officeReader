@@ -500,6 +500,48 @@ class FormulaTest {
         "VDB(100,10,5,3,2)" to "#NUM!", "VDB(100,10,5,-1,2)" to "#NUM!", "VDB(100,10,5,1,6)" to "#NUM!", "VDB(100,10,0,0,0)" to "#NUM!", "VDB(100,10,5,0,1,-1)" to "#NUM!",
     )
 
+    private val bondExpected = listOf(
+        // Microsoft; the year in its example for DISC, 2048, is taken for a misprint, as its 0.001038 is right for 2038
+        "ROUND(YIELD(DATE(2008,2,15),DATE(2016,11,15),5.75%,95.04287,100,2,0),6)" to "0.065", "ROUND(DURATION(DATE(2018,7,1),DATE(2048,1,1),8%,9%,2,1),7)" to "10.9191453",
+        "ROUND(MDURATION(DATE(2008,1,1),DATE(2016,1,1),8%,9%,2,1),3)" to "5.736", "ROUND(DISC(DATE(2018,7,1),DATE(2038,1,1),97.975,100,1),6)" to "0.001038",
+        "ROUND(TBILLPRICE(DATE(2008,3,31),DATE(2008,6,1),9%),2)" to "98.45", "ROUND(TBILLYIELD(DATE(2008,3,31),DATE(2008,6,1),98.45),4)" to "0.0914",
+        // LibreOffice: each way of counting, no interest
+        "ROUND(YIELD(BB,5.75%,95.04287,100,2,0),9)" to "0.065000007", "ROUND(YIELD(BB,5.75%,95.04287,100,2,1),9)" to "0.065002745", "ROUND(YIELD(BB,5.75%,95.04287,100,2,2),9)" to "0.064976856",
+        "ROUND(YIELD(BB,5.75%,95.04287,100,2,3),9)" to "0.065041068", "ROUND(YIELD(BB,5.75%,95.04287,100,2,4),9)" to "0.065000007", "ROUND(YIELD(BB,5.75%,95.04287,100,2,),9)" to "0.065000007",
+        "ROUND(YIELD(BB,0,95.04287,100,2,0),9)" to "0.005818978",
+        // excelize: four payments a year, one left, none of interest, one a year with a yield of 6400 %
+        "ROUND(YIELD(DATE(2010,1,1),DATE(2015,6,30),10%,101,100,4),9)" to "0.097626936", "ROUND(YIELD(DATE(2010,1,1),DATE(2015,6,30),10%,101,100,4,4),9)" to "0.097626936",
+        "ROUND(YIELD(DATE(2010,1,1),DATE(2010,6,30),0.5,1,1,1,4),9)" to "1.912858661", "YIELD(DATE(2010,1,1),DATE(2010,6,30),0,1,1,1,4)" to "0", "ROUND(YIELD(DATE(2010,1,1),DATE(2020,1,2),100,68.15518653988686,1,1,1),9)" to "64",
+        // Here excelize takes 90 days to go of 90 when one is over; Microsoft's formula and the F# library made to match Excel take 89, as these do
+        "ROUND(DURATION(DATE(2015,4,1),DATE(2025,3,31),10%,8%,4),9)" to "6.671645021", "ROUND(MDURATION(DATE(2015,4,1),DATE(2025,3,31),10%,8%,4),9)" to "6.540828452",
+        "DISC(DATE(2016,4,1),DATE(2021,3,31),95,100)" to "0.01", "ROUND(TBILLPRICE(DATE(2017,2,1),DATE(2017,6,30),2.75%),8)" to "98.86180556", "ROUND(TBILLYIELD(DATE(2017,2,1),DATE(2017,6,30),99),9)" to "0.024405125",
+        // By hand: 141 days of 365, then of 360; half a year of 30-day months; a bill of a whole year
+        "ROUND(DISC(DATE(2007,1,25),DATE(2007,6,15),97.975,100,1),6)" to "0.05242", "ROUND(DISC(DATE(2007,1,25),DATE(2007,6,15),97.975,100,2),6)" to "0.051702", "ROUND(DISC(DATE(2007,1,25),DATE(2007,6,15),97.975,100,3),6)" to "0.05242",
+        "ROUND(DISC(DATE(2007,1,1),DATE(2007,7,1),98,100,4),9)" to "0.04", "TBILLPRICE(DATE(2007,1,1),DATE(2008,1,1),36%)" to "63.5", "TBILLPRICE(40000,40000,5%)" to "100", "DURATION(DATE(2007,1,1),DATE(2008,1,1),5%,5%,1)" to "1",
+        // Turned around it is PRICE again
+        "ROUND(PRICE(BB,5.75%,YIELD(BB,5.75%,80,100,4,1),100,4,1),9)" to "80", "ROUND(YIELD(BB,5.75%,PRICE(BB,5.75%,30%,100,1,3),100,1,3),9)" to "0.3",
+        "ROUND(YIELD(DATE(2007,6,20),DATE(2007,11,15),5.75%,PRICE(DATE(2007,6,20),DATE(2007,11,15),5.75%,4%,100,2),100,2),9)" to "0.04",
+        // Days without their hours
+        "TBILLPRICE(DATE(2007,1,1)+0.9,DATE(2008,1,1)+0.1,36%)" to "63.5",
+        // What cannot be
+        "YIELD(40000,40000,0.1,95,100,2)" to "#NUM!", "YIELD(40000,41000,-0.1,95,100,2)" to "#NUM!", "YIELD(40000,41000,0.1,0,100,2)" to "#NUM!", "YIELD(40000,41000,0.1,95,0,2)" to "#NUM!", "YIELD(40000,41000,0.1,95,100,3)" to "#NUM!",
+        "YIELD(40000,41000,0.1,95,100,2,5)" to "#NUM!", "YIELD(40000,41000,0.1,95,100,2,-1)" to "#NUM!", "YIELD(\"x\",41000,0.1,95,100,2)" to "#VALUE!", "DURATION(40000,41000,-1,0.1,2)" to "#NUM!", "DURATION(40000,41000,0.1,-1,2)" to "#NUM!",
+        "DURATION(41000,40000,0.1,0.1,2)" to "#NUM!", "DURATION(40000,41000,0.1,0.1,3)" to "#NUM!", "MDURATION(40000,41000,0.1,0.1,2,5)" to "#NUM!", "MDURATION(40000,\"x\",0.1,0.1,2)" to "#VALUE!",
+        "DISC(41000,40000,95,100)" to "#NUM!", "DISC(40000,41000,0,100)" to "#NUM!", "DISC(40000,41000,95,0)" to "#NUM!", "DISC(40000,41000,95,100,5)" to "#NUM!", "DISC(40000,\"x\",95,100)" to "#VALUE!",
+        "TBILLPRICE(DATE(2017,1,1),DATE(2018,1,2),2.5%)" to "#NUM!", "TBILLPRICE(DATE(2017,6,30),DATE(2017,1,1),2.5%)" to "#NUM!", "TBILLPRICE(40000,40100,0)" to "#NUM!", "TBILLPRICE(\"x\",40100,1%)" to "#VALUE!",
+        "TBILLYIELD(DATE(2017,1,1),DATE(2018,1,2),99)" to "#NUM!", "TBILLYIELD(40000,40000,99)" to "#NUM!", "TBILLYIELD(40000,40100,0)" to "#NUM!",
+    ).map { (formula, text) -> formula.replace("BB", "DATE(1999,2,15),DATE(2007,11,15)") to text }
+
+    @Test
+    fun functionsOfBonds() {
+        val state = open(book(TestSheet("S", false, "A1" to "95.04287", "B1" to "=ROUND(YIELD(39583,42689,0.0575,A1,100,2),6)|0.5")))
+        state.check(*bondExpected.toTypedArray())
+        // On a day of payment what costs 100 yields its interest.
+        state.set("A1", "100")
+        assertEquals("0.0575", state.show("B1"))
+        save(state).copyTo(File(File("build/formula").apply { mkdirs() }, "bonds.xlsx"), overwrite = true)
+    }
+
     @Test
     fun functionsOfCountedDays() {
         val state = open(book(TestSheet("S", false, "A1" to "39493")))

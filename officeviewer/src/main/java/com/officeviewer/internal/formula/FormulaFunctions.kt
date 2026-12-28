@@ -40,7 +40,8 @@ internal object FormulaFunctions {
         "ISEVEN" to 1..1, "ISODD" to 1..1, "NOT" to 1..1, "TRUE" to 0..0, "FALSE" to 0..0, "NA" to 0..0,
         "PMT" to 3..5, "PV" to 3..5, "FV" to 3..5, "NPER" to 3..5, "RATE" to 3..6, "IPMT" to 4..6, "PPMT" to 4..6, "CUMIPMT" to 6..6, "CUMPRINC" to 6..6,
         "SLN" to 3..3, "SYD" to 4..4, "DB" to 4..5, "DDB" to 4..5, "EFFECT" to 2..2, "NOMINAL" to 2..2,
-        "DAYS360" to 2..3, "YEARFRAC" to 2..3, "VDB" to 5..7, "PRICE" to 6..7,
+        "DAYS360" to 2..3, "YEARFRAC" to 2..3, "VDB" to 5..7, "PRICE" to 6..7, "YIELD" to 6..7, "DURATION" to 5..6, "MDURATION" to 5..6,
+        "DISC" to 4..5, "TBILLPRICE" to 3..3, "TBILLYIELD" to 3..3,
     )
 
     /** Of [SINGLE]'s kind, but told of errors too. */
@@ -81,7 +82,7 @@ internal object FormulaFunctions {
             "STANDARDIZE TDIST TINV TTEST T.DIST T.INV T.TEST CHIDIST CHIINV CHITEST CHISQ.TEST FDIST FINV FTEST F.TEST ZTEST Z.TEST BINOMDIST " +
             "BINOM.DIST POISSON POISSON.DIST EXPONDIST EXPON.DIST CONFIDENCE CONFIDENCE.NORM CONFIDENCE.T PROB PERMUT PERMUTATIONA COMBIN COMBINA " +
             "GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM " +
-            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH PDURATION RRI YIELD DISC ACCRINT DURATION TBILLPRICE DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
+            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH PDURATION RRI ACCRINT DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
             "NETWORKDAYS.INTL WORKDAY.INTL NUMBERVALUE DOLLAR FIXED UNICHAR UNICODE ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
             "MIDB FINDB SEARCHB TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL TAKE DROP EXPAND CHOOSECOLS CHOOSEROWS WRAPROWS WRAPCOLS " +
             "DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML " +
@@ -259,10 +260,8 @@ internal object FormulaFunctions {
                 }
             }
             "EDATE", "EOMONTH" -> {
-                val (y, m, d) = dates.civil(n(0))
-                val month = m + whole(1)
-                if (name == "EOMONTH") dates.serial(y.toDouble(), month + 1, 0.0)
-                else min(dates.serial(y.toDouble(), month, d.toDouble()), dates.serial(y.toDouble(), month + 1, 0.0))
+                val (y, m) = dates.civil(n(0))
+                if (name == "EOMONTH") dates.serial(y.toDouble(), m + whole(1) + 1, 0.0) else dates.monthsAfter(n(0), whole(1))
             }
             "DAYS" -> whole(0) - whole(1)
             "DATEDIF" -> dates.between(n(0), n(1), s(2))
@@ -295,9 +294,18 @@ internal object FormulaFunctions {
                 if (v.size > 5 && v[5] == null) throw NoValue()
                 FormulaFinance.vdb(n(0), n(1), n(2), n(3), n(4), n(5, 2.0), v.size > 6 && Values.truth(v[6]))
             }
-            "PRICE" -> FormulaFinance.price(dates, floor(n(0)), floor(n(1)), n(2), n(3), n(4), whole(5), truncate(n(6, 0.0)))
+            "PRICE" -> bond(5).price(n(3), n(4))
+            "YIELD" -> bond(5).yieldFor(n(3), n(4))
+            "DURATION" -> bond(4).duration(n(3))
+            "MDURATION" -> bond(4).modifiedDuration(n(3))
+            "DISC" -> FormulaFinance.disc(dates, floor(n(0)), floor(n(1)), n(2), n(3), truncate(n(4, 0.0)))
+            "TBILLPRICE" -> FormulaFinance.billPrice(dates, floor(n(0)), floor(n(1)), n(2))
+            "TBILLYIELD" -> FormulaFinance.billYield(dates, floor(n(0)), floor(n(1)), n(2))
             else -> throw NoValue()
         }
+
+        /** The bond that the first arguments tell of, with the payments a year in argument [times] and how days count after it. */
+        private fun bond(times: Int) = FormulaFinance.Bond(dates, floor(n(0)), floor(n(1)), n(2), whole(times), truncate(n(times + 1, 0.0)))
 
         private fun log(x: Double) = if (x <= 0) throw Fail(NUM) else Math.log(x)
 
@@ -945,6 +953,12 @@ internal class FormulaDates(private val date1904: Boolean) {
         val d = civil(serial)
         val end = serial(d[0].toDouble(), d[1] - months + 1, 0.0)
         return if (lastOfMonth(d)) end else minOf(serial(d[0].toDouble(), d[1] - months, d[2].toDouble()), end)
+    }
+
+    /** The same day [months] after [serial], or the last of a month that has no such day. */
+    fun monthsAfter(serial: Double, months: Double): Double {
+        val d = civil(serial)
+        return minOf(serial(d[0].toDouble(), d[1] + months, d[2].toDouble()), serial(d[0].toDouble(), d[1] + months + 1, 0.0))
     }
 
     fun between(from: Double, to: Double, unit: String): Double {
