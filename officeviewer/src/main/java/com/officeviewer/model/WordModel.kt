@@ -184,7 +184,10 @@ sealed interface WordInline {
         internal var copy: (() -> ChartCopy?)? = null
     }
     /** A SmartArt diagram in the text flow, sized like a picture. */
-    class DiagramObject(val diagram: Diagram, val widthPt: Float, val heightPt: Float) : WordInline
+    class DiagramObject(val diagram: Diagram, val widthPt: Float, val heightPt: Float) : WordInline {
+        /** The picture kept with it in an old file, in place of it where it cannot be written. */
+        internal var preview: Image? = null
+    }
     /** Page number fields, resolved when the page is laid out. */
     class Field(val type: FieldType, val props: RunProps) : WordInline
 

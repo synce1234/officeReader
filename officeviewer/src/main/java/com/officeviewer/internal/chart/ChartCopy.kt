@@ -1,8 +1,8 @@
 package com.officeviewer.internal.chart
 
-import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.edit.XmlDom
+import com.officeviewer.internal.edit.plainColors
 import org.w3c.dom.Element
 
 /** A chart to be written into another document: its part, without a header, and the workbook its numbers are edited in. */
@@ -32,16 +32,7 @@ internal class ChartCopy(val xml: String, val workbook: ByteArray?) {
             val all = root.getElementsByTagName("*").let { l -> List(l.length) { l.item(it) as Element } }
             if (all.any { e -> List(e.attributes.length) { e.attributes.item(it) }.any { it.namespaceURI == XmlDom.REL_NS } }) return null
 
-            val names = ColorResolver.DEFAULT_MAP
-            for (e in all) {
-                if (e.namespaceURI != A || e.localName != "schemeClr") continue
-                val name = e.getAttribute("val")
-                val color = theme.colors[names[name] ?: name] ?: continue
-                val plain = doc.createElementNS(A, "a:srgbClr")
-                plain.setAttribute("val", Integer.toHexString(color and 0xFFFFFF).padStart(6, '0').uppercase())
-                while (e.firstChild != null) plain.appendChild(e.firstChild)
-                e.parentNode.replaceChild(plain, e)
-            }
+            plainColors(all, theme)
             textSize(root)
             val xml = String(XmlDom.serialize(doc), Charsets.UTF_8).let { it.substring(it.indexOf("<c:chartSpace")) }.trimEnd()
             return if (xml.endsWith(END)) ChartCopy(xml, workbook) else null

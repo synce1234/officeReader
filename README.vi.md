@@ -294,7 +294,7 @@ Chuyển đổi không cần giao diện (gọi ở luồng nền): `OfficeWrite
 
 Bản sao giữ chữ và định dạng, danh sách, bảng, ảnh, chú thích, bình luận, đầu/chân trang (Word); giá trị, công thức, định dạng
 số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Biểu đồ trong XLS vẫn là biểu đồ thật, nối với các ô (xem mục "Biểu đồ"). Biểu đồ trong DOC và PPT
-cũng vậy, kèm sổ tính chứa số liệu; biểu đồ không đọc được số liệu thì thành ảnh lưu kèm. Không giữ: SmartArt, macro, hình vẽ và ảnh trên trang tính XLS, nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
+cũng vậy, kèm sổ tính chứa số liệu; biểu đồ không đọc được số liệu thì thành ảnh lưu kèm. SmartArt vẫn là SmartArt sửa được trong Office nếu tệp cũ có lưu kèm bản vẽ của nó, không thì thành ảnh. Không giữ: macro, hình vẽ và ảnh trên trang tính XLS (trừ biểu đồ, SmartArt), nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
 trỏ sang tệp khác thành giá trị; ảnh đặt nổi trong DOC thành ảnh cùng dòng chữ; hình trang trí của slide master thành hình
 trên từng slide.
 
@@ -417,7 +417,7 @@ và thanh sai số không được vẽ.
 ## Chưa hỗ trợ
 
 Biểu đồ bản đồ (hiện ảnh Office lưu sẵn trong DOCX/PPTX nếu có, không thì hiện khung
-"Chưa hiển thị được biểu đồ"), biểu đồ trong khung nổi của tệp DOC, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`) hoặc trong tệp DOC/XLS/PPT cũ, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
+"Chưa hiển thị được biểu đồ"), biểu đồ trong khung nổi của tệp DOC, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`; trong tệp DOC/XLS/PPT cũ thì hiện ảnh Office lưu sẵn), SmartArt trong khung nổi của tệp DOC, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
 hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại

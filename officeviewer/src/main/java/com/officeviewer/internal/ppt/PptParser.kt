@@ -1,14 +1,19 @@
 package com.officeviewer.internal.ppt
 
 import com.officeviewer.OfficeReadException
+import com.officeviewer.internal.ColorResolver
 import com.officeviewer.internal.Colors
+import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.ChartParts
 import com.officeviewer.internal.chart.EmbeddedChart
 import com.officeviewer.internal.crypto.LegacyCipher
+import com.officeviewer.internal.diagram.OfficeArt
+import com.officeviewer.internal.diagram.SavedDiagram
 import com.officeviewer.internal.doc.Blip
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.Bullet
 import com.officeviewer.model.ChartElement
 import com.officeviewer.model.Fill
@@ -21,6 +26,7 @@ import com.officeviewer.model.PictureElement
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.Slide
+import com.officeviewer.model.SlideDiagram
 import com.officeviewer.model.SlideElement
 import com.officeviewer.model.Spacing
 import com.officeviewer.model.TextBody
@@ -32,7 +38,7 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
-/** Parses PowerPoint 97-2003 (MS-PPT) presentations. Of embedded objects only charts are read; animations are not. */
+/** Parses PowerPoint 97-2003 (MS-PPT) presentations. Of embedded objects only charts are read, with SmartArt saved as a picture; animations are not. */
 internal class PptParser(
     private val cf: CompoundFile,
     private val password: String? = null,
@@ -188,6 +194,14 @@ internal class PptParser(
         val flags: Int = atom?.let { LE.u16(doc, it.body + 20) } ?: 0
         val scheme: IntArray = schemeOf(r) ?: parent?.scheme ?: DEFAULT_SCHEME
         val styles: Map<Int, List<Pair<Pf, Cf>>> = readMasterStyles(r)
+
+        /** The theme and color map PowerPoint 2007 and later keep here for themselves. */
+        val savedTheme: Pair<Theme, Map<String, String>>? by lazy {
+            child(r, 0x040E)?.let { SavedDiagram.theme(doc.copyOfRange(it.body, it.end)) }?.let { theme ->
+                val names = child(r, 0x040F)?.let { runCatching { Xml.parse(doc.copyOfRange(it.body, it.end).inputStream()) }.getOrNull() }
+                theme to ColorResolver.parseClrMap(names)
+            }
+        }
 
         fun style(textType: Int, level: Int): Pair<Pf, Cf> {
             if (styles.isEmpty()) return parent?.style(textType, level) ?: (Pf() to Cf())
@@ -609,8 +623,10 @@ internal class PptParser(
             for (mm in chain) drawing(mm.r, Ctx(scheme, mm, emptyList(), number), elements, skipPlaceholders = true)
         }
         drawing(r, ctx, elements, skipPlaceholders = false)
+        val smartArt = diagrams.toList()
+        diagrams.clear()
         val notesId = atom?.let { LE.i32(doc, it.body + 16) } ?: 0
-        return Slide(bg ?: Fill.Solid(scheme[0]), elements, if (notesId != 0) notes(notesId, number) else null)
+        return Slide(bg ?: Fill.Solid(scheme[0]), elements, if (notesId != 0) notes(notesId, number) else null).also { it.diagrams = smartArt }
     }
 
     // ---------------------------------------------------------------- drawing
@@ -770,6 +786,15 @@ internal class PptParser(
                 return
             }
         }
+        if (spt == PICTURE_SHAPE) {
+            val turned = rot != 0f || xf.flipH || xf.flipV
+            // Only the picture can show a part of the diagram, or turn.
+            val shapes = if (turned || (0x0100..0x0103).any { crop(it) > 0.01f }) null else diagram(sp, xf, ctx)
+            if (shapes != null) {
+                out.addAll(shapes)
+                return
+            }
+        }
         if (picture != null) {
             out.add(picture)
             return
@@ -786,6 +811,38 @@ internal class PptParser(
             if (preset == "roundRect") mapOf("adj" to (v / 21600f * 100000f).coerceIn(0f, 50000f)) else null
         } ?: emptyMap()
         out.add(ShapeElement(xf, Geometry(preset, adjust), fill, line, text).also { it.isTitle = !blank && textGroupOf(sp, ctx)?.type in TITLE_TYPES })
+    }
+
+    /** SmartArt found on the slide being read, when a copy is being made. */
+    private val diagrams = ArrayList<SlideDiagram>()
+
+    /** The shapes of the SmartArt whose picture is [sp], at [at]; null for any other picture. */
+    private fun diagram(sp: R, at: Transform, ctx: Ctx): List<SlideElement>? {
+        val shape = OfficeArt.Shape(doc, sp.body, sp.end)
+        if (!SavedDiagram.isDiagram(shape)) return null
+        val (theme, names) = theme(ctx)
+        val diagram = SavedDiagram.read(shape, at.w, at.h, theme, names, at.x, at.y, copying = copying) ?: return null
+        // They are as fixed as everything else in the file.
+        for (e in diagram.elements) if (e is ShapeElement) e.source = null else if (e is PictureElement) e.source = null
+        diagram.copy?.let { copy ->
+            val m = copy.margins
+            val frame = Transform(at.x + m.left, at.y + m.top, diagram.widthEmu - m.left - m.right, diagram.heightEmu - m.top - m.bottom)
+            diagrams.add(SlideDiagram(frame, diagram.elements, copy))
+        }
+        return diagram.elements
+    }
+
+    /** The theme later versions of PowerPoint keep with a master, and its color map; without one, a theme of the slide's colors. */
+    private fun theme(ctx: Ctx): Pair<Theme, Map<String, String>> {
+        var m = ctx.master as? Master
+        while (m != null) {
+            val saved = m.savedTheme
+            if (saved != null) return saved
+            m = m.parent
+        }
+        val names = listOf("lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "hlink", "folHlink")
+        val colors = Theme.DEFAULT.colors + names.withIndex().associate { (i, name) -> name to ctx.scheme[i] }
+        return Theme(colors, Theme.DEFAULT.majorFont, Theme.DEFAULT.minorFont) to ColorResolver.DEFAULT_MAP
     }
 
     private fun color(v: Int?, scheme: IntArray): Int? {
@@ -1066,6 +1123,9 @@ internal class PptParser(
         /** Master units are 576 per inch. */
         const val EMU_PER_MASTER = 1587.5f
         private const val EMU_PER_PT = 12700f
+
+        /** The type of a shape that is a picture. */
+        private const val PICTURE_SHAPE = 75
 
         /** Larger objects are left as the picture that goes with them. */
         private const val MAX_OBJECT_BYTES = 64 * 1024 * 1024

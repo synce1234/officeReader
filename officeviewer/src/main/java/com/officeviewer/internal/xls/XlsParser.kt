@@ -13,6 +13,9 @@ import com.officeviewer.internal.chart.ChartParts
 import com.officeviewer.internal.crypto.LegacyCipher
 import com.officeviewer.internal.crypto.XorObfuscation
 import com.officeviewer.internal.crypto.withExcelPassword
+import com.officeviewer.internal.diagram.OfficeArt
+import com.officeviewer.internal.diagram.SavedDiagram
+import com.officeviewer.internal.doc.Blip
 import com.officeviewer.internal.export.XlsxCell
 import com.officeviewer.internal.export.XlsxColumns
 import com.officeviewer.internal.export.XlsxContent
@@ -33,6 +36,8 @@ import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.Chart
+import com.officeviewer.model.Diagram
+import com.officeviewer.model.ImageData
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Sheet
@@ -40,11 +45,12 @@ import com.officeviewer.model.SheetCell
 import com.officeviewer.model.SheetComment
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.Workbook
+import java.io.ByteArrayOutputStream
 import java.nio.charset.Charset
 import java.util.IdentityHashMap
 import java.util.TreeMap
 
-/** Parses Excel 97-2003 (BIFF8) workbooks. Of the drawings on sheets, only charts are read. */
+/** Parses Excel 97-2003 (BIFF8) workbooks. Of the drawings on sheets, only charts and SmartArt are read. */
 internal class XlsParser(private val data: ByteArray, private val password: String? = null) : XlsChartBook {
     constructor(cf: CompoundFile, password: String? = null) : this(
         cf.stream("Workbook") ?: cf.stream("Book") ?: throw OfficeReadException("Missing Workbook stream"),
@@ -62,6 +68,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
         /** Size of a chart sheet that does not say its own, in points. */
         private const val CHART_WIDTH = 640f
         private const val CHART_HEIGHT = 420f
+        private const val EMU_PER_PT = 12700f
 
         private val STATES = listOf(null, "hidden", "veryHidden")
 
@@ -201,7 +208,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
             val extras = Extras()
             lateinit var builder: SheetBuilder
             val rules = ArrayList<CondFormat>()
-            val sheet = readSheet(s, extras) {
+            val sheet = readSheet(s, extras, drawings = !dataOnly) {
                 builder = it
                 rules.addAll(it.conditionalFormats)
                 it.conditionalFormats.clear()
@@ -240,6 +247,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
         val sheets = ArrayList<BoundSheet>()
         var pos = 0
         while (pos + 4 <= data.size) {
+            val start = pos
             val (rec, next) = record(pos)
             pos = next
             val b = rec.body
@@ -277,6 +285,10 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
                     ),
                 )
                 0x00FC -> sst = readSst(rec)
+                0x00EB -> drawingGroup.add(start)
+                // THEME: a header (12) and a version (4), then the theme, unless it is the usual one. It goes on in CONTINUEFRT12.
+                0x0896 -> themeParts.add(b.copyOfRange(minOf(16, b.size), b.size))
+                0x087F -> if (themeParts.isNotEmpty()) themeParts.add(b.copyOfRange(minOf(12, b.size), b.size))
                 0x000A -> break
                 else -> formulas.record(rec.type, b)
             }
@@ -481,7 +493,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
     // ---------------------------------------------------------------- sheets
 
     /** [extras] takes in what [Sheet] does not hold; [beforeBuild] sees all that was read. */
-    private fun readSheet(s: BoundSheet, extras: Extras? = null, beforeBuild: (SheetBuilder) -> Unit = {}): Sheet {
+    private fun readSheet(s: BoundSheet, extras: Extras? = null, drawings: Boolean = true, beforeBuild: (SheetBuilder) -> Unit = {}): Sheet {
         val b = SheetBuilder(s.name)
         var frozen = false // WINDOW2 says the panes are frozen
         val cfs = XlsConditionalFormats(::color, ::border, if (extras != null) formulas else XlsFormulas(::unicodeString))
@@ -508,6 +520,8 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
         var chartAt: ByteArray? = null
         var chart: ArrayList<XlsChartRecord>? = null
         val charts = ArrayList<Pair<ByteArray, List<XlsChartRecord>>>()
+        val smartArt = ArrayList<Pair<ByteArray, OfficeArt.Shape>>()
+        var drawing: ByteArray? = null
         var depth = 0
         while (pos + 4 <= data.size) {
             val (rec, next) = record(pos)
@@ -563,14 +577,19 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
                     extras?.rows?.put(LE.u16(d, 0), XlsxRow(h, custom = flags and 0x40 != 0, hidden = flags and 0x20 != 0))
                 }
                 0x01B8 -> hyperlink(d)?.let { (range, target) -> b.addLink(range, target) }
-                0x00EC -> shape = XlsChart.anchor(d)
+                0x00EC -> {
+                    shape = XlsChart.anchor(d)
+                    drawing = d
+                }
                 // OBJ: ftCmo subrecord (0x0015), object type 0x19 is a cell comment, 0x05 a chart, whose records follow.
                 0x005D -> {
                     val type = if (d.size >= 10 && LE.u16(d, 0) == 0x0015) LE.u16(d, 4) else -1
                     commentObjId = if (type == 0x19) LE.u16(d, 6) else null
                     chartAt = shape.takeIf { type == 0x05 }
+                    if (type == 0x08 && drawings) drawing?.let { smartArt(it) }?.let { smartArt.add(it) }
                     // More of the drawing may come in CONTINUE records of the object.
-                    shape = rec.bounds.firstOrNull()?.let { XlsChart.anchor(d.copyOfRange(it, d.size)) }
+                    drawing = rec.bounds.firstOrNull()?.let { d.copyOfRange(it, d.size) }
+                    shape = drawing?.let { XlsChart.anchor(it) }
                 }
                 // TXO: text of the preceding OBJ (stored in its first CONTINUE record).
                 0x01B6 -> commentObjId?.let { id ->
@@ -680,21 +699,49 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
             b.addComment(SheetComment(n.row, n.col, n.author, text))
         }
         b.conditionalFormats.addAll(cfs.formats())
-        for ((at, records) in charts) {
+        fun place(at: ByteArray, image: ImageData? = null, chart: Chart? = null, diagram: (Float, Float) -> Diagram? = { _, _ -> null }) {
             fun x(o: Int) = LE.i16(at, o + 2).coerceIn(0, 1024) / 1024f * b.columnWidth(LE.u16(at, o))
             fun y(o: Int) = LE.i16(at, o + 2).coerceIn(0, 256) / 256f * b.rowHeight(LE.u16(at, o))
-            b.addImage(
-                SheetBuilder.Anchor(
-                    image = null, row = LE.u16(at, 6), col = LE.u16(at, 2), dx = x(2), dy = y(6),
-                    toRow = LE.u16(at, 14), toCol = LE.u16(at, 10), toDx = x(10), toDy = y(14),
-                    widthPt = null, heightPt = null, chart = pending(XlsChart(this, records)),
-                ),
-            )
+            val (row, col) = LE.u16(at, 6) to LE.u16(at, 2)
+            val (toRow, toCol) = LE.u16(at, 14) to LE.u16(at, 10)
+            val width = (col until toCol).sumOf { b.columnWidth(it).toDouble() }.toFloat() + x(10) - x(2)
+            val height = (row until toRow).sumOf { b.rowHeight(it).toDouble() }.toFloat() + y(14) - y(6)
+            val shown = diagram(width, height)
+            if (shown != null || chart != null || image != null) {
+                b.addImage(SheetBuilder.Anchor(if (shown == null) image else null, row, col, x(2), y(6), toRow, toCol, x(10), y(14), null, null, chart, shown))
+            }
+        }
+        for ((at, records) in charts) place(at, chart = pending(XlsChart(this, records)))
+        for ((at, art) in smartArt) {
+            place(at, image = picture(art.picture)) { w, h ->
+                SavedDiagram.read(art, w * EMU_PER_PT, h * EMU_PER_PT, theme, stretches = true, copying = extras != null)
+            }
         }
         b.date1904 = date1904
         beforeBuild(b)
         return b.build()
     }
+
+    // ---------------------------------------------------------------- SmartArt
+
+    /** Where the records with the pictures of the workbook start. */
+    private val drawingGroup = ArrayList<Int>()
+    private val pictures by lazy { joined(drawingGroup.map { record(it).first.body }) }
+
+    /** The theme Excel 2007 and later keep in the file for themselves. */
+    private val themeParts = ArrayList<ByteArray>()
+    private val theme: Theme by lazy { joined(themeParts).takeIf { it.isNotEmpty() }?.let { SavedDiagram.theme(it) } ?: Theme.DEFAULT }
+
+    private fun joined(parts: List<ByteArray>): ByteArray = ByteArrayOutputStream(parts.sumOf { it.size }).also { out -> parts.forEach { out.write(it) } }.toByteArray()
+
+    /** The shape that ends the records [d] of a drawing, with its place, when it is the picture of a SmartArt. */
+    private fun smartArt(d: ByteArray): Pair<ByteArray, OfficeArt.Shape>? {
+        val shape = OfficeArt.lastShape(d)?.takeIf { !it.hidden && SavedDiagram.isDiagram(it) } ?: return null
+        return shape.anchor?.let { it to shape }
+    }
+
+    private fun picture(number: Int): ImageData? =
+        if (number <= 0) null else OfficeArt.pictureAt(pictures, number)?.let { Blip.decode(pictures, it) }
 
     // ---------------------------------------------------------------- charts
 

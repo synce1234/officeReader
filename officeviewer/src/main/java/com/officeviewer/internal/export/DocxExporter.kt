@@ -372,7 +372,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         is WordInline.Image -> picture(i.image, i.widthPt, i.heightPt, part)
         is WordInline.Floating -> i.image?.let { picture(it, i.widthPt, i.heightPt, part) }.orEmpty()
         is WordInline.ChartObject -> chart(i, part)
-        is WordInline.DiagramObject -> ""
+        is WordInline.DiagramObject -> diagram(i, part)
     }
 
     private fun text(t: WordInline.Text, base: RunProps): String {
@@ -414,6 +414,19 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         val id = nextId++
         return """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/><wp:docPr id="$id" name="Chart $id"/><wp:cNvGraphicFramePr/>""" +
             """<a:graphic><a:graphicData uri="$CHART_NS"><c:chart xmlns:c="$CHART_NS" r:id="$rel"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"""
+    }
+
+    private fun diagram(d: WordInline.DiagramObject, part: String): String {
+        val copy = d.diagram.copy ?: return d.preview?.let { picture(it.image, it.widthPt, it.heightPt, part) } ?: ""
+        val graphic = pkg.diagram(part, "word", copy)
+        fun emu(v: Float) = v.roundToLong().coerceAtLeast(0)
+        val m = copy.margins
+        val cx = emu(d.diagram.widthEmu - m.left - m.right).coerceAtLeast(1)
+        val cy = emu(d.diagram.heightEmu - m.top - m.bottom).coerceAtLeast(1)
+        val id = nextId++
+        return """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/>""" +
+            """<wp:effectExtent l="${emu(m.left)}" t="${emu(m.top)}" r="${emu(m.right)}" b="${emu(m.bottom)}"/>""" +
+            """<wp:docPr id="$id" name="Diagram $id"/><wp:cNvGraphicFramePr/>$graphic</wp:inline></w:drawing></w:r>"""
     }
 
     private fun picture(image: ImageData, widthPt: Float, heightPt: Float, part: String): String {

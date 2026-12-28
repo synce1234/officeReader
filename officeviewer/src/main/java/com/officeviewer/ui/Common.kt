@@ -106,7 +106,8 @@ internal fun rememberImages(images: List<ImageData>): Map<ImageData, ImageBitmap
         initialValue = images.mapNotNull { i -> ImageCache.cached(i)?.let { i to it } }.toMap(),
         images,
     ) {
-        if (value.size < images.count { it.isRenderable }) {
+        // It may still hold the pictures of what was shown here before.
+        if (images.any { it.isRenderable && it !in value }) {
             value = withContext(Dispatchers.IO) { images.mapNotNull { i -> ImageCache.decode(i)?.let { i to it } }.toMap() }
         }
     }

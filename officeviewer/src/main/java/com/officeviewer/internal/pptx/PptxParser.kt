@@ -854,7 +854,8 @@ internal class PptxParser(
         private const val NO_STYLE_NO_GRID = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"
 
         /**
-         * Reads a SmartArt diagram (from Office's precomputed diagrams/drawing*.xml) for Word or Excel.
+         * Reads a SmartArt diagram (from Office's precomputed diagrams/drawing*.xml) for Word or Excel,
+         * its shapes placed from ([x], [y]).
          * Returns null when the file carries no drawing part or has no shapes.
          */
         fun parseDiagram(
@@ -864,13 +865,16 @@ internal class PptxParser(
             theme: Theme,
             widthEmu: Float,
             heightEmu: Float,
+            clrMap: Map<String, String> = ColorResolver.DEFAULT_MAP,
+            x: Float = 0f,
+            y: Float = 0f,
         ): Diagram? = runCatching {
             val parser = PptxParser(pkg, part, defaultTextPt = 11f)
-            val colors = ColorResolver(theme)
+            val colors = ColorResolver(theme, clrMap)
             val master = MasterInfo(Template(part, XElement("", "sldMaster"), emptyList()), colors, theme)
             val ctx = Ctx(master, null, colors, 1, 0)
             val elements = ArrayList<SlideElement>()
-            parser.readSmartArt(relIds, part, ctx, Transform(0f, 0f, widthEmu, heightEmu), elements)
+            parser.readSmartArt(relIds, part, ctx, Transform(x, y, widthEmu, heightEmu), elements)
             if (elements.isEmpty()) return null
             val maxX = elements.maxOf { it.xf.x + it.xf.w }
             val maxY = elements.maxOf { it.xf.y + it.xf.h }

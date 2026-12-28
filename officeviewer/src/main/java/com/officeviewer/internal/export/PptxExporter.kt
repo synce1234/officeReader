@@ -13,6 +13,8 @@ import com.officeviewer.model.PictureElement
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.Slide
+import com.officeviewer.model.SlideDiagram
+import com.officeviewer.model.SlideElement
 import com.officeviewer.model.Spacing
 import com.officeviewer.model.TextBody
 import com.officeviewer.model.TextParagraph
@@ -20,13 +22,14 @@ import com.officeviewer.model.TextRun
 import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
 import java.io.File
+import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
  * Writes a [Presentation] as a new PPTX package with a plain master and the usual layouts. The model
  * holds each slide as it looks, so the slides say everything themselves: shapes with their text,
- * pictures, charts, backgrounds and speaker's notes. SmartArt and tables are left out: the formats
+ * pictures, charts, SmartArt, backgrounds and speaker's notes. Tables are left out: the formats
  * converted have none that are read.
  */
 internal class PptxExporter private constructor(private val doc: Presentation, private val blank: Boolean, private val pkg: PackageWriter) {
@@ -156,11 +159,17 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
             w.write("<p:sld $NS><p:cSld>")
             slide.background?.let { w.write("<p:bg><p:bgPr>${fill(it, part)}<a:effectLst/></p:bgPr></p:bg>") }
             w.write("<p:spTree>$GROUP")
-            for (e in slide.elements) when (e) {
-                is ShapeElement -> w.write(shape(e, e === title, part))
-                is PictureElement -> w.write(picture(e, part))
-                is ChartElement -> w.write(chart(e, part))
-                else -> Unit
+            val diagrams = IdentityHashMap<SlideElement, SlideDiagram>()
+            for (d in slide.diagrams) for (e in d.elements) diagrams[e] = d
+            for (e in slide.elements) when {
+                // The whole of a SmartArt stands where its first shape does.
+                e in diagrams -> diagrams[e]?.let { d -> if (e === d.elements.first()) w.write(diagram(d, part)) }
+                else -> when (e) {
+                    is ShapeElement -> w.write(shape(e, e === title, part))
+                    is PictureElement -> w.write(picture(e, part))
+                    is ChartElement -> w.write(chart(e, part))
+                    else -> Unit
+                }
             }
             w.write("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
         }
@@ -195,6 +204,13 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
         return """<p:pic><p:nvPicPr><p:cNvPr id="$id" name="Picture ${id - 1}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>""" +
             """<p:blipFill><a:blip r:embed="$rel"/>${if (crop.isEmpty()) "" else "<a:srcRect$crop/>"}<a:stretch><a:fillRect/></a:stretch></p:blipFill>""" +
             "<p:spPr>${transform(e.xf)}${geometry(e.geometry)}${line(e.line)}</p:spPr></p:pic>"
+    }
+
+    private fun diagram(d: SlideDiagram, part: String): String {
+        val graphic = pkg.diagram(part, "ppt", d.copy)
+        val id = nextId++
+        return """<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="$id" name="Diagram ${id - 1}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>""" +
+            transform(d.xf).replace("a:xfrm", "p:xfrm") + "$graphic</p:graphicFrame>"
     }
 
     private fun chart(e: ChartElement, part: String): String {

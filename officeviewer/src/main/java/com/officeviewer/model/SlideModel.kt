@@ -1,6 +1,7 @@
 package com.officeviewer.model
 
 import com.officeviewer.internal.chart.ChartCopy
+import com.officeviewer.internal.diagram.DiagramCopy
 
 /** A presentation (PPTX or PPT). Geometry is in EMU (914400 per inch, 12700 per point). */
 class Presentation(
@@ -15,7 +16,10 @@ class Slide(
     val elements: List<SlideElement>,
     /** The speaker's notes, or null when the slide has none. */
     val notes: TextBody? = null,
-)
+) {
+    /** SmartArt among the elements; only there when a converted copy is being made. */
+    internal var diagrams: List<SlideDiagram> = emptyList()
+}
 
 data class Transform(
     val x: Float,
@@ -81,6 +85,9 @@ class Diagram(
     val heightEmu: Float,
     val elements: List<SlideElement>,
 ) {
+    /** What a converted copy of the document needs to hold it; only there when one is being made. */
+    internal var copy: DiagramCopy? = null
+
     fun images(): List<ImageData> = elements.mapNotNull { el ->
         when (el) {
             is PictureElement -> el.image
@@ -89,6 +96,9 @@ class Diagram(
         }
     }.distinct()
 }
+
+/** A SmartArt on a slide of an old file: where it is, the [elements] of the slide it is shown by, and what a copy needs of it. */
+internal class SlideDiagram(val xf: Transform, val elements: List<SlideElement>, val copy: DiagramCopy)
 
 class TableElement(
     override val xf: Transform,

@@ -4,8 +4,11 @@ import com.officeviewer.internal.Hyperlinks
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.OfficeReadException
 import com.officeviewer.internal.Colors
+import com.officeviewer.internal.Theme
 import com.officeviewer.internal.crypto.LegacyCipher
 import com.officeviewer.internal.crypto.XorObfuscation
+import com.officeviewer.internal.diagram.OfficeArt
+import com.officeviewer.internal.diagram.SavedDiagram
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.Numbering
 import com.officeviewer.internal.metafile.MetafileUtil
@@ -41,7 +44,7 @@ import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
 import java.nio.charset.Charset
 
-/** Parses the Word 97-2003 binary format (MS-DOC). Floating shapes are not read, nor are embedded objects other than charts. */
+/** Parses the Word 97-2003 binary format (MS-DOC). Floating shapes are not read, nor are embedded objects other than charts. SmartArt is a picture in it, read when what it was made from is kept too. */
 internal class DocParser(
     private val cf: CompoundFile,
     private val password: String? = null,
@@ -762,8 +765,22 @@ internal class DocParser(
     // ---------------------------------------------------------------- pictures
 
     /** A picture in the text; [image] is null when only its size can be read. */
-    private class Picture(val image: ImageData?, val widthPt: Float, val heightPt: Float) {
+    private class Picture(val image: ImageData?, val widthPt: Float, val heightPt: Float, val shape: OfficeArt.Shape?) {
         fun inline() = image?.let { WordInline.Image(it, widthPt, heightPt) }
+    }
+
+    /** The theme Word 2007 and later keep in the file for themselves. */
+    private val theme: Theme by lazy {
+        val (fc, lcb) = if (LE.u16(wd, 152) > THEME) fcLcb(THEME) else 0 to 0
+        val saved = if (fc >= 0 && lcb > 0 && lcb <= table.size - fc) SavedDiagram.theme(table.copyOfRange(fc, fc + lcb)) else null
+        saved ?: Theme.DEFAULT
+    }
+
+    /** The SmartArt [picture] stands for; null for any other picture. */
+    private fun diagram(picture: Picture): WordInline? {
+        val shape = picture.shape?.takeIf { SavedDiagram.isDiagram(it) } ?: return null
+        val diagram = SavedDiagram.read(shape, picture.widthPt * EMU_PER_PT, picture.heightPt * EMU_PER_PT, theme, copying = copying) ?: return null
+        return WordInline.DiagramObject(diagram, picture.widthPt, picture.heightPt).also { it.preview = picture.inline() }
     }
 
     /** The object in storage [id] of the object pool, called [name] by its field, when it is a chart shown as itself. */
@@ -800,23 +817,25 @@ internal class DocParser(
         val end = (fc + lcb).coerceAtMost(d.size)
         // Legacy Word PICF with MM_ISOTROPIC (7) or MM_ANISOTROPIC (8) stores a raw WMF directly.
         if ((mm == 7 || mm == 8) && p < end) {
-            return Picture(ImageData(d.copyOfRange(p, end), "wmf"), w, h)
+            return Picture(ImageData(d.copyOfRange(p, end), "wmf"), w, h, null)
         }
         if (mm == 0x66) p += 1 + LE.u8(d, p)
         var guard = 0
+        var shape: OfficeArt.Shape? = null
         while (p + 8 <= end && guard++ < 64) {
             val type = LE.u16(d, p + 2)
             val len = LE.i32(d, p + 4)
+            if (type == 0xF004 && len in 0..end - p - 8) shape = OfficeArt.Shape(d, p + 8, p + 8 + len)
             if (type == 0xF007) {
                 val cbName = LE.u8(d, p + 8 + 33)
-                return Picture(Blip.decode(d, p + 8 + 36 + cbName), w, h)
+                return Picture(Blip.decode(d, p + 8 + 36 + cbName), w, h, shape)
             }
             if (type in 0xF018..0xF117) {
-                return Picture(Blip.decode(d, p), w, h)
+                return Picture(Blip.decode(d, p), w, h, shape)
             }
             p += 8 + len.coerceAtLeast(0)
         }
-        return Picture(null, w, h)
+        return Picture(null, w, h, shape)
     }
 
     // ---------------------------------------------------------------- blocks
@@ -1012,7 +1031,7 @@ internal class DocParser(
                             parts.last().add(chart(source, picture))
                             field.chart = null
                         } else {
-                            picture?.inline()?.let { parts.last().add(it) }
+                            picture?.let { diagram(it) ?: it.inline() }?.let { parts.last().add(it) }
                         }
                     }
                     '\u0002' -> if (!noteMark.isNullOrEmpty()) {
@@ -1187,6 +1206,10 @@ internal class DocParser(
         /** Size of an embedded chart that has none, in points. */
         private const val CHART_WIDTH = 432f
         private const val CHART_HEIGHT = 252f
+        private const val EMU_PER_PT = 12700f
+
+        /** The place of the theme among those the header tells of. */
+        private const val THEME = 181
 
         val ICO: List<Int?> = listOf(
             null, 0x000000, 0x0000FF, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0xFFFF00, 0xFFFFFF,

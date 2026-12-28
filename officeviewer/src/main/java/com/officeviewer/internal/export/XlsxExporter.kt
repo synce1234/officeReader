@@ -3,6 +3,7 @@ package com.officeviewer.internal.export
 import com.officeviewer.internal.CfStyle
 import com.officeviewer.internal.CondFormat
 import com.officeviewer.internal.NumberFormatter
+import com.officeviewer.internal.diagram.DiagramCopy
 import com.officeviewer.internal.edit.FormulaShifter
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.export.PackageWriter.Companion.esc
@@ -16,8 +17,11 @@ import com.officeviewer.model.CellHAlign
 import com.officeviewer.model.CellKind
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
+import com.officeviewer.model.ImageData
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.Sheet
+import com.officeviewer.model.SheetAnchorEnd
+import com.officeviewer.model.SheetDiagram
 import com.officeviewer.model.VAlign
 import java.io.File
 import java.io.Writer
@@ -169,7 +173,7 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
         }
         for (f in s.formats) conditionalFormat(f, w)
         links(sh, part(index), w)
-        charts(s, index, w)
+        drawing(s, index, w)
         if (sh.comments.isNotEmpty()) {
             val (notes, shapes) = XlsxCommentsPatcher.create(sh.comments, index + 1)
             val name = "xl/comments${index + 1}.xml"
@@ -244,30 +248,72 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
         if (links.isNotEmpty()) w.write(links.joinToString("", "<hyperlinks>", "</hyperlinks>"))
     }
 
-    /** Writes the sheet's charts, with the drawing that places them. */
-    private fun charts(s: XlsxSheetContent, index: Int, w: Writer) {
-        val charts = s.sheet.charts.zip(s.charts).mapNotNull { (at, xml) -> xml?.let { at to it } }
-        if (charts.isEmpty()) return
+    /** Something over the cells: where it starts, where it ends or how large it is, and what it is, given its id. */
+    private class Placed(
+        val row: Int,
+        val col: Int,
+        val xPt: Float,
+        val yPt: Float,
+        val end: SheetAnchorEnd?,
+        val widthPt: Float,
+        val heightPt: Float,
+        val content: (Int) -> String?,
+    )
+
+    /** Writes the sheet's charts, SmartArt and pictures, with the drawing that places them. */
+    private fun drawing(s: XlsxSheetContent, index: Int, w: Writer) {
         val drawing = "xl/drawings/drawing${index + 1}.xml"
-        val sb = StringBuilder("""<xdr:wsDr xmlns:xdr="$DRAWING/spreadsheetDrawing" xmlns:a="$DRAWING/main">""")
-        fun emu(pt: Float) = (pt * 12700f).toLong()
+        val placed = s.sheet.charts.zip(s.charts).mapNotNull { (at, xml) ->
+            xml?.let { Placed(at.row, at.col, at.offsetXPt, at.offsetYPt, at.end, at.widthPt, at.heightPt) { id -> chart(xml, drawing, id) } }
+        } + s.sheet.diagrams.mapNotNull { at -> at.diagram.copy?.let { diagram(at, it, drawing) } } + s.sheet.images.map { at ->
+            Placed(at.row, at.col, at.offsetXPt, at.offsetYPt, at.end, at.widthPt, at.heightPt) { id -> picture(at.image, drawing, id) }
+        }
+        val sb = StringBuilder()
+        fun emu(pt: Float) = (pt * EMU_PER_PT).toLong().coerceAtLeast(0)
         fun cell(name: String, col: Int, x: Float, row: Int, y: Float) =
             "<xdr:$name><xdr:col>$col</xdr:col><xdr:colOff>${emu(x)}</xdr:colOff><xdr:row>$row</xdr:row><xdr:rowOff>${emu(y)}</xdr:rowOff></xdr:$name>"
-        charts.forEachIndexed { i, (at, xml) ->
-            val part = "xl/charts/chart${++chartCount}.xml"
-            pkg.later(part, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml", (PackageWriter.HEADER + xml).toByteArray())
-            val id = pkg.rel(drawing, "chart", part)
+        placed.forEachIndexed { i, at ->
+            val content = at.content(i + 2) ?: return@forEachIndexed
             val end = at.end
             sb.append(if (end != null) "<xdr:twoCellAnchor>" else "<xdr:oneCellAnchor>")
-            sb.append(cell("from", at.col, at.offsetXPt, at.row, at.offsetYPt))
+            sb.append(cell("from", at.col, at.xPt, at.row, at.yPt))
             sb.append(if (end != null) cell("to", end.col, end.offsetXPt, end.row, end.offsetYPt) else """<xdr:ext cx="${emu(at.widthPt)}" cy="${emu(at.heightPt)}"/>""")
-            sb.append("""<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Chart ${i + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>""")
-            sb.append("""<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="$DRAWING/chart">""")
-            sb.append("""<c:chart xmlns:c="$DRAWING/chart" xmlns:r="${PackageWriter.REL}" r:id="$id"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/>""")
+            sb.append(content).append("<xdr:clientData/>")
             sb.append(if (end != null) "</xdr:twoCellAnchor>" else "</xdr:oneCellAnchor>")
         }
-        pkg.later(drawing, "application/vnd.openxmlformats-officedocument.drawing+xml", (PackageWriter.HEADER + sb + "</xdr:wsDr>").toByteArray())
+        if (sb.isEmpty()) return
+        val xml = """${PackageWriter.HEADER}<xdr:wsDr xmlns:xdr="$DRAWING/spreadsheetDrawing" xmlns:a="$DRAWING/main">$sb</xdr:wsDr>"""
+        pkg.later(drawing, "application/vnd.openxmlformats-officedocument.drawing+xml", xml.toByteArray())
         w.write("""<drawing r:id="${pkg.rel(part(index), "drawing", drawing)}"/>""")
+    }
+
+    private fun chart(xml: String, drawing: String, id: Int): String {
+        val part = "xl/charts/chart${++chartCount}.xml"
+        pkg.later(part, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml", (PackageWriter.HEADER + xml).toByteArray())
+        val rel = pkg.rel(drawing, "chart", part)
+        return frame("Chart", id, """<a:graphic><a:graphicData uri="$DRAWING/chart"><c:chart xmlns:c="$DRAWING/chart" xmlns:r="${PackageWriter.REL}" r:id="$rel"/></a:graphicData></a:graphic>""")
+    }
+
+    /** The SmartArt's frame lies within the picture [at] places. */
+    private fun diagram(at: SheetDiagram, copy: DiagramCopy, drawing: String): Placed {
+        val m = copy.margins
+        val sx = at.widthPt / at.diagram.widthEmu
+        val sy = at.heightPt / at.diagram.heightEmu
+        val end = at.end?.let { SheetAnchorEnd(it.row, it.col, it.offsetXPt - m.right * sx, it.offsetYPt - m.bottom * sy) }
+        return Placed(
+            at.row, at.col, at.offsetXPt + m.left * sx, at.offsetYPt + m.top * sy, end,
+            at.widthPt - (m.left + m.right) * sx, at.heightPt - (m.top + m.bottom) * sy,
+        ) { id -> frame("Diagram", id, pkg.diagram(drawing, "xl", copy)) }
+    }
+
+    private fun frame(name: String, id: Int, graphic: String) =
+        """<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="$id" name="$name ${id - 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>""" +
+            """<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>$graphic</xdr:graphicFrame>"""
+
+    private fun picture(image: ImageData, drawing: String, id: Int): String? = pkg.image(drawing, "xl/media", image)?.let { rel ->
+        """<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="$id" name="Picture ${id - 1}"/><xdr:cNvPicPr/></xdr:nvPicPr>""" +
+            """<xdr:blipFill><a:blip xmlns:r="${PackageWriter.REL}" r:embed="$rel"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>""" +
+            """<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>"""
     }
 
     private fun ref(r: CellRange): String {
@@ -357,6 +403,7 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
     companion object {
         fun write(book: XlsxContent, target: File) = PackageWriter(target).use { XlsxExporter(book, it).write() }
 
+        private const val EMU_PER_PT = 12700f
         private const val DRAWING = "http://schemas.openxmlformats.org/drawingml/2006"
         private const val MAIN = "xl/workbook.xml"
         private const val TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml"

@@ -1,13 +1,12 @@
 package com.officeviewer.internal
 
-import com.officeviewer.model.LinkTarget
-import com.officeviewer.model.SheetLink
 import com.officeviewer.model.CellKind
-import com.officeviewer.model.Chart
-import com.officeviewer.model.Diagram
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
+import com.officeviewer.model.Chart
+import com.officeviewer.model.Diagram
 import com.officeviewer.model.ImageData
+import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.Sheet
 import com.officeviewer.model.SheetAnchorEnd
 import com.officeviewer.model.SheetCell
@@ -15,8 +14,12 @@ import com.officeviewer.model.SheetChart
 import com.officeviewer.model.SheetComment
 import com.officeviewer.model.SheetDiagram
 import com.officeviewer.model.SheetImage
+import com.officeviewer.model.SheetLink
 import com.officeviewer.model.SheetRow
 import java.util.TreeMap
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** Collects cells and sizes while a sheet is parsed, then builds an immutable [Sheet]. */
 internal class SheetBuilder(private val name: String) {
@@ -217,7 +220,7 @@ internal class SheetBuilder(private val name: String) {
             a.chart?.let { SheetChart(it, a.row, a.col, a.dx, a.dy, w(a), h(a), end(a)) }
         }
         val diagrams = anchors.mapNotNull { a ->
-            a.diagram?.let { SheetDiagram(it, a.row, a.col, a.dx, a.dy, w(a), h(a), end(a)) }
+            a.diagram?.let { SheetDiagram(fitted(it, w(a), h(a)), a.row, a.col, a.dx, a.dy, w(a), h(a), end(a)) }
         }
         return Sheet(
             name, arr, widths, heights, merges.toList(), showGridLines, images, charts, diagrams, links.toList(), comments.toList(),
@@ -225,7 +228,23 @@ internal class SheetBuilder(private val name: String) {
         )
     }
 
+    /** Sheets rarely tell the size [d] was laid out for: it keeps its own size in its frame, made smaller where it would not fit. */
+    private fun fitted(d: Diagram, widthPt: Float, heightPt: Float): Diagram {
+        var right = 0f
+        var bottom = 0f
+        for (e in d.elements) {
+            val t = e.xf
+            val turn = Math.toRadians(t.rotation.toDouble())
+            val c = abs(cos(turn)).toFloat()
+            val s = abs(sin(turn)).toFloat()
+            right = maxOf(right, t.x + t.w / 2 + (t.w * c + t.h * s) / 2)
+            bottom = maxOf(bottom, t.y + t.h / 2 + (t.w * s + t.h * c) / 2)
+        }
+        return Diagram(maxOf(widthPt * EMU_PER_PT, right, 1f), maxOf(heightPt * EMU_PER_PT, bottom, 1f), d.elements).also { it.copy = d.copy }
+    }
+
     companion object {
+        private const val EMU_PER_PT = 12700f
         const val MAX_ROWS = 1_048_576
         const val MAX_COLS = 16_384
         /** How far past the cells in use a sized column or row is still shown: as far as the view scrolls. */

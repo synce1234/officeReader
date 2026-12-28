@@ -1,6 +1,7 @@
 package com.officeviewer.internal.export
 
 import com.officeviewer.internal.chart.ChartCopy
+import com.officeviewer.internal.diagram.DiagramCopy
 import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.model.ImageData
@@ -28,6 +29,7 @@ internal class PackageWriter(target: File) : Closeable {
     private val pending = LinkedHashMap<String, ByteArray>()
     private val images = LinkedHashMap<String, ImageData>()
     private var charts = 0
+    private var diagrams = 0
     private val imageParts = IdentityHashMap<ByteArray, String>()
 
     fun part(name: String, contentType: String, xml: String) = part(name, contentType) { it.write(xml) }
@@ -65,15 +67,16 @@ internal class PackageWriter(target: File) : Closeable {
     }
 
     /** The id of a relationship from [owner] to [image], kept in [dir]; null for a kind Office does not read. */
-    fun image(owner: String, dir: String, image: ImageData): String? {
+    fun image(owner: String, dir: String, image: ImageData): String? = imagePart(dir, image)?.let { rel(owner, "image", it) }
+
+    private fun imagePart(dir: String, image: ImageData): String? {
         val (ext, type) = IMAGE_TYPES[image.format.lowercase()] ?: return null
-        val part = imageParts.getOrPut(image.bytes) {
+        return imageParts.getOrPut(image.bytes) {
             "$dir/image${images.size + 1}.$ext".also {
                 images[it] = image
                 defaults[ext] = type
             }
         }
-        return rel(owner, "image", part)
     }
 
     /** Adds [copy] to the package, its parts under [dir], and gives the id of the relationship from [owner] to it. */
@@ -87,6 +90,29 @@ internal class PackageWriter(target: File) : Closeable {
         } ?: copy.xml
         later(part, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml", (HEADER + xml).toByteArray())
         return rel(owner, "chart", part)
+    }
+
+    /** Adds the parts of [copy] to the package, under [dir], and gives the graphic by which [owner] shows it. */
+    fun diagram(owner: String, dir: String, copy: DiagramCopy): String {
+        val number = ++diagrams
+        fun name(kind: DiagramCopy.Kind) = "$dir/diagrams/${kind.file}$number.xml"
+        val ids = copy.parts.associate { it.kind to rel(owner, it.kind.relation, name(it.kind)) }
+        for (p in copy.parts) {
+            val name = name(p.kind)
+            // The part names its relationships itself.
+            if (p.rels.isNotEmpty()) {
+                rels[name] = p.rels.mapTo(ArrayList()) { r ->
+                    val image = p.images[r.id] ?: return@mapTo Rel(r.id, r.type, r.target, r.external)
+                    Rel(r.id, r.type, imagePart("$dir/media", ImageData(image, r.target.substringAfterLast('.'))) ?: r.target, false)
+                }
+            }
+            val drawing = ids.getValue(DiagramCopy.Kind.DRAWING)
+            val content = if (p.kind == DiagramCopy.Kind.DATA) String(p.bytes, Charsets.UTF_8).replace(DiagramCopy.DRAWING_ID, drawing).toByteArray() else p.bytes
+            later(name, p.kind.contentType, content)
+        }
+        val refs = ids.entries.mapNotNull { (kind, id) -> kind.attribute?.let { """ r:$it="$id"""" } }.joinToString("")
+        return """<a:graphic xmlns:a="$DRAWINGML/main"><a:graphicData uri="$DRAWINGML/diagram">""" +
+            """<dgm:relIds xmlns:dgm="$DRAWINGML/diagram" xmlns:r="$REL"$refs/></a:graphicData></a:graphic>"""
     }
 
     /** The id of a relationship to a web or other outside address; null when it cannot be written as one. */
@@ -119,6 +145,7 @@ internal class PackageWriter(target: File) : Closeable {
 
     companion object {
         const val REL = XmlDom.REL_NS
+        private const val DRAWINGML = "http://schemas.openxmlformats.org/drawingml/2006"
         const val HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" + "\n"
 
         private val IMAGE_TYPES = mapOf(
@@ -126,6 +153,9 @@ internal class PackageWriter(target: File) : Closeable {
             "gif" to ("gif" to "image/gif"), "bmp" to ("bmp" to "image/bmp"), "emf" to ("emf" to "image/x-emf"),
             "wmf" to ("wmf" to "image/x-wmf"), "tif" to ("tiff" to "image/tiff"), "tiff" to ("tiff" to "image/tiff"),
         )
+
+        /** Whether pictures of the kind [extension] names can be written. */
+        fun takes(extension: String) = extension.lowercase() in IMAGE_TYPES
 
         /** Text for XML content or an attribute, without the characters XML cannot hold. */
         fun esc(s: String): String {
