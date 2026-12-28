@@ -335,6 +335,7 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
             val trend = t.record.first(SER_AUX_TREND) ?: continue
             if (t.record.first(SER_PARENT)?.let { LE.u16(it.body, 0) - 1 } == s.index) sb.append(trendline(t, trend.body))
         }
+        if (style.flat && !style.pie && style.name != "radar") sb.append(errorBars(all.filter { t -> t.record.first(SER_PARENT)?.let { LE.u16(it.body, 0) - 1 } == s.index }, style.name))
         sb.append(categories(s, xy)).append(numbers(if (xy) "yVal" else "val", values))
         when (style.name) {
             "bubble" -> sb.append(numbers("bubbleSize", data(s, 3, LE.u16(r.body, 10)))).append("<c:bubble3D val=\"0\"/>")
@@ -351,6 +352,35 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
             1 -> if (round) "cone" else "pyramid"
             else -> if (round) "coneToMax" else "pyramidToMax"
         }
+    }
+
+    /** Each side of the error bars of a series is a series of its own in [parts]. */
+    private fun errorBars(parts: List<Series>, chart: String): String {
+        val sides = parts.mapNotNull { p -> p.record.first(SER_AUX_ERR_BAR)?.body?.takeIf { it.size >= 14 }?.let { LE.u8(it, 0) to (p to it) } }.toMap()
+        val sb = StringBuilder()
+        for ((direction, first) in listOf("x" to 1, "y" to 3)) {
+            val plus = sides[first]
+            val minus = sides[first + 1]
+            val (part, d) = plus ?: minus ?: continue
+            val kind = when (LE.u8(d, 1)) {
+                1 -> "percentage"
+                3 -> "stdDev"
+                4 -> "cust"
+                5 -> "stdErr"
+                else -> "fixedVal"
+            }
+            sb.append("<c:errBars>")
+            if (chart != "bar" && chart != "line") sb.append("<c:errDir val=\"$direction\"/>")
+            sb.append("<c:errBarType val=\"${if (plus != null && minus != null) "both" else if (plus != null) "plus" else "minus"}\"/><c:errValType val=\"$kind\"/>")
+            sb.append(flag("noEndCap", LE.u8(d, 2) == 0))
+            if (kind == "cust") {
+                for ((name, side) in listOf("plus" to plus, "minus" to minus)) side?.let { (s, _) -> sb.append(numbers(name, data(s, 1, LE.u16(s.record.body, 6)))) }
+            } else if (kind != "stdErr") {
+                LE.f64(d, 4).takeIf { it.isFinite() }?.let { sb.append("<c:val val=\"$it\"/>") }
+            }
+            sb.append("<c:spPr>${line(Look(part.record.all(DATA_FORMAT)).line, Colors.BLACK)}</c:spPr></c:errBars>")
+        }
+        return sb.toString()
     }
 
     private fun trendline(t: Series, d: ByteArray): String {
@@ -877,6 +907,7 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
         private const val SER_TO_CRT = 0x1045
         private const val SER_PARENT = 0x104A
         private const val SER_AUX_TREND = 0x104B
+        private const val SER_AUX_ERR_BAR = 0x105B
         private const val I_FMT = 0x104E
         private const val BRAI = 0x1051
         private const val SER_FMT = 0x105D

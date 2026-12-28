@@ -209,7 +209,7 @@ class XlsChartTest {
     private companion object {
         fun names(s: String) = s.split(' ')
 
-        val SER = names("idx order tx spPr invertIfNegative marker explosion dPt dLbls trendline cat xVal val yVal bubbleSize bubble3D smooth shape")
+        val SER = names("idx order tx spPr invertIfNegative marker explosion dPt dLbls trendline errBars cat xVal val yVal bubbleSize bubble3D smooth shape")
         val AXIS = names(
             "axId scaling delete axPos majorGridlines minorGridlines title numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses crossesAt " +
                 "crossBetween auto lblAlgn lblOffset baseTimeUnit tickLblSkip tickMarkSkip noMultiLvlLbl majorUnit majorTimeUnit minorUnit minorTimeUnit dispUnits",

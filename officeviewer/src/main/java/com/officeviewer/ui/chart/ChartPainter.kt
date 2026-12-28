@@ -35,6 +35,7 @@ import com.officeviewer.internal.chart.SurfaceProjection
 import com.officeviewer.model.AxisPosition
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartAxis
+import com.officeviewer.model.ChartErrorBars
 import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartNode
 import com.officeviewer.model.ChartPlot
@@ -571,6 +572,25 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             return lo to hi
         }
 
+        /** Where the error bar [e] of point [i] starts, and its ends towards larger and smaller values; null when it has none. */
+        fun reach(p: ChartPlot, series: Int, e: ChartErrorBars, i: Int): Triple<Double, Double, Double>? {
+            val ser = p.series[series]
+            val plus = e.plus.getOrNull(i)
+            val minus = e.minus.getOrNull(i)
+            if (plus == null && minus == null) return null
+            if (!e.vertical) {
+                val at = e.center ?: xOf(ser, i) ?: return null
+                return Triple(at, at + (plus ?: 0.0), at - (minus ?: 0.0))
+            }
+            val (from, to) = stacks.getValue(p)[series]
+            val end = to.getOrNull(i) ?: return null
+            val at = if (stacked(p)) end else e.center ?: end
+            // In a chart of percentages the bars shrink with the values.
+            val value = ser.values.getOrNull(i) ?: return null
+            val part = if (!percent(p)) 1.0 else if (value == 0.0) 0.0 else abs((end - (from[i] ?: 0.0)) / value)
+            return Triple(at, at + (plus ?: 0.0) * part, at - (minus ?: 0.0) * part)
+        }
+
         /** Points of trendline [t] with values from start to end, close enough to look curved. */
         fun curve(t: ChartTrendline, logX: Boolean): List<Pair<Double, Double>> {
             if (t.type == TrendlineType.LINEAR) return listOf(t.from, t.to).map { it to t.valueAt(it) }
@@ -601,6 +621,11 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     val fromCounts = stacked(p) || p.type == ChartType.BAR || p.type == ChartType.WATERFALL || p.type == ChartType.AREA
                     for (v in to) if (v != null) { lo = min(lo, v); hi = max(hi, v) }
                     if (fromCounts) for (v in from) if (v != null) { lo = min(lo, v); hi = max(hi, v) }
+                }
+                p.series.forEachIndexed { si, s ->
+                    for (e in s.errorBars) if (e.vertical) for (i in s.values.indices) {
+                        for (v in reach(p, si, e, i)?.toList().orEmpty()) { lo = min(lo, v); hi = max(hi, v) }
+                    }
                 }
                 for (t in p.series.flatMap { it.trendlines }) for ((_, v) in curve(t, false)) if (v.isFinite()) { lo = min(lo, v); hi = max(hi, v) }
             }
@@ -645,6 +670,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             var hi = Double.NEGATIVE_INFINITY
             for (p in plots) for (s in p.series) {
                 for (i in s.values.indices) xOf(s, i)?.let { v -> lo = min(lo, v); hi = max(hi, v) }
+                for (e in s.errorBars) if (!e.vertical) for (i in s.values.indices) {
+                    for (v in reach(p, p.series.indexOf(s), e, i)?.toList().orEmpty()) { lo = min(lo, v); hi = max(hi, v) }
+                }
                 for (t in s.trendlines) if (t.type != TrendlineType.MOVING_AVERAGE) { lo = min(lo, t.from); hi = max(hi, t.to) }
             }
             if (lo > hi) {
@@ -864,14 +892,18 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val groupW = barW * (k - (k - 1) * ov)
             // Columns go left to right in series order; horizontal bars bottom to top.
             val flip = horizontal != (catAx?.reversed == true)
+            /** From the middle of the category to the near edge of the bar of series [si]. */
+            fun start(si: Int): Float {
+                val slot = if (stacked(p)) 0 else si
+                return if (flip) groupW / 2 - slot * barW * (1 - ov) - barW else -groupW / 2 + slot * barW * (1 - ov)
+            }
             for (i in 0 until nCat) {
                 val center = categoryCenter(i, plot, false)
                 p.series.forEachIndexed { si, ser ->
                     val (fromL, toL) = st[si]
                     val from = fromL.getOrNull(i) ?: return@forEachIndexed
                     val to = toL.getOrNull(i) ?: return@forEachIndexed
-                    val slot = if (stacked(p)) 0 else si
-                    val a0 = if (flip) groupW / 2 - slot * barW * (1 - ov) - barW else -groupW / 2 + slot * barW * (1 - ov)
+                    val a0 = start(si)
                     val v0 = valuePos(s, from.coerceIn(s.min, s.max), plot, ax)
                     val v1 = valuePos(s, to.coerceIn(s.min, s.max), plot, ax)
                     val r = if (horizontal) {
@@ -922,6 +954,8 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     }
                 }
             }
+            // Over all of the bars, or the next one would hide them.
+            for (si in p.series.indices) drawErrorBars(p, si, s, ax, plot) { categoryCenter(it, plot, false) + start(si) + barW / 2 }
         }
 
         fun DrawScope.drawBoxes(p: ChartPlot, s: AxisScale, ax: ChartAxis?, plot: Rect) {
@@ -985,7 +1019,28 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     v?.let { point(categoryCenter(i, plot, edges), valuePos(s, it, plot, ax)) }
                 }
                 drawSeriesLine(ser, pts)
+                drawErrorBars(p, si, s, ax, plot) { categoryCenter(it, plot, edges) }
                 drawMarkersAndLabels(chart, p, ser, pts)
+            }
+        }
+
+        /** The error bars of series [si]; [along] is where point i is on the other axis. */
+        fun DrawScope.drawErrorBars(p: ChartPlot, si: Int, s: AxisScale, ax: ChartAxis?, plot: Rect, xs: AxisScale? = null, along: (Int) -> Float) {
+            val ser = p.series[si]
+            for (e in ser.errorBars) for (i in ser.values.indices) {
+                val (at, high, low) = reach(p, si, e, i) ?: continue
+                fun pos(v: Double) = if (e.vertical) valuePos(s, v, plot, ax) else xPos(xs!!, v, plot)
+                val other = if (e.vertical) along(i) else valuePos(s, ser.values[i] ?: continue, plot, ax)
+                fun at(v: Float, across: Float) = if (e.vertical) point(other + across, v) else Offset(v, other + across)
+                val color = Color(e.color)
+                val dash = dashes(e.dashes, e.lineWidthPt)
+                val scale = if (e.vertical) s else xs!!
+                for (end in listOf(high, low)) {
+                    if (end == at) continue
+                    drawLine(color, at(pos(at), 0f), at(pos(end), 0f), e.lineWidthPt, pathEffect = dash)
+                    // One cut off by the edge of the chart has no end to show.
+                    if (e.endCaps && end >= scale.min && end <= scale.max) drawLine(color, at(pos(end), -ERROR_CAP), at(pos(end), ERROR_CAP), e.lineWidthPt)
+                }
             }
         }
 
@@ -1011,12 +1066,14 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 path.close()
                 drawPath(path, Color(ser.color))
             }
+            for (si in p.series.indices) drawErrorBars(p, si, s, ax, plot) { categoryCenter(it, plot, edges) }
         }
 
         fun DrawScope.drawScatter(p: ChartPlot, s: AxisScale, ax: ChartAxis?, xs: AxisScale, plot: Rect) {
-            for (ser in p.series) {
+            p.series.forEachIndexed { si, ser ->
                 val pts = ser.values.indices.map { xyPoint(ser, it, s, ax, xs, plot) }
                 drawSeriesLine(ser, pts)
+                drawErrorBars(p, si, s, ax, plot, xs) { i -> xOf(ser, i)?.let { xPos(xs, it, plot) } ?: Float.NaN }
                 drawMarkersAndLabels(chart, p, ser, pts)
             }
         }
@@ -1074,6 +1131,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 val line = if (inverted == Chart.WHITE && (ser.outline ?: Chart.WHITE) == Chart.WHITE) fill else ser.outline
                 line?.let { drawCircle(Color(it), b.radius, b.at, style = Stroke(0.75f)) }
             }
+            p.series.forEachIndexed { si, ser -> drawErrorBars(p, si, s, ax, plot, xs) { i -> xOf(ser, i)?.let { xPos(xs, it, plot) } ?: Float.NaN } }
             for (b in all) drawPointLabel(chart, p, b.series, b.i, b.at, b.radius + 2f)
         }
     }
@@ -1453,6 +1511,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         const val BOX_LINE = 0.75f
         const val NODE_LINE = 1.5f
         const val CURVE_STEPS = 80
+
+        /** Half the width of the ends of error bars. */
+        const val ERROR_CAP = 2.5f
 
         /** Forecasts longer than this many categories are cut off. */
         const val MAX_FORECAST = 1000.0

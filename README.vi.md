@@ -408,20 +408,21 @@ là một dải màu, chú giải ghi đúng các khoảng đó. Góc xoay, góc
 Lưới có hơn 100 hàng hoặc cột được lược bớt khi vẽ, nên một đỉnh rất hẹp có thể không hiện. Độ sáng tối của mặt 3D chỉ gần giống Office.
 
 Biểu đồ trong tệp XLS (kể cả trang chỉ chứa biểu đồ) hiện như trong tệp XLSX, và khi chuyển sang XLSX thì vẫn nối với các ô: đổi số trong Excel thì
-biểu đồ đổi theo. Màu để "tự động" lấy theo bảng màu của Excel 2003. Trang chỉ chứa biểu đồ thành trang tính thường có biểu đồ đó. Bản chuyển không có
-thanh sai số; màu đường là màu gần nhất trong bảng màu của tệp cũ. Biểu đồ không đọc được thì hiện khung báo và không có trong bản chuyển.
+biểu đồ đổi theo. Màu để "tự động" lấy theo bảng màu của Excel 2003. Trang chỉ chứa biểu đồ thành trang tính thường có biểu đồ đó. Trong bản chuyển,
+màu đường là màu gần nhất trong bảng màu của tệp cũ. Biểu đồ không đọc được thì hiện khung báo và không có trong bản chuyển.
 
 Biểu đồ nhúng trong tệp DOC và PPT, làm bằng Microsoft Graph hoặc là trang biểu đồ của Excel, được vẽ từ số liệu của nó, đúng chỗ và đúng cỡ. Loại khác hoặc
 dữ liệu hỏng thì hiện ảnh lưu kèm, không có ảnh thì hiện khung báo. Bảng tính Excel nhúng và đối tượng hiện bằng biểu tượng vẫn hiện bằng ảnh, vì đó không phải biểu đồ.
 Biểu đồ bị cắt bớt trên slide cũng hiện bằng ảnh. Biểu đồ và SmartArt đặt nổi trong tệp DOC cũng hiện như vậy, đúng chỗ của chúng.
 Khi chuyển sang DOCX hoặc PPTX, biểu đồ vẽ được từ số liệu vẫn là biểu đồ thật, cùng vị trí và cỡ, kèm sổ tính Excel để sửa số liệu trong Word hay PowerPoint. Hàng, cột
-mà biểu đồ Graph bỏ qua thì ẩn trong sổ tính đó. Biểu đồ hiện bằng ảnh, hoặc bị xoay trên slide, thì bản sao giữ ảnh. Bản sao không có thanh sai số.
+mà biểu đồ Graph bỏ qua thì ẩn trong sổ tính đó. Biểu đồ hiện bằng ảnh, hoặc bị xoay trên slide, thì bản sao giữ ảnh.
 
-Trục logarit vẽ theo lũy thừa của cơ số ghi trong tệp. Biểu đồ 3-D (trừ bề mặt) vẽ phẳng, "bánh có cột" vẽ như biểu đồ tròn thường, thanh sai số
-không được vẽ.
+Trục logarit vẽ theo lũy thừa của cơ số ghi trong tệp. Biểu đồ 3-D (trừ bề mặt) vẽ phẳng, "bánh có cột" vẽ như biểu đồ tròn thường.
 
 Đường xu hướng có đủ sáu kiểu (tuyến tính, mũ, logarit, đa thức, lũy thừa, trung bình trượt), kể cả hệ số chặn cố định, phần kéo dài, phương trình và R².
 Biểu đồ cộng dồn và biểu đồ 3-D không vẽ đường này. Đường mà số liệu không cho phép, như kiểu mũ với số âm, thì bỏ, biểu đồ vẫn hiện.
+
+Thanh sai số có đủ năm cách tính (cố định, phần trăm, độ lệch chuẩn, sai số chuẩn, tùy chỉnh), dọc và ngang, trừ trên biểu đồ 3-D. Thanh của tệp XLS, DOC và PPT được giữ khi chuyển đổi.
 
 ## Chưa hỗ trợ
 

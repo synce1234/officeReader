@@ -7,6 +7,7 @@ import com.officeviewer.internal.xml.XElement
 import com.officeviewer.model.AxisPosition
 import com.officeviewer.model.Chart
 import com.officeviewer.model.ChartAxis
+import com.officeviewer.model.ChartErrorBars
 import com.officeviewer.model.ChartGrouping
 import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
@@ -18,6 +19,8 @@ import com.officeviewer.model.DataLabels
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
 import com.officeviewer.model.TrendlineType
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Reads a DrawingML chart part (c:chartSpace) into a [Chart], using the values cached in the
@@ -170,12 +173,13 @@ internal class ChartParser(
                 } else {
                     null
                 },
-                trendlines = if (flat && type.hasTrendlines && grouping == ChartGrouping.CLUSTERED) {
+                trendlines = if (flat && type.onAxes && grouping == ChartGrouping.CLUSTERED) {
                     val dates = if (axIds.any { it in dateAxes }) numbers(s.child("cat")).first else null
                     s.children("trendline").mapNotNull { trendline(it, values, xValues, dates) }
                 } else {
                     emptyList()
                 },
+                errorBars = if (flat && type.onAxes) s.children("errBars").mapNotNull { errorBars(it, type, values, xValues) } else emptyList(),
             )
         }
         val bar = type == ChartType.BAR
@@ -289,7 +293,47 @@ internal class ChartParser(
         )
     }
 
-    private val ChartType.hasTrendlines get() = this == ChartType.BAR || this == ChartType.LINE || this == ChartType.AREA || isXY
+    /** c:errBars of a series; null when none of its points has any. */
+    private fun errorBars(e: XElement, type: ChartType, values: List<Double?>, xValues: List<Double?>?): ChartErrorBars? {
+        val vertical = !type.isXY || e.child("errDir")?.attr("val") != "x"
+        val data = if (vertical) values else values.indices.map { i -> if (xValues == null || xValues.all { it == null }) i + 1.0 else xValues.getOrNull(i) }
+        val known = data.filterNotNull()
+        val amount = e.child("val")?.attr("val")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val mean = known.average()
+        // Of a sample, as in the equations Microsoft gives.
+        val deviation = if (known.size < 2) null else sqrt(known.sumOf { (it - mean) * (it - mean) } / (known.size - 1))
+        val kind = e.child("errValType")?.attr("val") ?: "fixedVal"
+        fun lengths(side: String): List<Double?> {
+            if ((e.child("errBarType")?.attr("val") ?: "both") !in setOf("both", side)) return data.map { null }
+            val own = if (kind == "cust") numbers(e.child(side)).first else emptyList()
+            return data.mapIndexed { i, v ->
+                if (v == null) return@mapIndexed null
+                when (kind) {
+                    "cust" -> if (own.size == 1) own[0] else own.getOrNull(i)
+                    "percentage" -> amount?.let { abs(v) * it / 100 }
+                    "stdDev" -> deviation?.let { it * (amount ?: 1.0) }
+                    "stdErr" -> deviation?.let { it / sqrt(known.size.toDouble()) }
+                    else -> amount
+                }?.takeIf { it.isFinite() && it != 0.0 }
+            }
+        }
+        val plus = lengths("plus")
+        val minus = lengths("minus")
+        if ((plus + minus).all { it == null }) return null
+        val spPr = e.child("spPr")
+        val ln = spPr?.child("ln")
+        return ChartErrorBars(
+            vertical, plus, minus,
+            center = mean.takeIf { kind == "stdDev" },
+            endCaps = e.child("noEndCap")?.boolVal() != true,
+            color = lineOf(spPr, Colors.BLACK) ?: return null,
+            lineWidthPt = ln?.floatAttr("w")?.let { it / EMU_PER_PT } ?: 0.75f,
+            dashes = DASHES[ln?.child("prstDash")?.attr("val")].orEmpty(),
+        )
+    }
+
+    /** Flat charts drawn along axes, which can have trendlines and error bars. */
+    private val ChartType.onAxes get() = this == ChartType.BAR || this == ChartType.LINE || this == ChartType.AREA || isXY
 
     private fun labels(d: XElement?): DataLabels? {
         d ?: return null

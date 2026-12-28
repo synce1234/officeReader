@@ -162,6 +162,23 @@ class ChartSeries(
     /** For [ChartType.BOX_WHISKER]: the box of each category; null where there are no values. */
     val boxes: List<ChartBox?> = emptyList(),
     val trendlines: List<ChartTrendline> = emptyList(),
+    val errorBars: List<ChartErrorBars> = emptyList(),
+)
+
+/** Lines that show how far off the values of a series may be. */
+class ChartErrorBars(
+    /** Along the values, else along X. */
+    val vertical: Boolean,
+    /** How far each point's line goes towards larger values, and towards smaller ones; null where it does not. */
+    val plus: List<Double?>,
+    val minus: List<Double?>,
+    /** Where the lines start instead of at the points: the mean, for standard deviations. */
+    val center: Double? = null,
+    val endCaps: Boolean = true,
+    val color: Int,
+    val lineWidthPt: Float = 0.75f,
+    /** Lengths of dashes and gaps in widths of the line; empty for a solid one. */
+    val dashes: List<Float> = emptyList(),
 )
 
 enum class TrendlineType { LINEAR, EXPONENTIAL, LOGARITHMIC, POLYNOMIAL, POWER, MOVING_AVERAGE }
