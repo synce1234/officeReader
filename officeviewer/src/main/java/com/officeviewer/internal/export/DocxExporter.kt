@@ -1,5 +1,6 @@
 package com.officeviewer.internal.export
 
+import com.officeviewer.internal.diagram.DiagramMargins
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.edit.OpcMedia
 import com.officeviewer.internal.edit.NewImage.Companion.EMU_PER_PT
@@ -24,6 +25,7 @@ import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordListRef
 import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WordPlacement
 import com.officeviewer.model.WordTable
 import java.io.File
 import kotlin.math.roundToInt
@@ -371,8 +373,8 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
                 run(i.props, base, """<w:${kind}Reference$custom w:id="${index + 1}"/>""", sayPosition = true)
             }
         }
-        is WordInline.Image -> picture(i.image, i.widthPt, i.heightPt, part)
-        is WordInline.Floating -> i.content?.let { inline(it, base, part) } ?: i.image?.let { picture(it, i.widthPt, i.heightPt, part) }.orEmpty()
+        is WordInline.Image -> picture(i, part, i.placement)
+        is WordInline.Floating -> i.content?.let { inline(it, base, part) }.orEmpty()
         is WordInline.ChartObject -> chart(i, part)
         is WordInline.DiagramObject -> diagram(i, part)
     }
@@ -409,35 +411,63 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
     }
 
     private fun chart(c: WordInline.ChartObject, part: String): String {
-        val copy = c.copy?.invoke() ?: return c.preview?.let { picture(it.image, it.widthPt, it.heightPt, part) } ?: ""
+        val copy = c.copy?.invoke() ?: return c.preview?.let { picture(it, part, c.placement) } ?: ""
         val rel = pkg.chart(part, "word", copy)
-        val cx = (c.widthPt * EMU_PER_PT).roundToLong().coerceAtLeast(1)
-        val cy = (c.heightPt * EMU_PER_PT).roundToLong().coerceAtLeast(1)
-        val id = nextId++
-        return """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/><wp:docPr id="$id" name="Chart $id"/><wp:cNvGraphicFramePr/>""" +
-            """<a:graphic><a:graphicData uri="$CHART_NS"><c:chart xmlns:c="$CHART_NS" r:id="$rel"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"""
+        val graphic = """<a:graphic><a:graphicData uri="$CHART_NS"><c:chart xmlns:c="$CHART_NS" r:id="$rel"/></a:graphicData></a:graphic>"""
+        return drawing("Chart", nextId++, emu(c.widthPt * EMU_PER_PT), emu(c.heightPt * EMU_PER_PT), graphic, c.placement)
     }
 
     private fun diagram(d: WordInline.DiagramObject, part: String): String {
-        val copy = d.diagram.copy ?: return d.preview?.let { picture(it.image, it.widthPt, it.heightPt, part) } ?: ""
+        val copy = d.diagram.copy ?: return d.preview?.let { picture(it, part, d.placement) } ?: ""
         val graphic = pkg.diagram(part, "word", copy)
-        fun emu(v: Float) = v.roundToLong().coerceAtLeast(0)
         val m = copy.margins
-        val cx = emu(d.diagram.widthEmu - m.left - m.right).coerceAtLeast(1)
-        val cy = emu(d.diagram.heightEmu - m.top - m.bottom).coerceAtLeast(1)
-        val id = nextId++
-        return """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/>""" +
-            """<wp:effectExtent l="${emu(m.left)}" t="${emu(m.top)}" r="${emu(m.right)}" b="${emu(m.bottom)}"/>""" +
-            """<wp:docPr id="$id" name="Diagram $id"/><wp:cNvGraphicFramePr/>$graphic</wp:inline></w:drawing></w:r>"""
+        return drawing("Diagram", nextId++, emu(d.diagram.widthEmu - m.left - m.right), emu(d.diagram.heightEmu - m.top - m.bottom), graphic, d.placement, m)
     }
 
-    private fun picture(image: ImageData, widthPt: Float, heightPt: Float, part: String): String {
-        val rel = pkg.image(part, "word/media", image) ?: return ""
-        val cx = (widthPt * EMU_PER_PT).roundToLong().coerceAtLeast(1)
-        val cy = (heightPt * EMU_PER_PT).roundToLong().coerceAtLeast(1)
+    private fun picture(i: WordInline.Image, part: String, place: WordPlacement?): String {
+        val rel = pkg.image(part, "word/media", i.image) ?: return ""
+        val cx = emu(i.widthPt * EMU_PER_PT)
+        val cy = emu(i.heightPt * EMU_PER_PT)
         val id = nextId++
-        return """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/><wp:docPr id="$id" name="Picture $id"/>""" +
-            """<a:graphic><a:graphicData uri="${OpcMedia.PIC_NS}">${OpcMedia.picture("pic", id.toLong(), rel, 0, 0, cx, cy)}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"""
+        val graphic = """<a:graphic><a:graphicData uri="${OpcMedia.PIC_NS}">${OpcMedia.picture("pic", id.toLong(), rel, 0, 0, cx, cy)}</a:graphicData></a:graphic>"""
+        return drawing("Picture", id, cx, cy, graphic, place)
+    }
+
+    /** A length of something that cannot be without one, in EMU. */
+    private fun emu(v: Float) = v.roundToLong().coerceAtLeast(1)
+
+    /** [graphic] in a frame of [cx] by [cy] EMU that is in the line of text or, with [place], where that says. [margins] are around the frame. */
+    private fun drawing(kind: String, id: Int, cx: Long, cy: Long, graphic: String, place: WordPlacement?, margins: DiagramMargins = DiagramMargins.NONE): String {
+        val extent = """<wp:extent cx="$cx" cy="$cy"/>""" + with(margins) {
+            """<wp:effectExtent l="${left.roundToLong()}" t="${top.roundToLong()}" r="${right.roundToLong()}" b="${bottom.roundToLong()}"/>"""
+        }
+        val content = """<wp:docPr id="$id" name="$kind $id"/><wp:cNvGraphicFramePr/>$graphic"""
+        val frame = if (place == null) {
+            """<wp:inline distT="0" distB="0" distL="0" distR="0">$extent$content</wp:inline>"""
+        } else {
+            fun position(axis: String, relative: String, align: String?, offset: Float) = """<wp:position$axis relativeFrom="$relative">""" +
+                (if (align != null) "<wp:align>$align</wp:align>" else "<wp:posOffset>${offset.roundToLong()}</wp:posOffset>") + "</wp:position$axis>"
+            val (left, top, right, bottom) = place.distances
+            """<wp:anchor distT="$top" distB="$bottom" distL="$left" distR="$right" simplePos="0" relativeHeight="${place.order + 1}" """ +
+                """behindDoc="${if (place.behindText) 1 else 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>""" +
+                position("H", place.hRelative, place.hAlign, place.xPt * EMU_PER_PT + margins.left) +
+                position("V", place.vRelative, place.vAlign, place.yPt * EMU_PER_PT + margins.top) +
+                extent + wrap(place) + content + "</wp:anchor>"
+        }
+        return "<w:r><w:drawing>$frame</w:drawing></w:r>"
+    }
+
+    private fun wrap(place: WordPlacement): String {
+        // The outline text follows is not read: it follows the frame.
+        val outline = """<wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon>"""
+        val sides = """wrapText="${place.wrapText}""""
+        return when (place.wrap) {
+            WordPlacement.Wrap.NONE -> "<wp:wrapNone/>"
+            WordPlacement.Wrap.TOP_AND_BOTTOM -> "<wp:wrapTopAndBottom/>"
+            WordPlacement.Wrap.SQUARE -> "<wp:wrapSquare $sides/>"
+            WordPlacement.Wrap.TIGHT -> "<wp:wrapTight $sides>$outline</wp:wrapTight>"
+            WordPlacement.Wrap.THROUGH -> "<wp:wrapThrough $sides>$outline</wp:wrapThrough>"
+        }
     }
 
     private fun placeComments() {

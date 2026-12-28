@@ -39,6 +39,7 @@ import com.officeviewer.model.WordListLevel
 import com.officeviewer.model.WordListRef
 import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WordPlacement
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
@@ -849,9 +850,17 @@ internal class DocParser(
     private fun floating(p: DocDrawings.Placed, source: EmbeddedChart?): WordInline? {
         val picture = Picture(p.image, p.widthPt, p.heightPt, p.shape)
         val content = source?.let { chart(it, picture) } ?: diagram(picture) ?: picture.inline() ?: return null
-        if (p.wrapped) return content
+        val place = p.placement
+        when (content) {
+            is WordInline.Image -> content.placement = place
+            is WordInline.ChartObject -> content.placement = place
+            is WordInline.DiagramObject -> content.placement = place
+            else -> Unit
+        }
+        if (place.wrap != WordPlacement.Wrap.NONE) return content
         return WordInline.Floating(
-            (content as? WordInline.Image)?.image, p.widthPt, p.heightPt, p.xPt, p.yPt, p.hRelative, p.vRelative, p.hAlign, p.vAlign, p.behindText,
+            (content as? WordInline.Image)?.image, p.widthPt, p.heightPt,
+            place.xPt, place.yPt, place.hRelative, place.vRelative, place.hAlign, place.vAlign, place.behindText,
             (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram,
         ).also { it.content = content }
     }

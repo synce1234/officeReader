@@ -112,7 +112,7 @@ open class OfficeStrings {
     /** What a copy of a [from] file leaves out, macros aside; empty for nothing worth telling. */
     open fun convertLosses(from: OfficeFormat): String = when (from) {
         OfficeFormat.XLS -> "Drawings and pictures on sheets other than charts and SmartArt are not carried over to the copy."
-        OfficeFormat.DOC -> "Drawings that float over the text are not carried over to the copy."
+        OfficeFormat.DOC -> "Text boxes and drawn shapes that float over the text are not carried over to the copy."
         else -> ""
     }
     open val convertHasMacros: String get() = "This file has macros. How should the copy be saved?"
@@ -405,7 +405,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
 
     override fun convertLosses(from: OfficeFormat) = when (from) {
         OfficeFormat.XLS -> "Hình vẽ và ảnh trên trang tính (trừ biểu đồ, SmartArt) không được chuyển sang bản sao."
-        OfficeFormat.DOC -> "Hình vẽ nằm nổi trên chữ không được chuyển sang bản sao."
+        OfficeFormat.DOC -> "Hộp chữ và hình vẽ nằm nổi trên chữ không được chuyển sang bản sao."
         else -> ""
     }
     override val convertHasMacros get() = "Tệp này có macro. Bạn muốn lưu bản sao thế nào?"

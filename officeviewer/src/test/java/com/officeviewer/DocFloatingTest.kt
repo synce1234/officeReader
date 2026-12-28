@@ -7,6 +7,7 @@ import com.officeviewer.DocDrawing.Companion.container
 import com.officeviewer.DocDrawing.Companion.flags
 import com.officeviewer.DocDrawing.Companion.group
 import com.officeviewer.DocDrawing.Companion.shape
+import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.diagram.OfficeArt
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
@@ -194,6 +195,79 @@ class DocFloatingTest {
         assertEquals(listOf(5f, 10f, 363f, 123f), box(f))
         assertEquals((old[0] as WordInline.DiagramObject).diagram.elements.map { it.xf }, f.diagram!!.elements.map { it.xf })
         assertEquals(old.size, new.size)
+    }
+
+    private fun DocDrawing.converted(): File =
+        tmp.root.resolve("floating.docx").also { OfficeWriter.convert(write(tmp.root.resolve("floating.doc")), it) }
+
+    private fun anchors(f: File, part: String = "word/document.xml") = OpcPackage(f).use { pkg -> pkg.xml(part)!!.descendants("anchor").toList() }
+
+    private fun place(f: WordInline.Floating) = listOf(f.hRelative, f.vRelative, f.hAlign, f.vAlign, f.behindText)
+
+    @Test
+    fun convertedPicturesFloatWhereTheyDid() {
+        val d = drawing()
+        val n = d.picture(png)
+        d.place(Anchor(3, 1026, 200, -400, 2200, 600, flags(h = 1, v = 2, behind = true)), shape(1026, PICTURE_FRAME, 0x4104 to n))
+        d.place(Anchor(8, 1027, 0, 0, 2000, 1000, flags()), shape(1027, PICTURE_FRAME, 0x4104 to n, 0x038F to 2, 0x0390 to 0, 0x0391 to 3, 0x0392 to 1))
+        d.place(Anchor(3, 2050, 20, 40, 2020, 1040, flags(h = 0, v = 1), header = true), shape(2050, PICTURE_FRAME, 0x4104 to n))
+        val new = OfficeReader.read(d.converted()) as WordDocument
+        val old = d.read()
+        for ((a, b) in listOf(old.blocks to new.blocks, old.header to new.header)) {
+            val was = objects(a).map { it as WordInline.Floating }
+            val now = objects(b).map { it as WordInline.Floating }
+            assertEquals(was.map { place(it) }, now.map { place(it) })
+            assertEquals(was.map { box(it) }, now.map { box(it) })
+            now.forEach { assertArrayEquals(png, it.image!!.bytes) }
+        }
+        assertEquals(2, objects(new.blocks).size)
+    }
+
+    @Test
+    fun convertedPictureKeepsHowTextGoesAroundIt() {
+        val kinds = listOf(1 to "wrapTopAndBottom", 2 to "wrapSquare", 4 to "wrapTight", 5 to "wrapThrough")
+        for ((wrap, element) in kinds) {
+            val d = drawing()
+            // Text on the right only (2), and 5 points away from the left side.
+            val s = shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png), 0x0384 to 63500)
+            val a = anchors(d.place(Anchor(3, 1026, 200, 400, 2200, 1400, flags(wrap = wrap) or (2 shl 9)), s).converted()).single()
+            val around = a.child(element)!!
+            if (wrap != 1) assertEquals("right", around.attr("wrapText"))
+            assertEquals("63500", a.attr("distL"))
+            assertEquals("114300", a.attr("distR"))
+            assertEquals(listOf("127000", "254000"), listOf("positionH", "positionV").map { a.child(it)!!.child("posOffset")!!.text })
+        }
+    }
+
+    @Test
+    fun convertedPicturesLieOverEachOtherAsBefore() {
+        val d = drawing()
+        val n = d.picture(png)
+        // The first in the text is over the second: it comes later among the drawings.
+        d.place(Anchor(8, 1027, 0, 0, 2000, 1000, flags()), shape(1027, PICTURE_FRAME, 0x4104 to n))
+        d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, PICTURE_FRAME, 0x4104 to n))
+        val (first, second) = anchors(d.converted()).map { it.attr("relativeHeight")!!.toLong() }
+        assertTrue(first > second)
+    }
+
+    @Test
+    fun convertedChartStaysAChartAndFloats() {
+        val d = DocDrawing(resource("embedded97.doc"))
+        d.place(Anchor(d.text.indexOf('\u0001'), 1026, 200, 400, 6200, 4400, flags(h = 1, v = 1)), shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png)))
+        val docx = d.converted()
+        val old = objects(d.read().blocks).first() as WordInline.Floating
+        val new = objects((OfficeReader.read(docx) as WordDocument).blocks).first() as WordInline.Floating
+        assertEquals(box(old), box(new))
+        assertEquals(old.chart!!.plots.single().series.map { it.values }, new.chart!!.plots.single().series.map { it.values })
+        OpcPackage(docx).use { pkg -> assertTrue(pkg.partNames().any { it.startsWith("word/embeddings/") }) }
+    }
+
+    /** Its picture also shows what sticks out of the SmartArt, a point on the left: the frame starts there. */
+    @Test
+    fun convertedSmartArtStaysSmartArtAndFloats() {
+        val new = objects((OfficeReader.read(smartArt().converted()) as WordDocument).blocks).first() as WordInline.Floating
+        assertEquals(4, new.diagram!!.elements.size)
+        assertEquals(listOf(6f, 10f), listOf(new.xPt, new.yPt))
     }
 
     @Test

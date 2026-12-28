@@ -174,7 +174,9 @@ class WordTableCell(
 
 sealed interface WordInline {
     class Text(val text: String, val props: RunProps) : WordInline
-    class Image(val image: ImageData, val widthPt: Float, val heightPt: Float) : WordInline
+    class Image(val image: ImageData, val widthPt: Float, val heightPt: Float) : WordInline {
+        internal var placement: WordPlacement? = null
+    }
     /** A chart in the text flow, sized like a picture. */
     class ChartObject(val chart: Chart, val widthPt: Float, val heightPt: Float) : WordInline {
         /** The picture kept with a chart embedded as an object, in place of it where the chart cannot be written. */
@@ -182,11 +184,13 @@ sealed interface WordInline {
 
         /** Makes the chart for a converted copy; only there when one is being made. */
         internal var copy: (() -> ChartCopy?)? = null
+        internal var placement: WordPlacement? = null
     }
     /** A SmartArt diagram in the text flow, sized like a picture. */
     class DiagramObject(val diagram: Diagram, val widthPt: Float, val heightPt: Float) : WordInline {
         /** The picture kept with it in an old file, in place of it where it cannot be written. */
         internal var preview: Image? = null
+        internal var placement: WordPlacement? = null
     }
     /** Page number fields, resolved when the page is laid out. */
     class Field(val type: FieldType, val props: RunProps) : WordInline
@@ -217,9 +221,32 @@ sealed interface WordInline {
         val chart: Chart? = null,
         val diagram: Diagram? = null,
     ) : WordInline {
-        /** What floats, as it would be in the text flow; only there when read from an old file. */
+        /** What floats, as it would be in the text flow, with its placement; only there when read from an old file. */
         internal var content: WordInline? = null
     }
+}
+
+/**
+ * Where a copy of an old file puts something that is not in a line there, even if it is shown in one because text goes
+ * around it. The rest as in [WordInline.Floating].
+ */
+internal class WordPlacement(
+    val xPt: Float,
+    val yPt: Float,
+    val hRelative: String,
+    val vRelative: String,
+    val hAlign: String?,
+    val vAlign: String?,
+    val behindText: Boolean,
+    val wrap: Wrap,
+    /** The sides text is on, as DOCX files say it: bothSides, left, right or largest. */
+    val wrapText: String,
+    /** How far text stays away on the left, top, right and bottom, in EMU. */
+    val distances: List<Int>,
+    /** What has a higher one is drawn over what has a lower one. */
+    val order: Int,
+) {
+    enum class Wrap { NONE, TOP_AND_BOTTOM, SQUARE, TIGHT, THROUGH }
 }
 
 enum class FieldType { PAGE, NUM_PAGES }

@@ -4,6 +4,8 @@ import com.officeviewer.internal.diagram.OfficeArt
 import com.officeviewer.internal.ole.LE
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.PageSetup
+import com.officeviewer.model.WordPlacement
+import com.officeviewer.model.WordPlacement.Wrap
 
 /**
  * The shapes of a DOC file that are not in a line of text. A character of the text is where each is anchored: [anchors]
@@ -17,33 +19,28 @@ internal class DocDrawings(
     anchors: List<Pair<Pair<Int, Int>, Int>>,
     private val page: PageSetup,
 ) {
-    /** A picture or other shape anchored in the text; [image] is null when there is none to show. Null alignments leave it to the offsets, which are from what [hRelative] and [vRelative] name. */
+    /** A picture or other shape anchored in the text; [image] is null when there is none to show. */
     class Placed(
         val shape: OfficeArt.Shape,
         val image: ImageData?,
-        val xPt: Float,
-        val yPt: Float,
         val widthPt: Float,
         val heightPt: Float,
-        val hRelative: String,
-        val vRelative: String,
-        val hAlign: String?,
-        val vAlign: String?,
-        val behindText: Boolean,
-        /** Whether text goes around it, instead of over or under it. */
-        val wrapped: Boolean,
+        val placement: WordPlacement,
     )
 
     private class Anchor(val shape: Int, val left: Int, val top: Int, val right: Int, val bottom: Int, val flags: Int)
 
     /** A shape or, with [children], a group of them that are measured in [area]. */
-    private class Node(val shape: OfficeArt.Shape, val area: IntArray?, val children: List<Node>)
+    private class Node(val shape: OfficeArt.Shape, val area: IntArray?, val children: List<Node>, val order: Int)
 
     /** A rectangle in points. */
     private class Box(val x: Float, val y: Float, val w: Float, val h: Float)
 
     private val byPosition = HashMap<Int, Anchor>()
     private val nodes = HashMap<Int, Node>()
+
+    /** The shapes read so far: later ones lie over earlier ones. */
+    private var count = 0
 
     /** Where the entry of each picture of the file is. */
     private val store = ArrayList<Int>()
@@ -81,12 +78,12 @@ internal class DocDrawings(
     }
 
     private fun node(r: OfficeArt.Record, depth: Int): Node? {
-        if (r.type == OfficeArt.SHAPE) return Node(OfficeArt.Shape(table, r.from, r.end), null, emptyList())
+        if (r.type == OfficeArt.SHAPE) return Node(OfficeArt.Shape(table, r.from, r.end), null, emptyList(), count++)
         if (r.type != GROUP || depth > MAX_DEPTH) return null
         val parts = r.children().mapNotNull { node(it, depth + 1) }
         // The first says what the group is.
         val own = parts.firstOrNull()?.shape ?: return null
-        return Node(own, own.groupArea, parts.drop(1))
+        return Node(own, own.groupArea, parts.drop(1), parts.first().order)
     }
 
     /** What is anchored at [position] in the text: a shape, or the pictures of a group. */
@@ -101,14 +98,19 @@ internal class DocDrawings(
         val vAlign = node.shape.property(V_ALIGN)?.let { V_ALIGNS.getOrNull(it) }
         val grouped = node.children.isNotEmpty()
         val whole = if (grouped) aligned(box, hRelative, vRelative, hAlign, vAlign) else box
-        val behind = a.flags and 0x4000 != 0
-        val wrapped = a.flags shr 5 and 0xF != NO_WRAP
         val found = ArrayList<Pair<Node, Box>>()
         collect(node, whole, found)
         return found.map { (n, b) ->
             Placed(
-                n.shape, image(n.shape.picture), b.x, b.y, b.w, b.h, hRelative, vRelative,
-                hAlign.takeUnless { grouped }, vAlign.takeUnless { grouped }, behind, wrapped,
+                n.shape, image(n.shape.picture), b.w, b.h,
+                WordPlacement(
+                    b.x, b.y, hRelative, vRelative, hAlign.takeUnless { grouped }, vAlign.takeUnless { grouped },
+                    behindText = a.flags and 0x4000 != 0,
+                    wrap = WRAPS.getOrNull(a.flags shr 5 and 0xF) ?: Wrap.SQUARE,
+                    wrapText = WRAP_TEXTS.getOrNull(a.flags shr 9 and 0xF) ?: "bothSides",
+                    distances = DISTANCES.map { (id, usual) -> node.shape.property(id)?.coerceIn(0, MAX_DISTANCE) ?: usual },
+                    order = n.order,
+                ),
             )
         }
     }
@@ -167,7 +169,6 @@ internal class DocDrawings(
     private companion object {
         const val ANCHOR = 26
         const val ENTRY = 4 + ANCHOR
-        const val NO_WRAP = 3
         const val MAX_DEPTH = 32
 
         const val STORE = 0xF001
@@ -184,5 +185,14 @@ internal class DocDrawings(
         val V_ALIGNS = listOf(null, "top", "center", "bottom", "top", "bottom")
         val H_RELATIVES = listOf("margin", "page", "column", "character")
         val V_RELATIVES = listOf("margin", "page", "paragraph", "line")
+
+        val WRAPS = listOf(Wrap.SQUARE, Wrap.TOP_AND_BOTTOM, Wrap.SQUARE, Wrap.NONE, Wrap.TIGHT, Wrap.THROUGH)
+        val WRAP_TEXTS = listOf("bothSides", "left", "right", "largest")
+
+        /** The properties for the distances of text on the left, top, right and bottom, and what they usually are. */
+        val DISTANCES = listOf(0x0384 to 114300, 0x0385 to 0, 0x0386 to 114300, 0x0387 to 0)
+
+        /** 22 inches, the most Word allows. */
+        const val MAX_DISTANCE = 22 * 914400
     }
 }
