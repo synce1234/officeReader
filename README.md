@@ -137,6 +137,7 @@ The `sample` module opens files from the device, includes example documents and 
 - SmartArt in DOC, XLS and PPT files is shown and converted as SmartArt when Office saved its shapes along with the picture; otherwise the picture is used. Charts in DOC and PPT files that are drawn from their data stay charts, with a workbook to edit it in; the others become the picture saved with them. Charts in XLS files stay charts linked to their cells; a chart sheet becomes a worksheet that holds the chart.
 - 3-D charts other than surfaces are drawn flat. Scatter points combined with horizontal bars are not yet placed correctly; with columns and lines they are. Trendlines are not drawn on stacked or 3-D charts, nor error bars on 3-D charts, and a trendline that its data does not allow, such as an exponential one through negative values, is left out.
 - Some Excel functions, such as `LAMBDA`, `YIELD` and `DURATION`, are not recalculated, nor is `VDB` with a start in the middle of a period. A cell that uses one keeps the value from the file.
+- In Excel files, cells of an inserted row or column start without formatting, and saving a very large file takes more memory after rows or columns were inserted or deleted than after cells were edited.
 
 The [Vietnamese documentation](README.vi.md) has the full list.
 

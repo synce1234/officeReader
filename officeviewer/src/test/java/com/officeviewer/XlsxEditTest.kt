@@ -451,7 +451,7 @@ class XlsxEditTest {
         val file = buildZip("row_ops.xlsx", parts)
         val state = openXlsxState(file)
         assertTrue(state.supportsRowEdit)
-        assertFalse(state.supportsColEdit)
+        assertTrue(state.supportsColEdit)
 
         // 1. Insert a row at index 2 (above "Item 2" at row 3).
         assertTrue(state.insertRow(0, 2))

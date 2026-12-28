@@ -123,6 +123,7 @@ import com.officeviewer.OfficeFonts
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.CellHAlign
 import com.officeviewer.model.CellKind
+import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.model.CellRange
 import com.officeviewer.model.CellStyle
 import com.officeviewer.model.ImageData
@@ -336,18 +337,18 @@ internal fun WorkbookView(
                     },
                     onInsertColLeft = {
                         commitEditCell()
-                        edit.insertCol(index, ec)
+                        if (!edit.insertCol(index, ec)) notice = if (sheet.colCount >= SheetBuilder.MAX_COLS) strings.sheetFull else strings.arrayKeptWhole
                     },
                     onInsertColRight = {
                         commitEditCell()
-                        if (edit.insertCol(index, ec + 1)) editCell = er to (ec + 1)
+                        if (edit.insertCol(index, ec + 1)) editCell = er to (ec + 1) else notice = if (sheet.colCount >= SheetBuilder.MAX_COLS) strings.sheetFull else strings.arrayKeptWhole
                     },
                     onDeleteCol = {
                         commitEditCell()
                         if (edit.deleteCol(index, ec)) {
                             val newCols = (edit.document as? Workbook)?.sheets?.getOrNull(index)?.colCount ?: 0
                             editCell = if (newCols <= 0) null else er to min(ec, newCols - 1)
-                        }
+                        } else notice = if (edit.hasArrays(index, CellRange(0, ec, Int.MAX_VALUE, ec))) strings.arrayKeptWhole else strings.columnKeptByTable
                     },
                     showStyleActions = canStyle,
                     cellStyle = currentCellStyle,

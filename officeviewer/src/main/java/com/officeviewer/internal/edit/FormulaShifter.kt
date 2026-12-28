@@ -50,10 +50,11 @@ internal object FormulaShifter {
     private fun shifted(a: Part, b: Part?, isRow: Boolean, at: Int, delta: Int): String? {
         val ia = if (isRow) a.row else a.col
         if (ia < 0) return null // A whole column has no rows to move, nor a whole row columns.
+        val limit = if (isRow) SheetBuilder.MAX_ROWS else SheetBuilder.MAX_COLS
         fun Part.to(index: Int) = if (isRow) at(index, col) else at(row, index)
         if (b == null) {
             return when {
-                delta > 0 -> a.to(if (ia >= at) ia + delta else ia).toString()
+                delta > 0 -> if (ia >= at && ia + delta >= limit) "#REF!" else a.to(if (ia >= at) ia + delta else ia).toString()
                 ia == at -> "#REF!"
                 else -> a.to(if (ia > at) ia + delta else ia).toString()
             }
@@ -62,8 +63,11 @@ internal object FormulaShifter {
         val lo = min(ia, ib)
         val hi = max(ia, ib)
         if (delta < 0 && lo == hi && lo == at) return "#REF!"
+        if (lo == 0 && hi == limit - 1) return null
         val newLo = if (if (delta > 0) at <= lo else at < lo) lo + delta else lo
-        val newHi = if (at <= hi) hi + delta else hi
+        // What is pushed off the sheet is cut from the range.
+        val newHi = min(if (at <= hi) hi + delta else hi, limit - 1)
+        if (newLo > newHi) return "#REF!"
         return if (ia <= ib) "${a.to(newLo)}:${b.to(newHi)}" else "${a.to(newHi)}:${b.to(newLo)}"
     }
 }

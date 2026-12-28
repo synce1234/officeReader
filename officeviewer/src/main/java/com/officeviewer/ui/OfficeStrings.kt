@@ -234,6 +234,8 @@ open class OfficeStrings {
     open val arrayFormulaOnly: String get() = "This array formula fills several cells: change the formula, or clear the cell to remove it."
     open val arrayKeptWhole: String get() = "The cells filled by an array formula can't be split up or merged."
     open val rowKeptByTable: String get() = "A table needs its header row and at least one more row, so this row can't be deleted."
+    open val columnKeptByTable: String get() = "This is the table's only column, so it can't be deleted."
+    open val sheetFull: String get() = "The last column of the sheet is in use, so no column can be inserted."
 
     // ---- Word documents being edited
     open val pagesMode: String get() = "Pages"
@@ -521,6 +523,8 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val arrayFormulaOnly get() = "Công thức mảng này điền nhiều ô: chỉ có thể sửa công thức, hoặc xoá trống ô này để bỏ cả vùng."
     override val arrayKeptWhole get() = "Không thể chia cắt hay gộp các ô do một công thức mảng điền vào."
     override val rowKeptByTable get() = "Bảng (Table) cần hàng tiêu đề và ít nhất một hàng nữa, nên không xoá được hàng này."
+    override val columnKeptByTable get() = "Đây là cột duy nhất của bảng (Table) nên không xoá được."
+    override val sheetFull get() = "Cột cuối cùng của trang tính đang có dữ liệu nên không chèn thêm cột được."
 
     override val pagesMode get() = "Trang in"
     override val draftMode get() = "Soạn thảo"

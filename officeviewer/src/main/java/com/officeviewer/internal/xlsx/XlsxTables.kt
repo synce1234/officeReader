@@ -15,6 +15,8 @@ internal data class TableColumn(
     /** What new rows get in this column. */
     val formula: String?,
     val totalFormula: String?,
+    /** Which column of the file's table it is; -1 for a new one. */
+    val source: Int,
 )
 
 /** A table (list object) of a sheet: [headers] rows on top and [totals] at the end of [range] are not data. */
@@ -32,10 +34,25 @@ internal data class SheetTable(
 
     fun toFormulaTable() = FormulaTable(name, CellArea(sheet, range.firstRow, range.firstCol, range.lastRow, range.lastCol), headers, totals, columns.map { it.name })
 
+    /** The table after [op] on its sheet; null when that would take something it cannot do without. */
+    fun after(op: SheetOp): SheetTable? = if (op.isRow) afterRow(op) else afterCol(op)
+
+    /** A new column has a name of its own, as Excel gives it. One put to the right of the last is not of the table. */
+    private fun afterCol(op: SheetOp): SheetTable? {
+        val next = op.range(range) ?: return null
+        val i = op.at - range.firstCol
+        if (i !in columns.indices || (op.delta > 0 && i == 0)) return copy(range = next)
+        if (op.delta < 0) return copy(range = next, columns = columns.filterIndexed { c, _ -> c != i })
+        val taken = columns.mapTo(HashSet()) { it.name.lowercase() }
+        val name = generateSequence(1) { it + 1 }.map { "Column$it" }.first { it.lowercase() !in taken }
+        return copy(range = next, columns = columns.take(i) + TableColumn(name, null, null, source = -1) + columns.drop(i))
+    }
+
     /** The table after a row was put in its sheet at [at], or null when it is to be deleted and the table cannot do without. */
-    fun afterRow(at: Int, delta: Int): SheetTable? {
-        val next = XlsxSheetPatcher.shiftRangeRows(range, at, delta) ?: return null
-        if (delta > 0 || at !in range.firstRow..range.lastRow) return copy(range = next)
+    private fun afterRow(op: SheetOp): SheetTable? {
+        val at = op.at
+        val next = op.range(range) ?: return null
+        if (op.delta > 0 || at !in range.firstRow..range.lastRow) return copy(range = next)
         if (at > lastData) return copy(range = next, totals = totals - 1)
         return if (at < firstData || firstData == lastData) null else copy(range = next)
     }
@@ -65,10 +82,10 @@ internal object XlsxTables {
                 range,
                 headers = root.getAttribute("headerRowCount").toIntOrNull() ?: 1,
                 totals = root.getAttribute("totalsRowCount").toIntOrNull() ?: 0,
-                columns = columns(root).map { c ->
+                columns = columns(root).mapIndexed { i, c ->
                     // An array formula is not one to give each new row.
                     fun text(name: String) = XmlDom.firstChild(c, name)?.takeIf { it.getAttribute("array") !in setOf("1", "true") }?.textContent?.takeIf { it.isNotEmpty() }
-                    TableColumn(decode(c.getAttribute("name")), text("calculatedColumnFormula"), text("totalsRowFormula"))
+                    TableColumn(decode(c.getAttribute("name")), text("calculatedColumnFormula"), text("totalsRowFormula"), i)
                 },
             )
         }
@@ -81,27 +98,55 @@ internal object XlsxTables {
         root.setAttribute("ref", XlsxSheetPatcher.formatRange(new.range))
         if (new.totals == 0) root.removeAttribute("totalsRowCount")
         moveFilters(root, old, new)
+        val list = XmlDom.firstChild(root, "tableColumns")
+        val elements = columns(root)
+        if (list != null && new.columns.map { it.source } != old.columns.indices.toList()) {
+            var id = elements.maxOfOrNull { it.getAttribute("id").toIntOrNull() ?: 0 } ?: 0
+            for (e in elements) list.removeChild(e)
+            for (c in new.columns) {
+                list.appendChild(
+                    elements.getOrNull(c.source) ?: XmlDom.createElement(doc, list.namespaceURI, list.prefix, "tableColumn").also {
+                        it.setAttribute("id", (++id).toString())
+                        it.setAttribute("name", encode(c.name))
+                    },
+                )
+            }
+            list.setAttribute("count", new.columns.size.toString())
+        }
         columns(root).forEachIndexed { i, e ->
-            val before = old.columns[i]
             val after = new.columns[i]
-            if (after.name != before.name) e.setAttribute("name", encode(after.name))
-            if (after.formula != before.formula) XmlDom.firstChild(e, "calculatedColumnFormula")?.textContent = after.formula
-            if (after.totalFormula != before.totalFormula) XmlDom.firstChild(e, "totalsRowFormula")?.textContent = after.totalFormula
+            old.columns.getOrNull(after.source)?.let { before ->
+                if (after.name != before.name) e.setAttribute("name", encode(after.name))
+                if (after.formula != before.formula) XmlDom.firstChild(e, "calculatedColumnFormula")?.textContent = after.formula
+                if (after.totalFormula != before.totalFormula) XmlDom.firstChild(e, "totalsRowFormula")?.textContent = after.totalFormula
+            }
             totals[i]?.let { setTotal(e, it) }
         }
         return XmlDom.serialize(doc)
     }
 
-    /** Filters and sorts are of rows from one near the top of the table to the last with data. */
+    /** Filters and sorts are of rows from one near the top of the table to the last with data, and of some of its columns. */
     private fun moveFilters(parent: Element, old: SheetTable, new: SheetTable) {
+        fun place(source: Int) = new.columns.indexOfFirst { it.source == source }
         for (e in XmlDom.childElements(parent)) {
-            if (XmlDom.localNameOf(e) !in setOf("autoFilter", "sortState", "sortCondition")) continue
+            val name = XmlDom.localNameOf(e)
+            if (name == "filterColumn") {
+                val i = place(e.getAttribute("colId").toIntOrNull() ?: continue)
+                if (i < 0) parent.removeChild(e) else e.setAttribute("colId", i.toString())
+            }
+            if (name !in setOf("autoFilter", "sortState", "sortCondition")) continue
             SheetBuilder.parseRange(e.getAttribute("ref"))?.let {
                 val by = new.range.firstRow - old.range.firstRow
                 val last = if (it.lastRow >= old.lastData) new.lastData else min(it.lastRow + by, new.lastData)
-                e.setAttribute("ref", XlsxSheetPatcher.formatRange(CellRange(min(it.firstRow + by, last), it.firstCol, last, it.lastCol)))
+                val cols = (it.firstCol..it.lastCol).map { c -> place(c - old.range.firstCol) }.filter { c -> c >= 0 }
+                if (cols.isEmpty()) {
+                    parent.removeChild(e)
+                    continue
+                }
+                e.setAttribute("ref", XlsxSheetPatcher.formatRange(CellRange(min(it.firstRow + by, last), new.range.firstCol + cols.first(), last, new.range.firstCol + cols.last())))
             }
             moveFilters(e, old, new)
+            if (name == "sortState" && XmlDom.childElements(e, "sortCondition").isEmpty()) parent.removeChild(e)
         }
     }
 

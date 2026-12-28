@@ -250,7 +250,7 @@ tính lại, theo đúng thứ tự; kết quả hiện ngay trên lưới và �
 Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
 
 - Tham chiếu sang sheet khác (`'Tháng 1'!A1`), cả cột/hàng, tên vùng của cả tệp hoặc của riêng một sheet.
-  Thêm hoặc xoá hàng thì tham chiếu ở mọi sheet và trong tên vùng dời theo.
+  Thêm hoặc xoá hàng, cột thì tham chiếu ở mọi sheet, trong tên vùng, định dạng có điều kiện, kiểm tra dữ liệu và vùng số liệu của biểu đồ dời theo.
 - Hàm: điều kiện (IF, IFS, SWITCH, IFERROR, IFNA, AND, OR…), tổng hợp (SUM, AVERAGE, COUNT, SUBTOTAL, SUMPRODUCT, STDEV, RANK…),
   theo điều kiện (SUMIF(S), COUNTIF(S), AVERAGEIF(S), MAXIFS, MINIFS), tra cứu (VLOOKUP, HLOOKUP, XLOOKUP, LOOKUP, INDEX, MATCH, CHOOSE,
   OFFSET, INDIRECT kiểu A1 và R1C1),
@@ -262,13 +262,16 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
 - Mảng động: FILTER, SORT, SORTBY, UNIQUE, SEQUENCE, RANDARRAY, TRANSPOSE và mọi công thức cho nhiều giá trị (`=A1:A9*2`) tràn ra các ô
   bên cạnh, co giãn theo kết quả. `A1#` là cả vùng tràn, `@A1:A9` là một giá trị. Có ô khác, ô gộp, bảng hay mép sheet chặn thì hiện `#SPILL!`.
   Tệp lưu ra vẫn là mảng động trong Excel. Công thức gõ vào cho hơn 200.000 giá trị không được tính.
-- Công thức mảng kiểu cũ (Ctrl+Shift+Enter) giữ nguyên vùng của nó: sửa được công thức, xoá trống ô đầu thì bỏ cả vùng, không thêm hay xoá hàng
+- Công thức mảng kiểu cũ (Ctrl+Shift+Enter) giữ nguyên vùng của nó: sửa được công thức, xoá trống ô đầu thì bỏ cả vùng, không thêm hay xoá hàng, cột
   cắt ngang vùng. Không tạo mới được loại này.
 - Ô do công thức mảng điền vào không sửa riêng được; app báo ô nào chứa công thức.
 - Tham chiếu bảng (Table): `Bang1[Tiền]`, `Bang1[[Đơn giá]:[Tiền]]`, `[@SL]`, `#Headers`, `#Data`, `#Totals`, `#All`. Gõ `[@SL]` trong bảng thì
   tên bảng được thêm vào. Công thức nhắc tới bảng hoặc cột không có được lưu thành chữ, vì Excel coi tệp như vậy là hỏng.
 - Thêm, xoá hàng trong bảng thì phạm vi, bộ lọc và công thức của bảng theo đúng; hàng mới có sẵn công thức của cột. Hàng tiêu đề và hàng dữ liệu
   cuối cùng còn lại của bảng không xoá được. Hàng thêm ngay dưới bảng không thuộc về bảng.
+- Thêm cột vào giữa bảng thì cột mới tên `Column1`, `Column2`…; thêm ngay bên phải bảng thì không thuộc về bảng. Xoá cột của bảng thì công thức
+  dùng cột đó thành `#REF!`. Cột duy nhất còn lại của bảng không xoá được. Cột mới rộng bằng cột bên trái, ô chưa có định dạng.
+- Không thêm được cột khi cột cuối cùng của sheet (XFD) đang có dữ liệu. Thêm, xoá hàng hay cột trong tệp rất lớn cần nhiều bộ nhớ khi lưu hơn là chỉ sửa ô.
 - Sửa ô tiêu đề là đổi tên cột, cả trong mọi công thức dùng cột đó; tên trùng được thêm số, tên trống thành `Column1`.
 - Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`, `#SPILL!`, `#CALC!` (hai lỗi sau được lưu là `#VALUE!`). Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);
   tệp bật tính lặp thì giữ giá trị cũ.

@@ -80,7 +80,7 @@ internal object XlsxCommentsPatcher {
         pkg: OpcPackage,
         mainPart: String,
         sheetPart: String,
-        rowOps: List<RowOp>,
+        ops: List<SheetOp>,
         changes: Map<Long, CommentChange>,
         edits: PackageEdits,
     ): CommentsPatchResult {
@@ -96,17 +96,17 @@ internal object XlsxCommentsPatcher {
         var threadedTouched = false
         var vmlTouched = false
 
-        if (rowOps.isNotEmpty()) {
+        if (ops.isNotEmpty()) {
             commentsDoc?.let { doc ->
-                XmlDom.firstChild(doc.documentElement, "commentList")?.let { shiftRefs(it, "comment", rowOps) }
+                XmlDom.firstChild(doc.documentElement, "commentList")?.let { shiftRefs(it, "comment", ops) }
                 commentsTouched = true
             }
             threadedDoc?.let { doc ->
-                shiftRefs(doc.documentElement, "threadedComment", rowOps)
+                shiftRefs(doc.documentElement, "threadedComment", ops)
                 threadedTouched = true
             }
             vml?.let { v ->
-                val shifted = shiftVmlNotes(v, rowOps)
+                val shifted = shiftVmlNotes(v, ops)
                 if (shifted != v) {
                     vml = shifted
                     vmlTouched = true
@@ -230,12 +230,12 @@ internal object XlsxCommentsPatcher {
 
     private fun refOf(key: Long) = XlsxSheetPatcher.cellRef(XlsxSheetPatcher.keyRow(key), XlsxSheetPatcher.keyCol(key))
 
-    private fun shiftRefs(container: Element, tag: String, rowOps: List<RowOp>) {
-        for (op in rowOps) {
+    private fun shiftRefs(container: Element, tag: String, ops: List<SheetOp>) {
+        for (op in ops) {
             for (item in XmlDom.childElements(container, tag)) {
                 val (r, c) = SheetBuilder.parseRef(item.getAttribute("ref")) ?: continue
-                val nr = XlsxSheetPatcher.shiftPointRow(r, op.at, op.delta)
-                if (nr == null) container.removeChild(item) else item.setAttribute("ref", XlsxSheetPatcher.cellRef(nr, c))
+                val at = op.cell(r, c)
+                if (at == null) container.removeChild(item) else item.setAttribute("ref", XlsxSheetPatcher.cellRef(at.first, at.second))
             }
         }
     }
@@ -395,23 +395,22 @@ internal object XlsxCommentsPatcher {
         return r to c
     }
 
-    /** Moves note shapes with their cells; a note on a deleted row is dropped along with its comment. */
-    internal fun shiftVmlNotes(vml: String, rowOps: List<RowOp>): String = SHAPE.replace(vml) { m ->
+    /** Moves note shapes with their cells; a note on a deleted row or column is dropped along with its comment. */
+    internal fun shiftVmlNotes(vml: String, ops: List<SheetOp>): String = SHAPE.replace(vml) { m ->
         val shape = m.value
-        val (row0, _) = noteCell(shape) ?: return@replace shape
-        var row: Int? = row0
-        for (op in rowOps) row = row?.let { XlsxSheetPatcher.shiftPointRow(it, op.at, op.delta) }
-        if (row == null) return@replace ""
-        val withRow = ROW.replace(shape) { r -> "${r.groupValues[1]}$row${r.groupValues[3]}" }
-        ANCHOR.replace(withRow) { a ->
+        val old = noteCell(shape) ?: return@replace shape
+        val (row, col) = ops.fold(old as Pair<Int, Int>?) { at, op -> at?.let { op.cell(it.first, it.second) } } ?: return@replace ""
+        val placed = COLUMN.replace(ROW.replace(shape) { r -> "${r.groupValues[1]}$row${r.groupValues[3]}" }) { "<x:Column>$col</x:Column>" }
+        ANCHOR.replace(placed) { a ->
             val raw = a.groupValues[2]
             val nums = raw.split(',').map { it.trim().toIntOrNull() }
             if (nums.size != 8 || nums.any { it == null }) return@replace a.value
             val v = nums.map { it!! }.toMutableList()
-            for (op in rowOps) {
-                val top = XlsxSheetPatcher.shiftAnchorRow(v[2], op.at, op.delta)
-                v[6] = maxOf(top, XlsxSheetPatcher.shiftAnchorRow(v[6], op.at, op.delta))
-                v[2] = top
+            for (op in ops) {
+                v[2] = op.anchorRow(v[2])
+                v[6] = maxOf(v[2], op.anchorRow(v[6]))
+                v[0] = op.anchorCol(v[0])
+                v[4] = maxOf(v[0], op.anchorCol(v[4]))
             }
             val lead = raw.substring(0, raw.length - raw.trimStart().length)
             "${a.groupValues[1]}$lead${v.joinToString(", ")}${a.groupValues[3]}"
