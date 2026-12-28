@@ -7,9 +7,7 @@ import com.officeviewer.internal.vba.VbaProject
 import com.officeviewer.model.Bullet
 import com.officeviewer.model.ChartElement
 import com.officeviewer.model.Fill
-import com.officeviewer.model.Geometry
 import com.officeviewer.model.HAlign
-import com.officeviewer.model.LineStyle
 import com.officeviewer.model.PictureElement
 import com.officeviewer.model.Presentation
 import com.officeviewer.model.ShapeElement
@@ -34,6 +32,7 @@ import kotlin.math.roundToLong
  * converted have none that are read.
  */
 internal class PptxExporter private constructor(private val doc: Presentation, private val blank: Boolean, private val pkg: PackageWriter, private val macros: VbaProject? = null) {
+    private val shown = DrawingXml(pkg, "ppt/media")
     private val width = size(doc.widthEmu)
     private val height = size(doc.heightEmu)
 
@@ -159,7 +158,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
         pkg.rel(part, "slideLayout", (if (title != null) Layout.TITLE_ONLY else Layout.BLANK).part)
         pkg.part(part, "$TYPE.slide+xml") { w ->
             w.write("<p:sld $NS><p:cSld>")
-            slide.background?.let { w.write("<p:bg><p:bgPr>${fill(it, part)}<a:effectLst/></p:bgPr></p:bg>") }
+            slide.background?.let { w.write("<p:bg><p:bgPr>${shown.fill(it, part)}<a:effectLst/></p:bgPr></p:bg>") }
             w.write("<p:spTree>$GROUP")
             val diagrams = IdentityHashMap<SlideElement, SlideDiagram>()
             for (d in slide.diagrams) for (e in d.elements) diagrams[e] = d
@@ -194,25 +193,23 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
         val id = nextId++
         val nv = if (title) "<p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr>" else "<p:cNvSpPr/><p:nvPr/>"
         return """<p:sp><p:nvSpPr><p:cNvPr id="$id" name="${if (title) "Title" else "Shape"} ${id - 1}"/>$nv</p:nvSpPr>""" +
-            "<p:spPr>${transform(e.xf)}${geometry(e.geometry)}${e.fill?.let { fill(it, part) } ?: "<a:noFill/>"}${line(e.line)}</p:spPr>" +
+            "<p:spPr>${shown.shape(e, part)}</p:spPr>" +
             "${text(e.text)}</p:sp>"
     }
 
     private fun picture(e: PictureElement, part: String): String {
         val rel = pkg.image(part, "ppt/media", e.image) ?: return ""
         val id = nextId++
-        fun side(name: String, share: Float) = if (share == 0f) "" else """ $name="${(share * 100000).roundToInt()}""""
-        val crop = side("l", e.cropLeft) + side("t", e.cropTop) + side("r", e.cropRight) + side("b", e.cropBottom)
         return """<p:pic><p:nvPicPr><p:cNvPr id="$id" name="Picture ${id - 1}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>""" +
-            """<p:blipFill><a:blip r:embed="$rel"/>${if (crop.isEmpty()) "" else "<a:srcRect$crop/>"}<a:stretch><a:fillRect/></a:stretch></p:blipFill>""" +
-            "<p:spPr>${transform(e.xf)}${geometry(e.geometry)}${line(e.line)}</p:spPr></p:pic>"
+            "<p:blipFill>${shown.blip(e, rel)}</p:blipFill>" +
+            "<p:spPr>${shown.picture(e)}</p:spPr></p:pic>"
     }
 
     private fun diagram(d: SlideDiagram, part: String): String {
         val graphic = pkg.diagram(part, "ppt", d.copy)
         val id = nextId++
         return """<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="$id" name="Diagram ${id - 1}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>""" +
-            transform(d.xf).replace("a:xfrm", "p:xfrm") + "$graphic</p:graphicFrame>"
+            shown.transform(d.xf).replace("a:xfrm", "p:xfrm") + "$graphic</p:graphicFrame>"
     }
 
     private fun chart(e: ChartElement, part: String): String {
@@ -223,47 +220,8 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
         val rel = pkg.chart(part, "ppt", copy)
         val id = nextId++
         return """<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="$id" name="Chart ${id - 1}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>""" +
-            transform(Transform(t.x, t.y, t.w, t.h, 0f, false, false)).replace("a:xfrm", "p:xfrm") +
+            shown.transform(Transform(t.x, t.y, t.w, t.h, 0f, false, false)).replace("a:xfrm", "p:xfrm") +
             """<a:graphic><a:graphicData uri="$CHART_NS"><c:chart xmlns:c="$CHART_NS" r:id="$rel"/></a:graphicData></a:graphic></p:graphicFrame>"""
-    }
-
-    private fun transform(t: Transform): String {
-        val rot = if (t.rotation != 0f) """ rot="${(t.rotation * 60000).roundToInt()}"""" else ""
-        val flips = (if (t.flipH) """ flipH="1"""" else "") + if (t.flipV) """ flipV="1"""" else ""
-        return """<a:xfrm$rot$flips><a:off x="${t.x.roundToLong()}" y="${t.y.roundToLong()}"/><a:ext cx="${t.w.roundToLong().coerceAtLeast(0)}" cy="${t.h.roundToLong().coerceAtLeast(0)}"/></a:xfrm>"""
-    }
-
-    private fun geometry(g: Geometry): String {
-        val adjust = g.adjust.entries.joinToString("") { (name, v) -> """<a:gd name="$name" fmla="val ${v.roundToInt()}"/>""" }
-        return """<a:prstGeom prst="${g.preset}"><a:avLst>$adjust</a:avLst></a:prstGeom>"""
-    }
-
-    private fun fill(f: Fill, part: String): String = when (f) {
-        is Fill.Solid -> "<a:solidFill>${color(f.color)}</a:solidFill>"
-        is Fill.Gradient -> {
-            val stops = f.stops.joinToString("") { (at, c) -> """<a:gs pos="${(at * 100000).roundToInt().coerceIn(0, 100000)}">${color(c)}</a:gs>""" }
-            val how = if (f.radial) {
-                """<a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path>"""
-            } else {
-                """<a:lin ang="${(((f.angle % 360 + 360) % 360) * 60000).roundToInt().coerceAtMost(21599999)}" scaled="0"/>"""
-            }
-            """<a:gradFill rotWithShape="1"><a:gsLst>$stops</a:gsLst>$how</a:gradFill>"""
-        }
-        is Fill.Picture -> pkg.image(part, "ppt/media", f.image)
-            ?.let { """<a:blipFill><a:blip r:embed="$it"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>""" } ?: "<a:noFill/>"
-    }
-
-    private fun line(l: LineStyle?): String {
-        l ?: return "<a:ln><a:noFill/></a:ln>"
-        return """<a:ln w="${l.widthEmu.roundToInt().coerceIn(0, 20116800)}"><a:solidFill>${color(l.color)}</a:solidFill>""" +
-            (if (l.dashed) """<a:prstDash val="dash"/>""" else "") +
-            (if (l.headArrow) """<a:headEnd type="triangle"/>""" else "") +
-            (if (l.tailArrow) """<a:tailEnd type="triangle"/>""" else "") + "</a:ln>"
-    }
-
-    private fun color(c: Int): String {
-        val alpha = c ushr 24
-        return if (alpha == 0xFF) """<a:srgbClr val="${hex(c)}"/>""" else """<a:srgbClr val="${hex(c)}"><a:alpha val="${alpha * 100000 / 255}"/></a:srgbClr>"""
     }
 
     // ------------------------------------------------------------------ text
@@ -315,7 +273,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
 
     private fun bullet(b: Bullet?): String {
         if (b == null || b.text.isEmpty()) return "<a:buNone/>"
-        return b.color?.let { "<a:buClr>${color(it)}</a:buClr>" }.orEmpty() +
+        return b.color?.let { "<a:buClr>${shown.color(it)}</a:buClr>" }.orEmpty() +
             """<a:buSzPct val="${(b.sizePct * 100000).roundToInt().coerceIn(25000, 400000)}"/>""" +
             b.font?.let { """<a:buFont typeface="${esc(it)}"/>""" }.orEmpty() + """<a:buChar char="${esc(b.text)}"/>"""
     }
@@ -327,7 +285,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
             if (r.baseline != 0f) """ baseline="${(r.baseline * 100000).roundToInt()}"""" else ""
         if (plain) return "<a:$name$look/>"
         val font = r.font?.let { f -> esc(f).let { """<a:latin typeface="$it"/><a:ea typeface="$it"/><a:cs typeface="$it"/>""" } }.orEmpty()
-        return "<a:$name$look><a:solidFill>${color(r.color)}</a:solidFill>$font</a:$name>"
+        return "<a:$name$look><a:solidFill>${shown.color(r.color)}</a:solidFill>$font</a:$name>"
     }
 
     private fun points(pt: Float): Int = (pt * 100).roundToInt().coerceIn(100, 400000)

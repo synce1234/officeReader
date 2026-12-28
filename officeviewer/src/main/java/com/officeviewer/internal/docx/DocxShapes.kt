@@ -26,6 +26,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** A shape read, before what is in its text box: [text] is its number among the text boxes of the drawing. */
@@ -104,12 +105,7 @@ internal object DocxShapes {
         val w = t.w / EMU
         val h = t.h / EMU
         // Text keeps inside the outline of the shape.
-        val (inX, inY) = when (geometry.preset) {
-            "ellipse", "flowChartConnector" -> w * ROUND to h * ROUND
-            "diamond", "flowChartDecision" -> w / 4 to h / 4
-            "roundRect", "flowChartAlternateProcess" -> (min(w, h) * (geometry.adjust["adj"] ?: 16667f) / 100000f * 2 * ROUND).let { it to it }
-            else -> 0f to 0f
-        }
+        val (inX, inY) = inside(geometry, w, h)
         val (l, top, r, b) = insets
         val sides = listOf(l + inX, top + inY, r + inX, b + inY)
         // Text is never mirrored; a vertical flip turns it upside down.
@@ -122,6 +118,28 @@ internal object DocxShapes {
             val (a, c, d, e) = if (turned > 0) listOf(sides[1], sides[2], sides[3], sides[0]) else listOf(sides[3], sides[0], sides[1], sides[2])
             WordTextBox(cx - h / 2, cy - w / 2, h, w, rotation, a, c, d, e, anchor)
         }
+    }
+
+    /** How far text in a shape of [w] by [h] is from its sides at least, for it to be inside the outline. */
+    private fun inside(geometry: Geometry, w: Float, h: Float): Pair<Float, Float> = when (geometry.preset) {
+        "ellipse", "flowChartConnector" -> w * ROUND to h * ROUND
+        "diamond", "flowChartDecision" -> w / 4 to h / 4
+        "roundRect", "flowChartAlternateProcess" -> (min(w, h) * (geometry.adjust["adj"] ?: 16667f) / 100000f * 2 * ROUND).let { it to it }
+        else -> 0f to 0f
+    }
+
+    /** What makes [box] in [shape] what it is: the insets and the turn that [box] was given. */
+    fun said(box: WordTextBox, shape: ShapeElement): Pair<List<Float>, Int> {
+        val t = shape.xf
+        val turned = when ((((box.rotation - t.rotation - (if (t.flipV) 180f else 0f)) % 360 + 360) % 360).roundToInt()) {
+            90 -> 1
+            270 -> -1
+            else -> 0
+        }
+        val sides = listOf(box.insetLeftPt, box.insetTopPt, box.insetRightPt, box.insetBottomPt)
+        val own = if (turned == 0) sides else List(4) { sides[(it - turned + 4) % 4] }
+        val (inX, inY) = inside(shape.geometry, t.w / EMU, t.h / EMU)
+        return listOf(own[0] - inX, own[1] - inY, own[2] - inX, own[3] - inY) to turned
     }
 
     /** How far the box in a circle is from its sides, in parts of its size. */

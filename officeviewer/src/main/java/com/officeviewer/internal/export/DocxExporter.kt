@@ -2,8 +2,9 @@ package com.officeviewer.internal.export
 
 import com.officeviewer.internal.diagram.DiagramMargins
 import com.officeviewer.internal.docx.DocxParser
-import com.officeviewer.internal.edit.OpcMedia
+import com.officeviewer.internal.docx.DocxShapes
 import com.officeviewer.internal.edit.NewImage.Companion.EMU_PER_PT
+import com.officeviewer.internal.edit.OpcMedia
 import com.officeviewer.internal.export.PackageWriter.Companion.esc
 import com.officeviewer.internal.export.PackageWriter.Companion.hex
 import com.officeviewer.internal.vba.VbaProject
@@ -13,7 +14,10 @@ import com.officeviewer.model.HAlign
 import com.officeviewer.model.LineRule
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.ParagraphProps
+import com.officeviewer.model.PictureElement
 import com.officeviewer.model.RunProps
+import com.officeviewer.model.ShapeElement
+import com.officeviewer.model.SlideElement
 import com.officeviewer.model.TabAlign
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
@@ -26,7 +30,9 @@ import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordPlacement
 import com.officeviewer.model.WordTable
+import com.officeviewer.model.WordTextBox
 import com.officeviewer.model.WrapPoint
+import com.officeviewer.model.at
 import java.io.File
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -43,6 +49,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
 
     private class Look(val para: ParagraphProps, val run: RunProps)
 
+    private val shown = DrawingXml(pkg, "word/media")
     private val body = paragraphs(doc.blocks).toList()
     private val normal: Look = commonLook()
     private val headings: Map<Int, Look> = (1..9).mapNotNull { n ->
@@ -375,7 +382,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         }
         is WordInline.Image -> picture(i, part, i.placement)
         is WordInline.Floating -> i.content?.let { inline(it, base, part) }.orEmpty()
-        is WordInline.DrawingObject -> ""
+        is WordInline.DrawingObject -> shapes(i, part)
         is WordInline.ChartObject -> chart(i, part)
         is WordInline.DiagramObject -> diagram(i, part)
     }
@@ -425,6 +432,62 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         return drawing("Diagram", nextId++, emu(d.diagram.widthEmu - m.left - m.right), emu(d.diagram.heightEmu - m.top - m.bottom), graphic, d.placement, m)
     }
 
+    /** Shapes with their text, one by itself or several as a group. Versions of Word before 2010 show nothing of them. */
+    private fun shapes(d: WordInline.DrawingObject, part: String): String {
+        class Placed(val element: SlideElement, val box: WordTextBox?, val blocks: List<WordBlock>)
+        val all = d.drawing.layers.flatMap { l ->
+            l.shapes.elements.mapIndexed { i, e ->
+                val last = i == l.shapes.elements.lastIndex
+                Placed(e.at(e.xf.copy(x = e.xf.x + l.xPt * EMU_PER_PT, y = e.xf.y + l.yPt * EMU_PER_PT)), l.box.takeIf { last }, if (last) l.blocks else emptyList())
+            }
+        }
+        val id = nextId++
+        val parts = all.map { p ->
+            when (val e = p.element) {
+                is ShapeElement -> shape(e, p.box, p.blocks, part)
+                is PictureElement -> pictureInGroup(e, part)
+                else -> ""
+            }
+        }
+        val alone = all.singleOrNull()?.element is ShapeElement
+        val cx = emu(d.widthPt * EMU_PER_PT)
+        val cy = emu(d.heightPt * EMU_PER_PT)
+        val content = if (alone) parts.single() else {
+            """<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/><a:chOff x="0" y="0"/><a:chExt cx="$cx" cy="$cy"/></a:xfrm></wpg:grpSpPr>${parts.joinToString("")}</wpg:wgp>"""
+        }
+        val (prefix, uri) = if (alone) "wps" to WPS_NS else "wpg" to WPG_NS
+        val graphic = """<a:graphic><a:graphicData uri="$uri">$content</a:graphicData></a:graphic>"""
+        return drawing(if (alone) "Shape" else "Group", id, cx, cy, graphic, d.placement, requires = prefix)
+    }
+
+    private fun shape(e: ShapeElement, box: WordTextBox?, blocks: List<WordBlock>, part: String): String {
+        val id = nextId++
+        val text = if (box == null) "" else buildString {
+            append("<wps:txbx><w:txbxContent>")
+            blocks(blocks, part) { append(it) }
+            if (blocks.lastOrNull() !is WordParagraph) append("<w:p/>")
+            append("</w:txbxContent></wps:txbx>")
+        }
+        val how = if (box == null) "" else {
+            val anchor = when (box.anchor) {
+                VAlign.TOP -> "t"
+                VAlign.CENTER -> "ctr"
+                VAlign.BOTTOM -> "b"
+            }
+            val (insets, turned) = DocxShapes.said(box, e)
+            val vert = if (turned > 0) """ vert="vert"""" else if (turned < 0) """ vert="vert270"""" else ""
+            val sides = listOf("lIns", "tIns", "rIns", "bIns").zip(insets).joinToString("") { (name, v) -> """ $name="${(v * EMU_PER_PT).roundToInt().coerceAtLeast(0)}"""" }
+            """ rot="0"$vert wrap="square"$sides anchor="$anchor""""
+        }
+        return """<wps:wsp><wps:cNvPr id="$id" name="Shape $id"/><wps:cNvSpPr/><wps:spPr>${shown.shape(e, part)}</wps:spPr>$text<wps:bodyPr$how><a:noAutofit/></wps:bodyPr></wps:wsp>"""
+    }
+
+    private fun pictureInGroup(e: PictureElement, part: String): String {
+        val rel = pkg.image(part, "word/media", e.image) ?: return ""
+        val id = nextId++
+        return """<pic:pic><pic:nvPicPr><pic:cNvPr id="$id" name="Picture $id"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>${shown.blip(e, rel)}</pic:blipFill><pic:spPr>${shown.picture(e)}</pic:spPr></pic:pic>"""
+    }
+
     private fun picture(i: WordInline.Image, part: String, place: WordPlacement?): String {
         val rel = pkg.image(part, "word/media", i.image) ?: return ""
         val cx = emu(i.widthPt * EMU_PER_PT)
@@ -437,8 +500,9 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
     /** A length of something that cannot be without one, in EMU. */
     private fun emu(v: Float) = v.roundToLong().coerceAtLeast(1)
 
-    /** [graphic] in a frame of [cx] by [cy] EMU that is in the line of text or, with [place], where that says. [margins] are around the frame. */
-    private fun drawing(kind: String, id: Int, cx: Long, cy: Long, graphic: String, place: WordPlacement?, margins: DiagramMargins = DiagramMargins.NONE): String {
+    /** [graphic] in a frame of [cx] by [cy] EMU that is in the line of text or, with [place], where that says. [margins] are around the frame. Only programs that know what [requires] stands for are to read it. */
+    @Suppress("LongParameterList")
+    private fun drawing(kind: String, id: Int, cx: Long, cy: Long, graphic: String, place: WordPlacement?, margins: DiagramMargins = DiagramMargins.NONE, requires: String? = null): String {
         val extent = """<wp:extent cx="$cx" cy="$cy"/>""" + with(margins) {
             """<wp:effectExtent l="${left.roundToLong()}" t="${top.roundToLong()}" r="${right.roundToLong()}" b="${bottom.roundToLong()}"/>"""
         }
@@ -455,7 +519,8 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
                 position("V", place.vRelative, place.vAlign, place.yPt * EMU_PER_PT + margins.top) +
                 extent + wrap(place) + content + "</wp:anchor>"
         }
-        return "<w:r><w:drawing>$frame</w:drawing></w:r>"
+        if (requires == null) return "<w:r><w:drawing>$frame</w:drawing></w:r>"
+        return """<w:r><mc:AlternateContent><mc:Choice Requires="$requires"><w:drawing>$frame</w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>"""
     }
 
     private fun wrap(place: WordPlacement): String {
@@ -560,8 +625,11 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         /** The readers' own bookmarks between notes and the text that refers to them. */
         private const val NOTE_BOOKMARK = "_Note"
         private const val CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+        private const val WPS_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+        private const val WPG_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
         private const val NS = """xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${PackageWriter.REL}" """ +
-            """xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="${OpcMedia.A_NS}" xmlns:pic="${OpcMedia.PIC_NS}""""
+            """xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="${OpcMedia.A_NS}" xmlns:pic="${OpcMedia.PIC_NS}" """ +
+            """xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="$WPS_NS" xmlns:wpg="$WPG_NS""""
         private val DATE = Regex("""\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?""")
         private val HIGHLIGHTS: Map<Int, String> = DocxParser.HIGHLIGHT.entries.associate { (name, color) -> color to name!! }
 

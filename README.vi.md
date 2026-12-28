@@ -305,7 +305,7 @@ Bản sao có macro chưa được mở thử bằng Microsoft Office thật.
 Bản sao giữ chữ và định dạng, danh sách, bảng, ảnh, chú thích, bình luận, đầu/chân trang (Word); giá trị, công thức, định dạng
 số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Biểu đồ trong XLS vẫn là biểu đồ thật, nối với các ô (xem mục "Biểu đồ"). Biểu đồ trong DOC và PPT
 cũng vậy, kèm sổ tính chứa số liệu; biểu đồ không đọc được số liệu thì thành ảnh lưu kèm. SmartArt vẫn là SmartArt sửa được trong Office nếu tệp cũ có lưu kèm bản vẽ của nó, không thì thành ảnh. Không giữ: hình vẽ và ảnh trên trang tính XLS (trừ biểu đồ, SmartArt), nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
-trỏ sang tệp khác thành giá trị; ảnh, biểu đồ và SmartArt đặt nổi trong DOC vẫn nổi, đúng chỗ, giữ kiểu bao chữ và đường viền; hộp chữ và hình vẽ nổi trong DOC bị bỏ; hình trang trí của slide master thành hình
+trỏ sang tệp khác thành giá trị; ảnh, biểu đồ, SmartArt, hình vẽ và hộp chữ đặt nổi trong DOC vẫn nổi, đúng chỗ, giữ kiểu bao chữ và đường viền; hộp chữ thành hình của Word 2010 trở lên, sửa được chữ trong Word (Word cũ hơn không hiện); hình trang trí của slide master thành hình
 trên từng slide.
 
 ### Tạo tệp mới

@@ -192,6 +192,51 @@ class DocShapeTest {
         assertTrue(broken.geometry.paths.isEmpty() && broken.fill == null && broken.line == null)
     }
 
+    private fun DocDrawing.converted(): File =
+        tmp.root.resolve("shapes.docx").also { OfficeWriter.convert(write(tmp.root.resolve("shapes.doc")), it) }
+
+    /** All there is to see of [f]. */
+    private fun look(f: WordInline.Floating): List<Any?> = listOf(f.xPt, f.yPt, f.widthPt, f.heightPt, f.hRelative, f.vRelative, f.hAlign, f.vAlign, f.behindText, f.wrap) +
+        f.drawing!!.boxes() + f.drawing!!.texts() + f.drawing!!.layers.map { l -> l.box?.let { b -> listOf(b.insetLeftPt, b.insetTopPt, b.insetRightPt, b.insetBottomPt, b.rotation).map { Math.round(it * 100) } + b.anchor } } +
+        f.drawing!!.elements().map { e ->
+            val turns = listOf(e.xf.rotation, e.xf.flipH, e.xf.flipV)
+            if (e is ShapeElement) {
+                listOf(turns, e.geometry.preset, e.geometry.paths.map { it.commands }, e.fill, e.line)
+            } else {
+                listOf(turns, (e as PictureElement).image.bytes.toList())
+            }
+        }
+
+    @Test
+    fun convertedShapesLookTheSame() {
+        val d = drawing()
+        val n = d.picture(png)
+        val one = d.text("Hộp chữ\rDòng hai")
+        val two = d.text("Trong nhóm")
+        val head = d.text("Đầu trang", header = true)
+        d.place(
+            Anchor(3, 1026, 200, 400, 4200, 2400, flags(h = 1, v = 1, wrap = 2)),
+            shape(1026, 3, TEXT to one, 0x0081 to 127000, 0x0087 to 2, 0x0088 to 2, FILL to 0xCCFFFF, LINE to 0xFF, 0x01CB to 25400, 0x01CE to 6, 0x0004 to (30 shl 16)),
+        )
+        val points = shorts(3, 3, 8) + ints(0, 0, 100, 25, 0, 50)
+        val kinds = shorts(4, 4, 2) + shorts(0x4000, 0x0002, 0x6001, 0x8000)
+        d.place(
+            Anchor(8, 1030, 0, 0, 4000, 2000, flags(behind = true)),
+            container(
+                0xF003,
+                group(1030, intArrayOf(0, 0, 1000, 1000), properties = arrayOf(0x0004 to (90 shl 16))) + shape(1031, 20, 0x01D1 to 1, child = intArrayOf(0, 0, 500, 500), flags = 0xA40) +
+                    shape(1032, PICTURE_FRAME, 0x4104 to n, child = intArrayOf(500, 500, 1000, 1000)) + shape(1033, 2, TEXT to two, child = intArrayOf(500, 0, 1000, 500)) +
+                    shape(1034, 0, 0x0142 to 100, 0x0143 to 50, 0xC145 to points.size, 0xC146 to kinds.size, child = intArrayOf(0, 500, 500, 1000), complex = points + kinds),
+            ),
+        )
+        d.place(Anchor(3, 2050, 0, 0, 2000, 1000, flags(), header = true), shape(2050, TEXT_BOX, TEXT to head))
+        val old = d.read()
+        val new = OfficeReader.read(d.converted()) as WordDocument
+        assertEquals(2, floats(new.blocks).size)
+        floats(old.blocks).zip(floats(new.blocks)).forEach { (a, b) -> look(a).zip(look(b)).forEach { (x, y) -> assertEquals(x, y) } }
+        assertEquals(look(floats(old.header).single()), look(floats(new.header).single()))
+    }
+
     @Test
     fun damagedFilesStillOpen() {
         val d = drawing()

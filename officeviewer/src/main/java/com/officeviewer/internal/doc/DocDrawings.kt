@@ -184,7 +184,7 @@ internal class DocDrawings(
         val path = s.path
         val preset = OfficeArt.preset(s.type)
         val adjust = if (preset == "roundRect") own[0x0147]?.let { mapOf("adj" to (it / 21600f * 100000f).coerceIn(0f, 50000f)) }.orEmpty() else emptyMap()
-        val geometry = if (path != null) Geometry(paths = listOf(path)) else Geometry(preset, adjust)
+        val geometry = if (path != null) Geometry("custom", paths = listOf(path)) else Geometry(preset, adjust)
         // Of a shape of its own kind whose path is not read only the text is shown.
         val known = path != null || s.type != 0
         val fill = if (!known || OfficeArt.isLine(preset)) null else OfficeArt.fill(own, all, usual[0x01BF], SCHEME, true, ::image)
