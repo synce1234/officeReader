@@ -162,6 +162,9 @@ internal class ArrayShape {
 
     fun needsArray(root: Formula.Node): Boolean = many(root) || spreads
 
+    /** For each variable of a LET, whether it has more than one value. */
+    private val variables = HashMap<Formula.Variable, Boolean>()
+
     private fun spread(many: Boolean): Boolean = many.also { if (it) spreads = true }
 
     /** For arguments whose arrays are always worked out as such. */
@@ -183,6 +186,11 @@ internal class ArrayShape {
         is Formula.Unary -> spread(many(n.x))
         is Formula.Binary -> spread(many(n.a) or many(n.b))
         is Formula.Call -> call(n.name, n.args)
+        is Formula.Let -> {
+            for (v in n.variables) variables[v] = many(v.value)
+            many(n.body)
+        }
+        is Formula.Variable -> variables[n] == true
         else -> false
     }
 

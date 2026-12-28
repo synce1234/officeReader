@@ -759,7 +759,7 @@ internal class XlsxEditSession(
         if ((sheet to k) in headerCells) return XlsxCellValue.Text(raw)
         val value = classifyInput(raw)
         if (value !is XlsxCellValue.Formula) return value
-        if (FormulaText.fold(raw) == null) return XlsxCellValue.Text(raw)
+        if (FormulaText.variables(raw)?.let { FormulaText.fold(it) } == null) return XlsxCellValue.Text(raw)
         if ('[' !in raw) return value
         // Excel calls a file damaged when a formula mentions a table or column that is not there.
         var known = true

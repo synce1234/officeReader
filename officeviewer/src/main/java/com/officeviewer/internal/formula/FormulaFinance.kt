@@ -139,6 +139,50 @@ internal object FormulaFinance {
         return max(0.0, before - max(before * keep, salvage))
     }
 
+    /** Declining balance from [start] to [end], going over to a straight line once that is faster, unless [keepOn]. */
+    fun vdb(cost: Double, salvage: Double, life: Double, start: Double, end: Double, factor: Double, keepOn: Boolean): Double {
+        if (cost < 0 || salvage < 0 || life <= 0 || start < 0 || end < start || end > life || factor <= 0) throw Fail(NUM)
+        // Programs differ on what comes before a start within a period.
+        if (salvage > cost || start != floor(start) || end > 100_000) throw NoValue()
+        var left = cost
+        var straight: Double? = null
+        var sum = 0.0
+        var period = 0.0
+        while (period < end) {
+            val declining = max(0.0, minOf(left * factor / life, left - salvage))
+            if (straight == null && !keepOn) straight = ((left - salvage) / (life - period)).takeIf { it > declining }
+            val taken = straight ?: declining
+            if (period >= start) sum += taken * minOf(1.0, end - period)
+            left -= taken
+            period++
+        }
+        return sum
+    }
+
+    /** What to pay for 100 of a bond on the day [settlement] for a yield of [yld], [times] payments a year; [basis] is how days count. */
+    fun price(dates: FormulaDates, settlement: Double, maturity: Double, rate: Double, yld: Double, redemption: Double, times: Double, basis: Double): Double {
+        if (settlement >= maturity || rate < 0 || yld < 0 || redemption <= 0 || times !in setOf(1.0, 2.0, 4.0) || basis !in setOf(0.0, 1.0, 2.0, 3.0, 4.0)) throw Fail(NUM)
+        val months = 12 / times
+        // Payments go back from the last one; the next is [n] payments before the end.
+        var n = 1
+        while (dates.monthsBefore(maturity, n * months) > settlement) n++
+        val before = dates.monthsBefore(maturity, n * months)
+        val next = dates.monthsBefore(maturity, (n - 1) * months)
+        val whole = when (basis) {
+            1.0 -> next - before
+            3.0 -> 365 / times
+            else -> 360 / times
+        }
+        val gone = dates.days(before, settlement, basis)
+        val toGo = if (basis == 0.0 || basis == 4.0) whole - gone else next - settlement
+        val coupon = 100 * rate / times
+        val growth = yld / times
+        val accrued = coupon * gone / whole
+        if (n == 1) return (redemption + coupon) / (1 + toGo / whole * growth) - accrued
+        val coupons = (0 until n).sumOf { coupon / (1 + growth).pow(it + toGo / whole) }
+        return redemption / (1 + growth).pow(n - 1 + toGo / whole) + coupons - accrued
+    }
+
     fun effect(rate: Double, times: Double): Double = if (rate <= 0 || times < 1) throw Fail(NUM) else (1 + rate / times).pow(times) - 1
 
     fun nominal(rate: Double, times: Double): Double = if (rate <= 0 || times < 1) throw Fail(NUM) else ((1 + rate).pow(1 / times) - 1) * times

@@ -57,7 +57,10 @@ internal class FormulaRun(
 }
 
 /** Where a formula is worked out. With [arrays], operators and functions take whole ranges, cell by cell. */
-internal class FormulaPlace(val run: FormulaRun, val sheet: Int, val row: Int, val col: Int, var arrays: Boolean)
+internal class FormulaPlace(val run: FormulaRun, val sheet: Int, val row: Int, val col: Int, var arrays: Boolean) {
+    /** What the variables of each LET at work stand for. */
+    val variables = HashMap<Formula.Variable, Formula.Slot>()
+}
 
 /** Values in rows and columns. Those past [usedRows] and [usedCols] are blank. */
 internal interface Grid {
@@ -219,6 +222,39 @@ internal class Formula(
             FormulaFunctions.call(name, args, at)
         } catch (e: Fail) {
             e.error
+        }
+    }
+
+    /** A name that LET gives to [value]. References and constants need none: they stand wherever their name does. */
+    class Variable(val value: Node) : Node() {
+        override fun eval(at: FormulaPlace): Any? = at.variables.getValue(this).get(value, at)
+    }
+
+    /** The value of a variable, worked out when it is first needed and only then; [arrays] is as it was at its LET. */
+    class Slot(private val arrays: Boolean) {
+        private var known = false
+        private var value: Any? = null
+
+        fun get(node: Node, at: FormulaPlace): Any? {
+            if (known) return value
+            val before = at.arrays
+            at.arrays = arrays
+            try {
+                value = node.eval(at)
+            } catch (e: Fail) {
+                value = e.error
+            } finally {
+                at.arrays = before
+            }
+            known = true
+            return value
+        }
+    }
+
+    class Let(val variables: List<Variable>, val body: Node) : Node() {
+        override fun eval(at: FormulaPlace): Any? {
+            for (v in variables) at.variables[v] = Slot(at.arrays)
+            return body.eval(at)
         }
     }
 
@@ -418,6 +454,9 @@ internal class FormulaParser private constructor(
     private var i = 0
     private var depth = 0
 
+    /** The names that the LETs around this place have given, and what they stand for. */
+    private val variables = ArrayList<Pair<String, Formula.Node>>()
+
     private fun space() {
         while (i < s.length && s[i].isWhitespace()) i++
     }
@@ -478,7 +517,7 @@ internal class FormulaParser private constructor(
         while (true) if (eat("-")) signs.append('-') else if (eat("+")) signs.append('+') else break
         if (signs.length > MAX_DEPTH) throw Unreadable()
         var n = primary()
-        while ((n is Formula.Reference || n is Formula.Call || n is Formula.Span || n is Formula.Unknown) && eat(":")) {
+        while ((n is Formula.Reference || n is Formula.Call || n is Formula.Span || n is Formula.Variable || n is Formula.Unknown) && eat(":")) {
             space()
             // "A1:Sheet2!B2" is no reference.
             if (s.getOrElse(i + peekWord().length) { ' ' } == '!') throw Unreadable()
@@ -632,11 +671,54 @@ internal class FormulaParser private constructor(
             i = e
             return table(scope.table(word))
         }
+        val variable = variable(word, e)
         if (next == '(') {
             i = e + 1
-            return call(word)
+            if (variable == null || FormulaFunctions.knows(word.uppercase())) return call(word)
+            // It stands for a function.
+            arguments()
+            return Formula.Unknown
         }
-        return reference(sheet)
+        if (variable == null) return reference(sheet)
+        i = e
+        return if (variable is Formula.Reference) area(variable.area) else variable
+    }
+
+    /** What the word that ends at [end] stands for by a LET. In A:B the words are columns, whatever names there are. */
+    private fun variable(word: String, end: Int): Formula.Node? {
+        if (variables.isEmpty()) return null
+        val a = FormulaText.part(word)
+        if (a != null && FormulaText.secondEnd(s, end, a) > 0) return null
+        val name = FormulaText.variableName(word)
+        return variables.lastOrNull { it.first.equals(name, ignoreCase = true) }?.second
+    }
+
+    /** What follows `LET(`: names, each with its value, and what to work out with them. */
+    private fun let(): Formula.Node {
+        val outside = variables.size
+        val own = ArrayList<Formula.Variable>()
+        while (true) {
+            space()
+            val name = FormulaText.variableName(peekWord())
+            val from = i
+            i += peekWord().length
+            if (!eat(",")) {
+                i = from
+                break
+            }
+            if (!FormulaText.isVariable(name) || (outside until variables.size).any { variables[it].first.equals(name, ignoreCase = true) }) throw Unreadable()
+            space()
+            val value = if (s.getOrElse(i) { ' ' } == ',') Formula.Constant(null) else comparison()
+            if (!eat(",")) throw Unreadable()
+            // It is read where the name is used.
+            forget(value)
+            variables.add(name to if (value is Formula.Reference || value is Formula.Constant || value === Formula.Unknown) value else Formula.Variable(value).also { own.add(it) })
+        }
+        if (variables.size == outside) throw Unreadable()
+        val body = comparison()
+        if (!eat(")")) throw Unreadable()
+        while (variables.size > outside) variables.removeAt(variables.size - 1)
+        return if (own.isEmpty()) body else Formula.Let(own, body)
     }
 
     /** A cell, a range or a name at [i], on sheet [on]. */
@@ -707,8 +789,7 @@ internal class FormulaParser private constructor(
         if (times == 1) found.areas.remove(a) else found.areas[a] = times - 1
     }
 
-    private fun call(word: String): Formula.Node {
-        val name = word.uppercase().removePrefix("_XLFN.").removePrefix("_XLWS.")
+    private fun arguments(): ArrayList<Formula.Node> {
         val args = ArrayList<Formula.Node>()
         if (!eat(")")) {
             while (true) {
@@ -720,6 +801,13 @@ internal class FormulaParser private constructor(
                 throw Unreadable()
             }
         }
+        return args
+    }
+
+    private fun call(word: String): Formula.Node {
+        val name = word.uppercase().removePrefix("_XLFN.").removePrefix("_XLWS.")
+        if (name == "LET") return let()
+        val args = arguments()
         if (name in VOLATILE) found.volatile = true
         if (name == "OFFSET" || name == "INDIRECT") found.finds = true
         if (name in FormulaArrays.NAMES) found.array = true

@@ -136,7 +136,7 @@ The `sample` module opens files from the device, includes example documents and 
 - Converting a DOC, XLS or PPT file with macros asks whether to leave them out (the default) or keep them in a DOCM, XLSM or PPTM copy. Macros are copied unchanged and never run; their digital signature is removed. Buttons and other controls on the page, Excel 4 macro sheets, and Word toolbars and keyboard shortcuts are not carried over. Copies with macros have not been tried in Microsoft Office itself.
 - SmartArt in DOC, XLS and PPT files is shown and converted as SmartArt when Office saved its shapes along with the picture; otherwise the picture is used. Charts in DOC and PPT files that are drawn from their data stay charts, with a workbook to edit it in; the others become the picture saved with them. Charts in XLS files stay charts linked to their cells; a chart sheet becomes a worksheet that holds the chart.
 - 3-D charts other than surfaces are drawn flat. Trendlines are not drawn on stacked or 3-D charts, nor error bars on 3-D charts, and a trendline that its data does not allow, such as an exponential one through negative values, is left out.
-- Some Excel functions, such as `VDB`, `PRICE`, `YEARFRAC` and `LET`, are not recalculated.
+- Some Excel functions, such as `LAMBDA`, `YIELD` and `DURATION`, are not recalculated, nor is `VDB` with a start in the middle of a period. A cell that uses one keeps the value from the file.
 
 The [Vietnamese documentation](README.vi.md) has the full list.
 

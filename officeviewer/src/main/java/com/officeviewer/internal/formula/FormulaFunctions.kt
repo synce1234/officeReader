@@ -40,6 +40,7 @@ internal object FormulaFunctions {
         "ISEVEN" to 1..1, "ISODD" to 1..1, "NOT" to 1..1, "TRUE" to 0..0, "FALSE" to 0..0, "NA" to 0..0,
         "PMT" to 3..5, "PV" to 3..5, "FV" to 3..5, "NPER" to 3..5, "RATE" to 3..6, "IPMT" to 4..6, "PPMT" to 4..6, "CUMIPMT" to 6..6, "CUMPRINC" to 6..6,
         "SLN" to 3..3, "SYD" to 4..4, "DB" to 4..5, "DDB" to 4..5, "EFFECT" to 2..2, "NOMINAL" to 2..2,
+        "DAYS360" to 2..3, "YEARFRAC" to 2..3, "VDB" to 5..7, "PRICE" to 6..7,
     )
 
     /** Of [SINGLE]'s kind, but told of errors too. */
@@ -70,20 +71,23 @@ internal object FormulaFunctions {
     /** Excel's other functions, to tell them from words that are none. */
     val NOT_SUPPORTED: Set<String> = (
         "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS " +
-            "LET LAMBDA MAP REDUCE SCAN BYROW BYCOL MAKEARRAY XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
+            "LAMBDA MAP REDUCE SCAN BYROW BYCOL MAKEARRAY XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
             "FORECAST FORECAST.LINEAR SLOPE INTERCEPT CORREL RSQ PEARSON COVAR COVARIANCE.P COVARIANCE.S PERCENTILE PERCENTILE.INC PERCENTILE.EXC " +
             "QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTRANK MODE MODE.SNGL MODE.MULT AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA AVEDEV DEVSQ " +
             "GEOMEAN HARMEAN TRIMMEAN KURT SKEW RANK.AVG NORMDIST NORMINV NORMSDIST NORMSINV NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV " +
             "STANDARDIZE TDIST TINV TTEST T.DIST T.INV T.TEST CHIDIST CHIINV CHITEST CHISQ.TEST FDIST FINV FTEST F.TEST ZTEST Z.TEST BINOMDIST " +
             "BINOM.DIST POISSON POISSON.DIST EXPONDIST EXPON.DIST CONFIDENCE CONFIDENCE.NORM CONFIDENCE.T PROB PERMUT PERMUTATIONA COMBIN COMBINA " +
             "GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM " +
-            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH VDB PDURATION RRI PRICE YIELD DISC ACCRINT DURATION TBILLPRICE DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
-            "DAYS360 YEARFRAC NETWORKDAYS.INTL WORKDAY.INTL NUMBERVALUE DOLLAR FIXED UNICHAR UNICODE ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
+            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH PDURATION RRI YIELD DISC ACCRINT DURATION TBILLPRICE DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
+            "NETWORKDAYS.INTL WORKDAY.INTL NUMBERVALUE DOLLAR FIXED UNICHAR UNICODE ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
             "MIDB FINDB SEARCHB TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL TAKE DROP EXPAND CHOOSECOLS CHOOSEROWS WRAPROWS WRAPCOLS " +
             "DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML " +
             "ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR " +
             "BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN"
         ).split(' ').toHashSet()
+
+    /** Whether Excel has a function of that name; LET is no function here but a part of how formulas are written. */
+    fun knows(name: String) = name in ARGUMENTS || name in NOT_SUPPORTED || name == "LET"
 
     /** Whether a function works with single values only, and so with each of an array's. */
     fun takesSingles(name: String) = name in SINGLE || name in TESTS
@@ -277,6 +281,14 @@ internal object FormulaFunctions {
             "DDB" -> FormulaFinance.ddb(n(0), n(1), n(2), n(3), n(4, 2.0))
             "EFFECT" -> FormulaFinance.effect(n(0), whole(1))
             "NOMINAL" -> FormulaFinance.nominal(n(0), whole(1))
+            "DAYS360" -> dates.days360(n(0), n(1), v.size > 2 && Values.truth(v[2])).toDouble()
+            "YEARFRAC" -> dates.years(n(0), n(1), truncate(n(2, 0.0)))
+            "VDB" -> {
+                // Microsoft does not say what a factor that is left empty stands for.
+                if (v.size > 5 && v[5] == null) throw NoValue()
+                FormulaFinance.vdb(n(0), n(1), n(2), n(3), n(4), n(5, 2.0), v.size > 6 && Values.truth(v[6]))
+            }
+            "PRICE" -> FormulaFinance.price(dates, floor(n(0)), floor(n(1)), n(2), n(3), n(4), whole(5), truncate(n(6, 0.0)))
             else -> throw NoValue()
         }
 
@@ -851,6 +863,75 @@ internal class FormulaDates(private val date1904: Boolean) {
 
     /** 0 for Sunday. */
     fun weekday(serial: Double): Int = ((checked(serial).toLong() + (if (date1904) 1462 else 0) + 6) % 7).toInt()
+
+    private fun lastOfMonth(d: IntArray) = d[2] == lengthOf(d[0], d[1])
+
+    private fun lengthOf(year: Int, month: Int): Int = when (month) {
+        // By Excel's calendar 1900 had a leap day.
+        2 -> if (leap(year)) 29 else 28
+        4, 6, 9, 11 -> 30
+        else -> 31
+    }
+
+    private fun leap(year: Int) = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) || year == 1900 && !date1904
+
+    /** Days between dates of a year of twelve months of 30 days, as DAYS360 counts them. */
+    fun days360(from: Double, to: Double, european: Boolean): Int {
+        val a = civil(from)
+        val b = civil(to)
+        val first = if (a[2] > 30 || !european && lastOfMonth(a)) 30 else a[2]
+        // In the American way the 31st is the first of the next month after a start before the 30th.
+        val last = if (b[2] == 31 && (european || first == 30)) 30 else b[2]
+        return (b[0] - a[0]) * 360 + (b[1] - a[1]) * 30 + last - first
+    }
+
+    /** Days between dates by one of Excel's bases: 0 and 4 have months of 30 days, the others are of the calendar. */
+    fun days(from: Double, to: Double, basis: Double): Double {
+        if (basis != 0.0 && basis != 4.0) return floor(to) - floor(from)
+        val a = civil(from)
+        val b = civil(to)
+        var first = a[2]
+        var last = b[2]
+        if (basis == 4.0) {
+            first = minOf(first, 30)
+            last = minOf(last, 30)
+        } else if (first >= 30) {
+            first = 30
+            last = minOf(last, 30)
+        } else if (a[1] == 2 && lastOfMonth(a)) {
+            first = 30
+            if (b[1] == 2 && lastOfMonth(b)) last = 30
+        }
+        return (b[0] - a[0]) * 360.0 + (b[1] - a[1]) * 30 + last - first
+    }
+
+    /** The part of a year between two dates, whichever is first. */
+    fun years(one: Double, other: Double, basis: Double): Double {
+        val from = minOf(checked(one), checked(other))
+        val to = maxOf(checked(one), checked(other))
+        val year = when (basis) {
+            0.0, 2.0, 4.0 -> 360.0
+            3.0 -> 365.0
+            1.0 -> yearOf(civil(from), civil(to))
+            else -> throw Fail(NUM)
+        }
+        return if (from == to) 0.0 else days(from, to, basis) / year
+    }
+
+    /** How long a year is between two dates: that of one with 29 February in it, or the average of several. */
+    private fun yearOf(a: IntArray, b: IntArray): Double {
+        val within = a[0] == b[0] || a[0] + 1 == b[0] && (a[1] > b[1] || a[1] == b[1] && a[2] >= b[2])
+        if (!within) return (a[0]..b[0]).sumOf { if (leap(it)) 366.0 else 365.0 } / (b[0] - a[0] + 1)
+        val leapDay = a[0] == b[0] && leap(a[0]) || leap(a[0]) && a[1] <= 2 || leap(b[0]) && (b[1] > 2 || b[1] == 2 && b[2] == 29)
+        return if (leapDay) 366.0 else 365.0
+    }
+
+    /** The date [months] before [serial]; the last day of a month stays one. */
+    fun monthsBefore(serial: Double, months: Double): Double {
+        val d = civil(serial)
+        val end = serial(d[0].toDouble(), d[1] - months + 1, 0.0)
+        return if (lastOfMonth(d)) end else minOf(serial(d[0].toDouble(), d[1] - months, d[2].toDouble()), end)
+    }
 
     fun between(from: Double, to: Double, unit: String): Double {
         if (floor(from) > floor(to)) throw Fail(NUM)

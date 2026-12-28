@@ -255,8 +255,8 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
   theo điều kiện (SUMIF(S), COUNTIF(S), AVERAGEIF(S), MAXIFS, MINIFS), tra cứu (VLOOKUP, HLOOKUP, XLOOKUP, LOOKUP, INDEX, MATCH, CHOOSE,
   OFFSET, INDIRECT kiểu A1 và R1C1),
   làm tròn và toán (ROUND, ROUNDUP, ROUNDDOWN, MOD…), chữ (LEFT, MID, SUBSTITUTE, TEXT, CONCAT, TEXTJOIN…), ngày giờ (DATE, YEAR,
-  EDATE, DATEDIF, NETWORKDAYS…), tài chính (PMT, PV, FV, NPER, RATE, IPMT, PPMT, CUMIPMT, CUMPRINC, NPV, IRR, MIRR,
-  XNPV, XIRR, SLN, SYD, DB, DDB, EFFECT, NOMINAL). TODAY, NOW, RAND, RANDBETWEEN được tính lại sau mỗi lần sửa nội dung ô.
+  EDATE, DATEDIF, DAYS360, YEARFRAC, NETWORKDAYS…), tài chính (PMT, PV, FV, NPER, RATE, IPMT, PPMT, CUMIPMT, CUMPRINC, NPV, IRR, MIRR,
+  XNPV, XIRR, SLN, SYD, DB, DDB, VDB, PRICE, EFFECT, NOMINAL). TODAY, NOW, RAND, RANDBETWEEN được tính lại sau mỗi lần sửa nội dung ô.
 - Vùng chỉ biết lúc tính (OFFSET, INDIRECT, `A1:INDEX(A:A,5)`) dùng được trong hàm khác. Như trong Excel, công thức có vùng loại này
   được tính lại sau mỗi lần sửa nội dung ô, cùng những ô phụ thuộc vào nó.
 - Mảng động: FILTER, SORT, SORTBY, UNIQUE, SEQUENCE, RANDARRAY, TRANSPOSE và mọi công thức cho nhiều giá trị (`=A1:A9*2`) tràn ra các ô
@@ -272,9 +272,10 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
 - Sửa ô tiêu đề là đổi tên cột, cả trong mọi công thức dùng cột đó; tên trùng được thêm số, tên trống thành `Column1`.
 - Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`, `#SPILL!`, `#CALC!` (hai lỗi sau được lưu là `#VALUE!`). Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);
   tệp bật tính lặp thì giữ giá trị cũ.
-- Công thức chưa tính được (hàm khác như VDB, PRICE, YEARFRAC, LET, LAMBDA; tệp khác) được giữ nguyên.
+- Công thức chưa tính được (hàm khác như LAMBDA, YIELD, DURATION; VDB bắt đầu giữa một kỳ; tệp khác) được giữ nguyên.
   Nếu có ô nó dùng đã đổi thì lưới vẫn hiện giá trị cũ, còn giá trị lưu trong tệp bị bỏ để Excel tính lại.
-- Công thức gõ dở (thiếu ngoặc, thiếu vế) được lưu thành chữ.
+- LET: tên biến dùng được trong các biến sau và trong LET lồng nhau, giữ được số, chữ, lỗi, vùng ô và mảng. LET có LAMBDA bên trong chưa tính được.
+- Công thức gõ dở (thiếu ngoặc, thiếu vế) và LET mà Excel không nhận (thiếu phần, tên biến giống ô như `A1`, `c`) được lưu thành chữ.
 
 ### Tệp DOC, XLS, PPT cũ
 

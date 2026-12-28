@@ -258,7 +258,7 @@ internal object FormulaText {
             "NUMBERVALUE UNICHAR UNICODE FORMULATEXT ISFORMULA SHEET SHEETS NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV T.DIST T.INV " +
             "T.TEST CHISQ.TEST F.TEST Z.TEST BINOM.DIST POISSON.DIST EXPON.DIST CONFIDENCE.NORM CONFIDENCE.T COVARIANCE.P COVARIANCE.S " +
             "PDURATION RRI ARABIC BASE DECIMAL COMBINA PERMUTATIONA SEC CSC COT ENCODEURL WEBSERVICE FILTERXML " +
-            "UNIQUE SEQUENCE SORTBY RANDARRAY TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL"
+            "LET UNIQUE SEQUENCE SORTBY RANDARRAY TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL"
         ).split(' ').toHashSet()
     private const val PREFIX = "_xlfn."
 
@@ -273,10 +273,93 @@ internal object FormulaText {
             mapTables(formula) { name, inner -> TablePart.parse(inner)?.takeIf { row in it.items }?.let { "${name.orEmpty()}[${it.write(file = false)}]" } }
         }
         if (!text.contains(PREFIX, ignoreCase = true)) return text
-        return mapFunctions(unfold(text)) {
+        val plain = mapFunctions(unfold(text)) {
             if (it.startsWith(SHEET_PREFIX, ignoreCase = true) && it.substring(SHEET_PREFIX.length).uppercase() in SHEET_ONLY) it.substring(SHEET_PREFIX.length)
             else if (it.startsWith(PREFIX, ignoreCase = true) && it.substring(PREFIX.length).uppercase() in NEWER) it.substring(PREFIX.length) else it
         }
+        if (!plain.contains(VARIABLE, ignoreCase = true)) return plain
+        val out = StringBuilder(plain.length)
+        walk(plain, { from, to -> out.append(plain, from, to) }) { from, to, _ -> out.append(variableName(plain.substring(from, to))) }
+        // LAMBDA's names, or two with a colon between that look like columns, would not be known again.
+        return out.toString().takeIf { variables(it).equals(plain, ignoreCase = true) } ?: plain
+    }
+
+    // ------------------------------------------------------------------ the names of LET
+
+    /** Files have this before each name that LET gives. */
+    private const val VARIABLE = "_xlpm."
+    private val VARIABLE_NAME = Regex("""[\p{L}_\\][\p{L}\p{N}_.\\?]{0,254}""")
+    private val LIKE_R1C1 = Regex("""R\d*(C\d*)?|C\d*|TRUE|FALSE""", RegexOption.IGNORE_CASE)
+
+    fun variableName(word: String) = if (word.startsWith(VARIABLE, ignoreCase = true)) word.substring(VARIABLE.length) else word
+
+    /** Whether LET may give [name]: not if it looks like a cell. */
+    fun isVariable(name: String) = VARIABLE_NAME.matches(name) && !LIKE_R1C1.matches(name) && part(name).let { it == null || it.row < 0 }
+
+    /** What is between two brackets, up to the place reached; [let] if it is what a LET is given. */
+    private class Inside(val let: Boolean) {
+        var argument = 0
+        var empty = true
+
+        /** The name whose value is next. */
+        var next: String? = null
+        val names = ArrayList<String>()
+    }
+
+    /** [formula] with the prefix of files before the names that LET gives, or null if Excel would not take one of its LETs. */
+    fun variables(formula: String): String? {
+        if (!formula.contains("LET(", ignoreCase = true)) return formula
+        val out = StringBuilder(formula.length + 32)
+        val open = ArrayList<Inside>()
+        var ok = true
+        var let = false
+        var onSheet = false
+        walk(formula, { from, to ->
+            out.append(formula, from, to)
+            val top = open.lastOrNull()
+            when (val c = if (to - from == 1) formula[from] else '"') {
+                '(', '{' -> {
+                    top?.empty = false
+                    open.add(Inside(c == '(' && let))
+                }
+                ')', '}' -> if (top != null) {
+                    if (top.let && (top.argument < 2 || top.argument % 2 != 0 || top.empty)) ok = false
+                    open.removeAt(open.size - 1)
+                }
+                ',' -> if (top != null) {
+                    val name = top.next
+                    if (top.let && name == null) ok = false
+                    if (top.argument % 2 != 0 && name != null) {
+                        top.names.add(name)
+                        top.next = null
+                    }
+                    top.argument++
+                    top.empty = true
+                }
+                else -> if (!c.isWhitespace()) top?.empty = false
+            }
+            let = false
+            onSheet = false
+        }) { from, to, kind ->
+            val word = formula.substring(from, to)
+            val name = variableName(word)
+            val top = open.lastOrNull()
+            var after = to
+            while (after < formula.length && formula[after].isWhitespace()) after++
+            if (top != null && top.let && top.argument % 2 == 0 && top.empty && formula.getOrNull(after) == ',') {
+                if (!isVariable(name) || top.names.any { it.equals(name, ignoreCase = true) }) ok = false
+                top.next = name
+                out.append(VARIABLE).append(name)
+            } else {
+                val free = kind == Kind.OTHER && formula.getOrNull(to) != '[' || kind == Kind.FUNCTION && !FormulaFunctions.knows(name.uppercase())
+                val known = if (!free || onSheet) null else open.asReversed().firstNotNullOfOrNull { o -> o.names.firstOrNull { it.equals(name, ignoreCase = true) } }
+                if (known != null) out.append(VARIABLE).append(known) else out.append(word)
+            }
+            top?.empty = false
+            let = kind == Kind.FUNCTION && (word.equals("LET", ignoreCase = true) || word.equals(PREFIX + "LET", ignoreCase = true))
+            onSheet = kind == Kind.SHEET
+        }
+        return if (ok) out.toString() else null
     }
 
     // Files have the operators # and @ as functions: A1# is _xlfn.ANCHORARRAY(A1), and @A1:A9 is _xlfn.SINGLE(A1:A9).
@@ -371,7 +454,7 @@ internal object FormulaText {
                         if (s.getOrNull(e) == '!') e++ else break
                     }
                     if (s.getOrNull(e) == '#' && s.getOrNull(e + 1)?.isLetter() != true) {
-                        if (part(s.substring(i, e).substringAfterLast('!'))?.let { it.row >= 0 && it.col >= 0 } != true) return null
+                        if (!s.startsWith(VARIABLE, i) && part(s.substring(i, e).substringAfterLast('!'))?.let { it.row >= 0 && it.col >= 0 } != true) return null
                         out.append(SPILLED).append('(').append(s, i, e).append(')')
                         i = e + 1
                     } else {
@@ -448,7 +531,7 @@ internal object FormulaText {
 
     /** The opposite of [shown]: without the prefix, Excel would not know the function. */
     fun stored(formula: String): String = mapFunctions(
-        mapTables(formula) { name, inner -> TablePart.parse(inner)?.takeIf { TablePart.Item.THIS_ROW in it.items }?.let { "${name.orEmpty()}[${it.write(file = true)}]" } },
+        mapTables(variables(formula) ?: formula) { name, inner -> TablePart.parse(inner)?.takeIf { TablePart.Item.THIS_ROW in it.items }?.let { "${name.orEmpty()}[${it.write(file = true)}]" } },
     ) { word -> word.uppercase().let { if (it in SHEET_ONLY) SHEET_PREFIX + it else if (it in NEWER) PREFIX + it else word } }.let { fold(it) ?: it }
 
     private inline fun mapFunctions(formula: String, change: (String) -> String): String {

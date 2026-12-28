@@ -461,6 +461,64 @@ class FormulaTest {
         assertEquals("0.5", state.show("H1"))
     }
 
+    /** Dates counted in ways of their own, and what goes by them. Values are of Microsoft's reference and of the tests of Apache POI, LibreOffice and excelize. */
+    private val countedExpected = listOf(
+        // Microsoft's examples
+        "DAYS360(DATE(2011,1,30),DATE(2011,2,1))" to "1", "DAYS360(DATE(2011,1,1),DATE(2011,12,31))" to "360", "DAYS360(DATE(2011,1,1),DATE(2011,2,1))" to "30",
+        "ROUND(YEARFRAC(DATE(2012,1,1),DATE(2012,7,30)),8)" to "0.58055556", "ROUND(YEARFRAC(DATE(2012,1,1),DATE(2012,7,30),1),8)" to "0.57650273", "ROUND(YEARFRAC(DATE(2012,1,1),DATE(2012,7,30),3),8)" to "0.57808219",
+        "ROUND(PRICE(DATE(2008,2,15),DATE(2017,11,15),5.75%,6.5%,100,2,0),5)" to "94.63436",
+        "ROUND(VDB(2400,300,10*365,0,1),2)" to "1.32", "ROUND(VDB(2400,300,10*12,0,1),2)" to "40", "VDB(2400,300,10,0,1)" to "480",
+        "ROUND(VDB(2400,300,10*12,6,18),2)" to "396.31", "ROUND(VDB(2400,300,10*12,6,18,1.5),2)" to "311.81", "VDB(2400,300,10,0,0.875,1.5)" to "315",
+        // Apache POI
+        "DAYS360(DATE(2008,8,11),DATE(2010,3,3))" to "562", "DAYS360(DATE(2010,3,3),DATE(2008,8,11))" to "-562", "DAYS360(DATE(1993,2,28),DATE(1993,3,1))" to "1", "DAYS360(DATE(1996,2,29),DATE(1996,3,1))" to "1",
+        "DAYS360(DATE(1993,2,28),DATE(1993,2,28))" to "-2", "DAYS360(DATE(1993,2,28),DATE(1993,3,1),TRUE)" to "3", "DAYS360(DATE(1996,2,29),DATE(1996,3,1),TRUE)" to "2",
+        "DAYS360(0,31)" to "31", "DAYS360(0,31,TRUE)" to "30", "DAYS360(28,59)" to "30", "DAYS360(59,61)" to "3", "DAYS360(60,60)" to "-1", "DAYS360(60,426)" to "361", "DAYS360(31,0)" to "-30",
+        "ROUND(YEARFRAC(DATE(1999,1,1),DATE(1999,4,5),1),9)" to "0.257534247", "ROUND(YEARFRAC(DATE(2000,2,5),DATE(2000,6,1),0),9)" to "0.322222222",
+        // excelize
+        "DAYS360(DATE(1999,1,31),DATE(1999,2,28))" to "28", "DAYS360(DATE(1999,12,12),DATE(1999,8,31))" to "-101", "DAYS360(DATE(1999,1,31),DATE(1999,3,31),TRUE)" to "60", "DAYS360(DATE(1999,1,31),DATE(2000,3,31),FALSE)" to "420",
+        "ROUND(YEARFRAC(42005,42094,1),9)" to "0.243835616", "ROUND(YEARFRAC(42005,42094,2),9)" to "0.247222222", "ROUND(YEARFRAC(42094,42005,4),9)" to "0.247222222", "YEARFRAC(42094,42005)" to "0.25", "YEARFRAC(42005,42005)" to "0",
+        "ROUND(YEARFRAC(DATE(2000,2,29),DATE(2008,2,29),1),9)" to "7.998175182", "ROUND(YEARFRAC(DATE(2000,2,29),DATE(2001,1,29),1),9)" to "0.915300546", "ROUND(YEARFRAC(DATE(2000,1,31),DATE(2000,3,29),4),9)" to "0.163888889",
+        "ROUND(PRICE(DATE(2012,4,1),DATE(2020,2,1),12%,10%,100,2),6)" to "110.655105", "ROUND(PRICE(DATE(2012,4,1),DATE(2020,3,31),12%,10%,100,2),6)" to "110.834484", "ROUND(PRICE(DATE(2010,1,1),DATE(2010,6,30),0.5,1,1,1,4),9)" to "8.924190888",
+        "VDB(10000,1000,5,1,3)" to "3840", "VDB(10000,1000,5,3,5)" to "1160", "VDB(10000,1000,5,3,5,0.2,FALSE)" to "3600", "ROUND(VDB(10000,1000,5,3,5,0.2,TRUE),6)" to "693.633024",
+        "ROUND(VDB(24000,3000,100,50,100,1),4)" to "10377.2944", "ROUND(VDB(24000,3000,100,50,100,2),6)" to "5740.072322",
+        // LibreOffice: each way of counting, one payment a year, no interest or yield
+        "ROUND(PRICE(DATE(1999,2,15),DATE(2007,11,15),5.75%,6.5%,100,2,0),7)" to "95.0428744", "ROUND(PRICE(DATE(1999,2,15),DATE(2007,11,15),5.75%,6.5%,100,2,1),7)" to "95.0446242",
+        "ROUND(PRICE(DATE(1999,2,15),DATE(2007,11,15),5.75%,6.5%,100,2,2),7)" to "95.0280745", "ROUND(PRICE(DATE(1999,2,15),DATE(2007,11,15),5.75%,6.5%,100,2,3),7)" to "95.0691102",
+        "ROUND(PRICE(DATE(1999,2,15),DATE(2007,11,15),5.75%,6.5%,100,2,4),7)" to "95.0428744", "ROUND(PRICE(DATE(1999,2,15),DATE(2007,11,15),5.75%,6.5%,100,1),9)" to "95.07803462",
+        "PRICE(DATE(1999,2,15),DATE(2007,11,15),5.75%,0,100,2,0)" to "150.3125", "ROUND(PRICE(DATE(1999,2,15),DATE(2007,11,15),0,6.5%,100,2,0),7)" to "57.1378565",
+        "ROUND(VDB(35000,7500,36,10,20,2),6)" to "8603.802454", "ROUND(VDB(10000,5000,5*12,18,24,1,1),6)" to "708.833929", "ROUND(VDB(100000,20000,10,7,8),6)" to "971.52", "ROUND(VDB(100000,20000,10,4,5,1),6)" to "7557.142857", "ROUND(VDB(100000,20000,10,4,5,1,1),6)" to "6561",
+        // With one payment left Microsoft has a formula of its own, 102.21875/(1+16/90*0.020625)-2.21875*74/90 here; LibreOffice keeps to the other
+        "ROUND(PRICE(DATE(2004,10,8),DATE(2004,10,24),8.875%,8.25%,100,4,0),7)" to "100.0210116",
+        "ROUND(PRICE(DATE(2004,1,8),DATE(2004,10,24),8.875%,8.25%,100,4,0),7)" to "100.4725559",
+        "ROUND(PRICE(DATE(2004,7,8),DATE(2004,10,24),8.875%,8.25%,100,4,0),7)" to "100.1766654",
+        "ROUND(PRICE(DATE(2004,1,8),DATE(2004,10,24),8.875%,8.25%,100,2,0),7)" to "100.4495782",
+        "ROUND(PRICE(DATE(2004,4,8),DATE(2004,10,24),8.875%,8.25%,100,2,0),7)" to "100.3189113",
+        // What cannot be
+        "DAYS360(-1,5)" to "#NUM!", "DAYS360(\"x\",5)" to "#VALUE!", "YEARFRAC(1,2,5)" to "#NUM!", "YEARFRAC(1,2,-1)" to "#NUM!", "YEARFRAC(1,\"x\")" to "#VALUE!",
+        "PRICE(40000,39999,0.1,0.1,100,2)" to "#NUM!", "PRICE(40000,40000,0.1,0.1,100,2)" to "#NUM!", "PRICE(40000,41000,0.1,0.1,100,3)" to "#NUM!", "PRICE(40000,41000,0.1,0.1,100,2,5)" to "#NUM!",
+        "PRICE(40000,41000,-0.1,0.1,100,2)" to "#NUM!", "PRICE(40000,41000,0.1,-0.1,100,2)" to "#NUM!", "PRICE(40000,41000,0.1,0.1,0,2)" to "#NUM!",
+        "VDB(100,10,5,3,2)" to "#NUM!", "VDB(100,10,5,-1,2)" to "#NUM!", "VDB(100,10,5,1,6)" to "#NUM!", "VDB(100,10,0,0,0)" to "#NUM!", "VDB(100,10,5,0,1,-1)" to "#NUM!",
+    )
+
+    @Test
+    fun functionsOfCountedDays() {
+        val state = open(book(TestSheet("S", false, "A1" to "39493")))
+        val wrong = countedExpected.mapIndexedNotNull { i, (formula, text) ->
+            state.setCell(0, i, 30, "=$formula")
+            val shown = (state.document as Workbook).sheets[0].cell(i, 30)?.text
+            if (shown == text) null else "$formula: $shown, not $text"
+        }
+        assertEquals("", wrong.joinToString("\n"))
+        state.set("B1", "=DAYS360(A1,39523)")
+        assertEquals("31", state.show("B1"))
+        state.set("A1", "39494")
+        assertEquals("30", state.show("B1"))
+        // Other programs do not agree on these, and Microsoft does not say.
+        val unsure = open(book(TestSheet("S", false, "A1" to "0.5", "B1" to "=VDB(100,10,5,A1,2)|77", "C1" to "=VDB(100,A1*400,5,0,1)|88")))
+        unsure.set("A1", "0.6")
+        assertEquals(listOf("77", "88"), listOf("B1", "C1").map { unsure.show(it) })
+    }
+
     @Test
     fun newerFunctionsAreSavedWithTheirPrefix() {
         val state = open(book(TestSheet("S", false, "A1" to "5", "A2" to "=_xlfn.CONCAT(A1,\"_xlfn.IFS(\")|x")))
@@ -469,6 +527,120 @@ class FormulaTest {
         val saved = save(state)
         assertTrue(cellXml(saved, 0, "B1"), "<f>_xlfn.IFS(A1&gt;1,\"IFS(\",TRUE,SUM(A1))</f>" in cellXml(saved, 0, "B1").replace("&quot;", "\""))
         assertEquals("=IFS(A1>1,\"IFS(\",TRUE,SUM(A1))", open(saved).raw("B1"))
+    }
+
+    // ------------------------------------------------------------------ LET
+
+    private val letCells = arrayOf("A1" to "2", "A2" to "3", "A3" to "5", "C1" to "Fred", "C2" to "Amy", "C3" to "Fred", "D1" to "10", "D3" to "30")
+    private val tenName = "<definedName name=\"ten\">99</definedName>"
+
+    @Test
+    fun letNamesValues() {
+        val state = open(book(TestSheet("S", false, *letCells), names = tenName))
+        val doubled = (1..100).joinToString("") { "v_$it,v_${it - 1}+v_${it - 1}," }
+        val wrong = listOf(
+            "LET(x,5,SUM(x,1))" to "6", // Microsoft's example
+            "LET(x,A1,y,x+1,x*y)" to "6", "LET(X,4,x+X)" to "8", "LET( x , 1 , x + 1 )" to "2", "1+LET(x,1,x)*2" to "3", "LET(v,,v+1)" to "1", "LET(p,3,p%)" to "0.03",
+            // One within another
+            "LET(x,1,LET(x,x+1,x*10)+x)" to "21", "LET(x,LET(y,2,y*y),y_,x+1,x*y_)" to "20",
+            // Text, errors, ranges and arrays
+            "LET(t,\"a,x\",t&\"x\")" to "a,xx", "LET(e,1/0,5)" to "5", "LET(e,1/0,IFERROR(e,7))" to "7", "LET(e,1/0,e+1)" to "#DIV/0!",
+            "LET(v,A1:A3,SUM(v)+ROWS(v))" to "13", "LET(v,A1:A3*2,SUM(v))" to "20", "LET(v,{1,2,3},SUM(v*v))" to "14", "LET(v,A1:A3*2,SUMPRODUCT(v))" to "20", "SUMPRODUCT(LET(v,A1:A3*2,v))" to "20",
+            // A name of a range is as good as the range
+            "LET(v,A3,ROW(v))" to "3", "LET(v,A1,SUM(v:A3))" to "10", "LET(v,A1:A3,INDEX(v,2))" to "3", "LET(v,A1:A2,SUMIF(A1:A3,\">0\",v))" to "10", "LET(v,INDEX(A1:A3,2),SUM(v:A3))" to "8",
+            // Names are not mixed up with functions, columns and defined names
+            "LET(sum,2,SUM(A1:A3)+sum)" to "12", "LET(a,A1,SUM(A:A)+a)" to "12", "LET(ten,7,ten)" to "7", "LET(q,ten,q+1)" to "100", "LET(x,1,ten)+ten" to "198", "LET(x,1,x)+x" to "#NAME?",
+            // Worked out once
+            "LET(v,RAND(),v-v)" to "0", "LET(v_0,0,${doubled}v_100)" to "0",
+        ).mapIndexedNotNull { i, (formula, text) ->
+            state.setCell(0, i, 30, "=$formula")
+            val shown = (state.document as Workbook).sheets[0].cell(i, 30)?.text
+            if (shown == text) null else "$formula: $shown, not $text"
+        }
+        assertEquals("", wrong.joinToString("\n"))
+    }
+
+    @Test
+    fun letFillsCells() {
+        val state = open(book(TestSheet("S", false, *letCells)))
+        // Microsoft's second example
+        state.set("F1", "=LET(who,\"Fred\",range,FILTER(C1:D3,C1:C3=who),IF(ISBLANK(range),\"-\",range))")
+        assertEquals("Fred,10;Fred,30", state.all("F1"))
+        state.set("D1", "")
+        assertEquals("Fred,-;Fred,30", state.all("F1"))
+        state.set("I1", "=LET(v,A1:A3,v*2)")
+        assertEquals("4;6;10", state.all("I1"))
+        state.set("K1", "=LET(v,I1,SUM(v#))")
+        assertEquals("20", state.show("K1"))
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "I1"), "ref=\"I1:I3\"" in cellXml(saved, 0, "I1") && ">_xlfn.LET(_xlpm.v,A1:A3,_xlpm.v*2)<" in cellXml(saved, 0, "I1"))
+        assertTrue(cellXml(saved, 0, "K1"), ">_xlfn.LET(_xlpm.v,I1,SUM(_xlfn.ANCHORARRAY(_xlpm.v)))<" in cellXml(saved, 0, "K1"))
+        val again = open(saved)
+        assertEquals("=LET(v,I1,SUM(v#))", again.raw("K1"))
+        saved.copyTo(File(File("build/formula").apply { mkdirs() }, "let.xlsx"), overwrite = true)
+        again.set("A1", "3")
+        assertEquals("6;6;10", again.all("I1"))
+        assertEquals("22", again.show("K1"))
+    }
+
+    @Test
+    fun letFollowsItsCells() {
+        val state = open(book(TestSheet("S", false, "A1" to "2", "A2" to "3", "B1" to "=_xlfn.LET(_xlpm.x,A1,_xlpm.y,_xlpm.x+A2,_xlpm.x*_xlpm.y)|10", "C1" to "=B1+1|11")))
+        assertEquals("=LET(x,A1,y,x+A2,x*y)", state.raw("B1"))
+        state.set("A2", "4")
+        assertEquals(listOf("12", "13"), listOf("B1", "C1").map { state.show(it) })
+        state.set("A1", "=LET(x,B1,x+1)")
+        assertEquals("#REF!", state.show("B1"))
+        state.set("A1", "=LET(x,A1:A5,5)")
+        state.set("A1", "1")
+        assertEquals("5", state.show("B1"))
+    }
+
+    @Test
+    fun letIsSavedAsExcelDoes() {
+        val kept = listOf(
+            "_xlfn.LET(_xlpm.x,1,_xlfn.LET(_xlpm.y,_xlpm.x,_xlpm.x+_xlpm.y))", "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f(2))",
+            "_xlfn.LET(_xlpm.a,A1,_xlpm.b,A2,SUM(_xlpm.a:_xlpm.b))", "_xlfn.LET(_xlpm.a,A1,SUM(A:A)+_xlpm.a)", "_xlfn.LET(_xlpm.x,1,\"_xlpm.x,x\"&S!x)",
+        )
+        val state = open(book(TestSheet("S", false, "A1" to "1", "A2" to "2", *kept.mapIndexed { i, f -> "B${i + 1}" to "=$f|3" }.toTypedArray())))
+        assertEquals("=LET(x,1,LET(y,x,x+y))", state.raw("B1"))
+        assertEquals("=LET(a,A1,SUM(A:A)+a)", state.raw("B4"))
+        kept.indices.forEach { state.set("C${it + 1}", state.raw("B${it + 1}")) }
+        state.set("D1", "=LET(Giá,A1,sum,2,giá*SUM(sum,x))+LET(x,3,x)")
+        // Where a range of two names cannot be told from columns the file's own names stay.
+        assertEquals("3", state.show("C3"))
+        val saved = save(state)
+        fun formula(ref: String) = Regex("<f[^>]*>(.*?)</f>").find(cellXml(saved, 0, ref))?.groupValues?.get(1)?.replace("&quot;", "\"")?.replace("&amp;", "&")
+        assertEquals(kept, kept.indices.map { formula("C${it + 1}") })
+        assertEquals("_xlfn.LET(_xlpm.Giá,A1,_xlpm.sum,2,_xlpm.Giá*SUM(_xlpm.sum,x))+_xlfn.LET(_xlpm.x,3,_xlpm.x)", formula("D1"))
+    }
+
+    @Test
+    fun letThatExcelRefusesIsText() {
+        val state = open(book(TestSheet("S", false, "A1" to "1")))
+        val bad = listOf("LET(x,1)", "LET(1,2,3)", "LET(c,1,c)", "LET(R,1,R)", "LET(A1,1,A1)", "LET(x,1,y,2)", "LET(x,1,x+1,2,x)", "LET(TRUE,1,2)", "LET(5)", "LET()", "LET(x,1,x,2,x)", "LET(x y,1,2)", "1+LET(S!x,1,2)", "LET(x,1,)")
+        bad.forEachIndexed { i, f -> state.set("B${i + 1}", "=$f") }
+        bad.forEachIndexed { i, f -> assertEquals("=$f", state.show("B${i + 1}")) }
+        assertFalse("<f" in part(save(state), "xl/worksheets/sheet0.xml"))
+        // In a file such a formula keeps its value.
+        val file = open(book(TestSheet("S", false, "A1" to "1", "B1" to "=_xlfn.LET(_xlpm.x,A1)|8")))
+        file.set("A1", "2")
+        assertEquals("8", file.show("B1"))
+    }
+
+    @Test
+    fun rowsAndColumnsMoveWhatLetRefersTo() {
+        val state = open(book(TestSheet("S", false, "A1" to "2", "B1" to "3", "C5" to "=_xlfn.LET(_xlpm.b,A1:B1,_xlpm.ab,B1,SUM(_xlpm.b)+_xlpm.ab)|8")))
+        state.insertRow(0, 0)
+        assertEquals("=LET(b,A2:B2,ab,B2,SUM(b)+ab)", state.raw("C6"))
+        state.set("B2", "4")
+        assertEquals("10", state.show("C6"))
+        assertTrue("_xlfn.LET(_xlpm.b,A2:B2,_xlpm.ab,B2,SUM(_xlpm.b)+_xlpm.ab)" in cellXml(save(state), 0, "C6"))
+        // Sheets have no way to put in columns yet; what moves references knows of them.
+        assertEquals("=LET(b,A2:C2,ab,C2,SUM(b)+ab)", FormulaShifter.shift(state.raw("C6"), isRow = false, at = 1, delta = 1))
+        state.deleteRow(0, 1)
+        assertEquals("=LET(b,#REF!,ab,#REF!,SUM(b)+ab)", state.raw("C5"))
+        assertEquals("#REF!", state.show("C5"))
     }
 
     // ------------------------------------------------------------------ arrays
