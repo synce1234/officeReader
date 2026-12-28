@@ -57,6 +57,8 @@ internal class CompoundFile(private val data: ByteArray) {
         val left: Int,
         val right: Int,
         val child: Int,
+        /** What kind of object a storage holds; all zero for none. */
+        val classId: ByteArray,
     )
 
     init {
@@ -96,7 +98,7 @@ internal class CompoundFile(private val data: ByteArray) {
         while (o + 128 <= dir.size) {
             val nameLen = LE.u16(dir, o + 0x40)
             val name = LE.utf16(dir, o, ((nameLen / 2) - 1).coerceIn(0, 31))
-            entries.add(Entry(name, LE.u8(dir, o + 0x42), LE.i32(dir, o + 0x74), LE.u32(dir, o + 0x78), LE.i32(dir, o + 0x44), LE.i32(dir, o + 0x48), LE.i32(dir, o + 0x4C)))
+            entries.add(Entry(name, LE.u8(dir, o + 0x42), LE.i32(dir, o + 0x74), LE.u32(dir, o + 0x78), LE.i32(dir, o + 0x44), LE.i32(dir, o + 0x48), LE.i32(dir, o + 0x4C), dir.copyOfRange(o + 0x50, o + 0x60)))
             o += 128
         }
         val root = entries.firstOrNull { it.type == 5 }
@@ -169,6 +171,14 @@ internal class CompoundFile(private val data: ByteArray) {
         fun storage(name: String): Storage? = content.firstOrNull { it.type == 1 && it.name.equals(name, true) }?.let { Storage(inside(it)) }
 
         fun stream(name: String): ByteArray? = content.firstOrNull { it.type == 2 && it.name.equals(name, true) }?.let { read(it) }
+
+        /** All that is in it, for writing it into another file. */
+        fun nodes(): List<CompoundFileWriter.Node> = nodes(content, HashSet())
+    }
+
+    private fun nodes(content: List<Entry>, seen: HashSet<Entry>): List<CompoundFileWriter.Node> = content.filter { it.type == 1 || it.type == 2 }.map { e ->
+        if (!seen.add(e)) throw OfficeReadException("Storage ${e.name} is in itself", reason = OfficeReadException.Reason.DAMAGED)
+        if (e.type == 2) CompoundFileWriter.Stream(e.name, read(e)) else CompoundFileWriter.Storage(e.name, nodes(inside(e), seen), e.classId)
     }
 
     private fun read(e: Entry): ByteArray {

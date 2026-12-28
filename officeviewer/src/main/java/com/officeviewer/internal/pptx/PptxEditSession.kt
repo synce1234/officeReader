@@ -35,9 +35,10 @@ internal class PptxEditSession(private val workingFile: File) : SlideEditSession
 
     override val format: OfficeFormat = OfficeFormat.PPTX
 
-    override val suggestedMimeType: String = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-
     private val pkg = OpcPackage(workingFile)
+
+    override val suggestedMimeType: String = pkg.macroMimeType() ?: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
 
     /** Baseline relationships by part (lowercase), read once: the baseline never changes. */
     private val baseRelsCache = HashMap<String, List<PptxRel>>()

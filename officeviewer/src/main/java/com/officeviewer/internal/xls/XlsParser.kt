@@ -148,6 +148,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
         val cells = TreeMap<Int, TreeMap<Int, XlsxCell>>()
         val columns = ArrayList<XlsxColumns>()
         val rows = TreeMap<Int, XlsxRow>()
+        var codeName: String? = null
 
         fun add(c: XlsxCell) {
             cells.getOrPut(c.row) { TreeMap() }[c.col] = c
@@ -193,6 +194,16 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
     /** The workbook with its hidden sheets, formulas and number formats, to be written as XLSX. */
     fun content(): XlsxContent = content(dataOnly = false)
 
+    /** The same to go with the macros of the file, which formulas can then use. */
+    fun contentWithMacros(): XlsxContent {
+        formulas.keepsMacros = true
+        return content()
+    }
+
+    private var codeName: String? = null
+
+    private fun codeName(d: ByteArray) = unicodeString(d, LE.u16(d, 0), 3)
+
     /** With [dataOnly] only the sheets of cells, without charts: what a chart kept elsewhere needs of its workbook. */
     fun content(dataOnly: Boolean): XlsxContent {
         val all = boundSheets()
@@ -222,6 +233,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
                 columns = extras.columns,
                 rows = extras.rows,
                 formats = rules,
+                codeName = extras.codeName,
             )
         }
         val sheets = if (dataOnly) read else read.zip(withCharts(all, read.map { it.sheet })) { s, (sheet, charts) -> s.with(sheet, charts) }
@@ -236,6 +248,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
                 val text = n.text?.takeUnless { it.startsWith("_xlfn") } ?: return@mapNotNull null
                 XlsxName(text, sheet, n.formula ?: return@mapNotNull null, n.hidden)
             }.distinctBy { it.name.lowercase() to it.sheet },
+            codeName = codeName,
         )
     }
 
@@ -286,6 +299,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
                 )
                 0x00FC -> sst = readSst(rec)
                 0x00EB -> drawingGroup.add(start)
+                0x01BA -> codeName = codeName(b)
                 // THEME: a header (12) and a version (4), then the theme, unless it is the usual one. It goes on in CONTINUEFRT12.
                 0x0896 -> themeParts.add(b.copyOfRange(minOf(16, b.size), b.size))
                 0x087F -> if (themeParts.isNotEmpty()) themeParts.add(b.copyOfRange(minOf(12, b.size), b.size))
@@ -552,6 +566,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
                 }
                 0x0099 -> b.defaultColWidthPt = SheetBuilder.charsToPt(LE.u16(d, 0) / 256f)
                 0x0225 -> b.defaultRowHeightPt = LE.u16(d, 2) / 20f
+                0x01BA -> extras?.codeName = codeName(d)
                 0x023E -> {
                     val flags = LE.u16(d, 0)
                     b.showGridLines = flags and 0x0002 != 0

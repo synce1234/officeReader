@@ -286,15 +286,21 @@ Nếu `editState` tạo ra với `enabled = true` (mặc định) thì hộp tho
 ```kotlin
 OfficeViewer(uri, editState = edit, convertPrompt = { request ->
     // request.from, request.to, request.hasPassword, request.isConverting, request.error
-    // gọi request.confirm() để tạo bản sao, request.cancel() để ở lại chế độ đọc
+    // request.macros khác null khi tệp có macro; request.macros.signed: macro có chữ ký số
+    // gọi request.confirm() để tạo bản sao không macro, request.confirmWithMacros() để giữ macro, request.cancel() để ở lại chế độ đọc
 })
 ```
 
 Chuyển đổi không cần giao diện (gọi ở luồng nền): `OfficeWriter.convert(source, target, password)`.
 
+Tệp có macro thì hộp thoại hỏi lưu bản không macro (mặc định) hay bản giữ macro, khi đó bản sao là `.docm`, `.xlsm` hoặc `.pptm`. Không qua giao diện
+thì hỏi `OfficeWriter.macros(source)` rồi truyền `keepMacros = true`. Macro được chép nguyên vẹn, không bao giờ chạy; chữ ký số của macro bị bỏ. Mở, sửa và lưu
+tệp `.docm`, `.xlsm`, `.pptm` cũng giữ nguyên macro. Chưa chuyển: nút bấm và điều khiển trên trang, trang macro Excel 4, thanh công cụ và phím tắt của Word.
+Bản sao có macro chưa được mở thử bằng Microsoft Office thật.
+
 Bản sao giữ chữ và định dạng, danh sách, bảng, ảnh, chú thích, bình luận, đầu/chân trang (Word); giá trị, công thức, định dạng
 số, vùng gộp, định dạng có điều kiện, trang tính ẩn, tên vùng (Excel); hình, ảnh, nền và ghi chú (PowerPoint). Biểu đồ trong XLS vẫn là biểu đồ thật, nối với các ô (xem mục "Biểu đồ"). Biểu đồ trong DOC và PPT
-cũng vậy, kèm sổ tính chứa số liệu; biểu đồ không đọc được số liệu thì thành ảnh lưu kèm. SmartArt vẫn là SmartArt sửa được trong Office nếu tệp cũ có lưu kèm bản vẽ của nó, không thì thành ảnh. Không giữ: macro, hình vẽ và ảnh trên trang tính XLS (trừ biểu đồ, SmartArt), nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
+cũng vậy, kèm sổ tính chứa số liệu; biểu đồ không đọc được số liệu thì thành ảnh lưu kèm. SmartArt vẫn là SmartArt sửa được trong Office nếu tệp cũ có lưu kèm bản vẽ của nó, không thì thành ảnh. Không giữ: hình vẽ và ảnh trên trang tính XLS (trừ biểu đồ, SmartArt), nhiều kiểu chữ trong cùng một ô XLS. Tệp cũ có mật khẩu thì bản sao giữ mật khẩu đó. Công thức mảng và công thức
 trỏ sang tệp khác thành giá trị; ảnh đặt nổi trong DOC thành ảnh cùng dòng chữ; hình trang trí của slide master thành hình
 trên từng slide.
 

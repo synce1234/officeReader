@@ -73,7 +73,8 @@ internal class XlsxEditSession(
 
     override val supportsLayoutEdit: Boolean = true
 
-    override val suggestedMimeType: String = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    override val suggestedMimeType: String =
+        OpcPackage(workingFile).use { it.macroMimeType() } ?: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     override var document: Workbook = parsed.workbook
         private set

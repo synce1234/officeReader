@@ -3,6 +3,7 @@ package com.officeviewer.internal.export
 import com.officeviewer.internal.export.PackageWriter.Companion.esc
 import com.officeviewer.internal.export.PackageWriter.Companion.hex
 import com.officeviewer.internal.pptx.PptxEditSession
+import com.officeviewer.internal.vba.VbaProject
 import com.officeviewer.model.Bullet
 import com.officeviewer.model.ChartElement
 import com.officeviewer.model.Fill
@@ -32,7 +33,7 @@ import kotlin.math.roundToLong
  * pictures, charts, SmartArt, backgrounds and speaker's notes. Tables are left out: the formats
  * converted have none that are read.
  */
-internal class PptxExporter private constructor(private val doc: Presentation, private val blank: Boolean, private val pkg: PackageWriter) {
+internal class PptxExporter private constructor(private val doc: Presentation, private val blank: Boolean, private val pkg: PackageWriter, private val macros: VbaProject? = null) {
     private val width = size(doc.widthEmu)
     private val height = size(doc.heightEmu)
 
@@ -45,7 +46,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
         master()
         val slides = if (blank) listOf(blankSlide()) else doc.slides.indices.map { slide(it) }
         val withNotes = doc.slides.any { it.notes != null }
-        pkg.part(MAIN, "$TYPE.presentation.main+xml") { w ->
+        pkg.part(MAIN, if (macros == null) "$TYPE.presentation.main+xml" else MACRO_TYPE) { w ->
             w.write("""<p:presentation $NS saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="$master"/></p:sldMasterIdLst>""")
             if (withNotes) {
                 w.write("""<p:notesMasterIdLst><p:notesMasterId r:id="${pkg.rel(MAIN, "notesMaster", NOTES_MASTER)}"/></p:notesMasterIdLst>""")
@@ -57,6 +58,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
             }
             w.write("""<p:sldSz cx="$width" cy="$height"/><p:notesSz cx="6858000" cy="9144000"/><p:defaultTextStyle>${levels(18, 457200, null)}</p:defaultTextStyle></p:presentation>""")
         }
+        macros?.let { pkg.macros(MAIN, it) }
         if (withNotes) {
             pkg.part(NOTES_MASTER, "$TYPE.notesMaster+xml", PptxEditSession.NOTES_MASTER_XML.substringAfter("?>"))
             pkg.rel(NOTES_MASTER, "theme", "ppt/theme/theme2.xml")
@@ -333,7 +335,8 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
     private fun size(emu: Float): Long = emu.roundToLong().coerceIn(914400, 51206400)
 
     companion object {
-        fun write(doc: Presentation, target: File) = PackageWriter(target).use { PptxExporter(doc, false, it).write() }
+        /** With [macros] the file is a .pptm. */
+        fun write(doc: Presentation, target: File, macros: VbaProject? = null) = PackageWriter(target).use { PptxExporter(doc, false, it, macros).write() }
 
         /** A new wide presentation of one title slide with nothing written on it. */
         fun writeBlank(target: File) {
@@ -344,6 +347,7 @@ internal class PptxExporter private constructor(private val doc: Presentation, p
         private const val MAIN = "ppt/presentation.xml"
         private const val MASTER = "ppt/slideMasters/slideMaster1.xml"
         private const val NOTES_MASTER = "ppt/notesMasters/notesMaster1.xml"
+        private const val MACRO_TYPE = "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"
         private const val TYPE = "application/vnd.openxmlformats-officedocument.presentationml"
         private const val THEME_TYPE = "application/vnd.openxmlformats-officedocument.theme+xml"
         private const val CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"

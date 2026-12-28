@@ -48,9 +48,10 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
 
     override val format: OfficeFormat = OfficeFormat.DOCX
 
-    override val suggestedMimeType: String = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-
     private val pkg = OpcPackage(workingFile)
+
+    override val suggestedMimeType: String = pkg.macroMimeType() ?: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
     private val main: String
     private val dom: Document
     private val images = HashMap<String, ImageData?>()

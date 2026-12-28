@@ -118,6 +118,8 @@ object OfficeReader {
         val fileName: String?,
         /** What the file was opened with, to protect it again when it is saved; null for an open file. */
         val password: String? = null,
+        /** The macros of a DOC, XLS or PPT file. */
+        val macros: OfficeMacros? = null,
     ) {
         /** What the file held when it was read, to see on saving whether someone else changed it. */
         var version: FileVersion? = null
@@ -163,26 +165,29 @@ object OfficeReader {
 
     /**
      * Opens a copy of the DOC, XLS or PPT [file] made in today's format for editing, named as the
-     * file with its new extension. The file itself is only read.
+     * file with its new extension. The file itself is only read. Macros go along only with [keepMacros].
      */
-    internal fun convertEditable(file: File, password: String?, workDir: File, name: String? = file.name): OpenedDocument {
+    internal fun convertEditable(file: File, password: String?, workDir: File, name: String? = file.name, keepMacros: Boolean = false): OpenedDocument {
         val opened = openMade(workDir) { work ->
-            val format = OfficeWriter.convert(file, work, password)
-            (name?.substringBeforeLast('.')?.ifBlank { null } ?: "document") + "." + format.name.lowercase()
+            val (format, macros) = OfficeWriter.copy(file, work, password, keepMacros)
+            (name?.substringBeforeLast('.')?.ifBlank { null } ?: "document") + "." + format.extension(macros)
         }
         return OpenedDocument(opened.document, opened.session, opened.fileName, password?.ifEmpty { null })
     }
 
-    internal fun convertEditable(context: Context, uri: Uri, password: String?): OpenedDocument {
+    internal fun convertEditable(context: Context, uri: Uri, password: String?, keepMacros: Boolean = false): OpenedDocument {
         val workDir = File(context.cacheDir, "office_edit").apply { mkdirs() }
-        if (uri.scheme == "file") uri.path?.let { return convertEditable(File(it), password, workDir) }
+        if (uri.scheme == "file") uri.path?.let { return convertEditable(File(it), password, workDir, keepMacros = keepMacros) }
         val tmp = copyToWork(context, uri, workDir)
         try {
-            return convertEditable(tmp, password, workDir, displayName(context, uri))
+            return convertEditable(tmp, password, workDir, displayName(context, uri), keepMacros)
         } finally {
             tmp.delete()
         }
     }
+
+    /** The usual extension of a file of this format; [macros]: of one with macros. */
+    internal fun OfficeFormat.extension(macros: Boolean): String = name.lowercase().let { if (macros) it.dropLast(1) + "m" else it }
 
     /** Opens a new empty document for editing. */
     internal fun blankEditable(format: OfficeFormat, workDir: File, name: String): OpenedDocument =
@@ -263,7 +268,9 @@ object OfficeReader {
         if (isOle) {
             return readable {
                 val cf = CompoundFile(file.readBytes())
-                if (!cf.has("EncryptedPackage")) return@readable OpenedDocument(readCompound(cf, password, progress), session = null, fileName = name)
+                if (!cf.has("EncryptedPackage")) {
+                    return@readable OpenedDocument(readCompound(cf, password, progress), session = null, fileName = name, macros = OfficeWriter.macros(cf, password))
+                }
                 val dir = (workDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")).apply { mkdirs() }
                 val work = File.createTempFile("work_", ".tmp", dir)
                 try {

@@ -4,6 +4,7 @@ import com.officeviewer.internal.chart.ChartCopy
 import com.officeviewer.internal.diagram.DiagramCopy
 import com.officeviewer.internal.edit.OpcPatcher
 import com.officeviewer.internal.edit.XmlDom
+import com.officeviewer.internal.vba.VbaProject
 import com.officeviewer.model.ImageData
 import java.io.BufferedOutputStream
 import java.io.Closeable
@@ -77,6 +78,14 @@ internal class PackageWriter(target: File) : Closeable {
                 defaults[ext] = type
             }
         }
+    }
+
+    /** Adds [macros], which belong to the main part [owner]. */
+    fun macros(owner: String, macros: VbaProject) {
+        val part = owner.substringBeforeLast('/') + "/vbaProject." + VbaProject.EXTENSION
+        default(VbaProject.EXTENSION, VbaProject.CONTENT_TYPE)
+        later(part, null, macros.bytes)
+        rel(owner, VbaProject.RELATION, part)
     }
 
     /** Adds [copy] to the package, its parts under [dir], and gives the id of the relationship from [owner] to it. */

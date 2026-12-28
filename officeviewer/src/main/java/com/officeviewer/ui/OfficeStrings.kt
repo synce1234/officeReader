@@ -109,12 +109,18 @@ open class OfficeStrings {
     open fun convertMessage(from: String, to: String): String =
         "This older $from file will be saved as a $to copy for editing. The original file is kept as it is."
 
-    /** What a copy of a [from] file leaves out. */
+    /** What a copy of a [from] file leaves out, macros aside; empty for nothing worth telling. */
     open fun convertLosses(from: OfficeFormat): String = when (from) {
-        OfficeFormat.XLS -> "Drawings and pictures on sheets other than charts and SmartArt, and macros, are not carried over to the copy."
-        OfficeFormat.DOC -> "Drawings that float over the text, and macros, are not carried over to the copy."
-        else -> "Macros are not carried over to the copy."
+        OfficeFormat.XLS -> "Drawings and pictures on sheets other than charts and SmartArt are not carried over to the copy."
+        OfficeFormat.DOC -> "Drawings that float over the text are not carried over to the copy."
+        else -> ""
     }
+    open val convertHasMacros: String get() = "This file has macros. How should the copy be saved?"
+    open fun convertWithoutMacros(to: String): String = "Without macros ($to)"
+    open fun convertWithMacros(to: String): String = "With macros ($to)"
+    open val convertMacroWarning: String
+        get() = "Macros are only copied here, never run. Other apps may run them, so keep them only if you trust this file."
+    open val convertDropsSignature: String get() = "The macros' digital signature will be removed. They have to be signed again."
     open val convertKeepsPassword: String get() = "The copy keeps the original file's password."
     open fun convertFailed(detail: String): String = "Can't convert the file: $detail"
     open val converting: String get() = "Converting…"
@@ -398,10 +404,16 @@ open class VietnameseOfficeStrings : OfficeStrings() {
         "Tệp định dạng cũ $from sẽ được lưu thành bản sao $to để chỉnh sửa. Tệp gốc được giữ nguyên."
 
     override fun convertLosses(from: OfficeFormat) = when (from) {
-        OfficeFormat.XLS -> "Hình vẽ và ảnh trên trang tính (trừ biểu đồ, SmartArt) và macro không được chuyển sang bản sao."
-        OfficeFormat.DOC -> "Hình vẽ nằm nổi trên chữ và macro không được chuyển sang bản sao."
-        else -> "Macro không được chuyển sang bản sao."
+        OfficeFormat.XLS -> "Hình vẽ và ảnh trên trang tính (trừ biểu đồ, SmartArt) không được chuyển sang bản sao."
+        OfficeFormat.DOC -> "Hình vẽ nằm nổi trên chữ không được chuyển sang bản sao."
+        else -> ""
     }
+    override val convertHasMacros get() = "Tệp này có macro. Bạn muốn lưu bản sao thế nào?"
+    override fun convertWithoutMacros(to: String) = "Không có macro ($to)"
+    override fun convertWithMacros(to: String) = "Giữ macro ($to)"
+    override val convertMacroWarning
+        get() = "Ở đây macro chỉ được chép, không bao giờ chạy. Ứng dụng khác có thể chạy chúng, nên chỉ giữ nếu bạn tin tệp này."
+    override val convertDropsSignature get() = "Chữ ký số của macro sẽ bị bỏ. Muốn có lại thì phải ký lại."
     override val convertKeepsPassword get() = "Bản sao giữ mật khẩu của tệp gốc."
     override fun convertFailed(detail: String) = "Không chuyển đổi được: $detail"
     override val converting get() = "Đang chuyển đổi…"

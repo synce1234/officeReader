@@ -5,7 +5,7 @@ import com.officeviewer.internal.xlsx.XlsxSheetPatcher
 
 /**
  * Turns the parsed formulas (reverse Polish tokens) of an Excel 97–2003 workbook back into text, as
- * XLSX stores them. What has no equivalent there (other workbooks, macros) gives null.
+ * XLSX stores them. What has no equivalent there (other workbooks, macros that are not kept) gives null.
  */
 internal class XlsFormulas(
     /** Text of [cch] characters at [start], the flags byte just before it. */
@@ -16,7 +16,7 @@ internal class XlsFormulas(
     class Unsupported : Exception()
 
     /** A defined name: [sheet] is the index of the sheet it belongs to, -1 for the whole workbook. */
-    inner class Name(val text: String?, val sheet: Int, val hidden: Boolean, private val body: ByteArray, private val start: Int, private val length: Int) {
+    inner class Name(val text: String?, /** The macro it stands for: a function of the VBA project. */ val macro: String?, val sheet: Int, val hidden: Boolean, private val body: ByteArray, private val start: Int, private val length: Int) {
         private var reading = false
 
         /** What the name stands for; null when it cannot be written. */
@@ -34,6 +34,9 @@ internal class XlsFormulas(
 
     /** The workbook's sheets by their place in the file; null for one that is not written. */
     var sheets: List<String?> = emptyList()
+
+    /** The macros go with the formulas, so these can go on using them. */
+    var keepsMacros = false
     val names = ArrayList<Name>()
     private val books = ArrayList<Book>()
     private val sheetRefs = ArrayList<Triple<Int, Int, Int>>()
@@ -57,7 +60,7 @@ internal class XlsFormulas(
                     else -> chars
                 }
                 val start = 15 + cch * (if (LE.u8(d, 14) and 1 != 0) 2 else 1)
-                names.add(Name(text, LE.u16(d, 8) - 1, flags and 1 != 0, d, start, LE.u16(d, 4)))
+                names.add(Name(text, chars.takeIf { flags and 0x24 == 0x04 }, LE.u16(d, 8) - 1, flags and 1 != 0, d, start, LE.u16(d, 4)))
             }
         }
     }
@@ -198,6 +201,10 @@ internal class XlsFormulas(
                     if (f == 255) {
                         val list = args(n - 1)
                         val name = pop()
+                        if (keepsMacros && names.any { it.macro == name }) {
+                            st.add("$name($list)")
+                            continue
+                        }
                         val known = name in ADD_IN || name in EXCEL_2007 || name.startsWith(NEWER)
                         if (!known) throw Unsupported()
                         st.add("${name.removePrefix(NEWER).takeIf { it in EXCEL_2007 } ?: name}($list)")
@@ -267,6 +274,7 @@ internal class XlsFormulas(
     }
 
     private fun name(n: Name?): String {
+        if (keepsMacros) n?.macro?.let { return it }
         val text = n?.text ?: throw Unsupported()
         if (!text.startsWith(NEWER) && !n.usable()) throw Unsupported()
         return text

@@ -1,6 +1,8 @@
 package com.officeviewer.internal
 
 import com.officeviewer.OfficeReadException
+import com.officeviewer.internal.edit.OpcPatcher
+import com.officeviewer.internal.vba.VbaProject
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.ImageData
@@ -108,6 +110,14 @@ internal class OpcPackage(file: File) : Closeable {
 
     /** The main document part named by the root relationships. */
     fun mainPart(): String? = relByType("", "/officeDocument")
+
+    /** The MIME type of the file when it is one with macros, such as a .docm; null for any other. */
+    fun macroMimeType(): String? = try {
+        val main = "/" + mainPart()
+        xml(OpcPatcher.CONTENT_TYPES)?.children("Override")?.firstOrNull { it.attr("PartName").equals(main, true) }?.attr("ContentType").let { VbaProject.mimeType(it) }
+    } catch (_: Exception) {
+        null
+    }
 
     override fun close() = zip.close()
 

@@ -5,6 +5,7 @@ import com.officeviewer.internal.edit.OpcMedia
 import com.officeviewer.internal.edit.NewImage.Companion.EMU_PER_PT
 import com.officeviewer.internal.export.PackageWriter.Companion.esc
 import com.officeviewer.internal.export.PackageWriter.Companion.hex
+import com.officeviewer.internal.vba.VbaProject
 import com.officeviewer.model.BorderLine
 import com.officeviewer.model.FieldType
 import com.officeviewer.model.HAlign
@@ -36,7 +37,7 @@ import kotlin.math.roundToLong
  * The model holds formatting already worked out, so the commonest look becomes the document's default,
  * the look of the first heading of each level its style, and paragraphs and text name only what differs.
  */
-internal class DocxExporter private constructor(private val doc: WordDocument, private val pkg: PackageWriter) {
+internal class DocxExporter private constructor(private val doc: WordDocument, private val pkg: PackageWriter, private val macros: VbaProject?) {
 
     private class Look(val para: ParagraphProps, val run: RunProps)
 
@@ -65,7 +66,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
     private fun write() {
         placeComments()
         pkg.rel("", "officeDocument", MAIN)
-        pkg.part(MAIN, "$TYPE.document.main+xml") { w ->
+        pkg.part(MAIN, if (macros == null) "$TYPE.document.main+xml" else MACRO_TYPE) { w ->
             w.write("<w:document $NS><w:body>")
             blocks(doc.blocks, MAIN, w::write)
             if (doc.blocks.lastOrNull() !is WordParagraph) w.write("<w:p/>")
@@ -77,6 +78,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         notes("footnote", doc.footnotes)
         notes("endnote", doc.endnotes)
         comments()
+        macros?.let { pkg.macros(MAIN, it) }
         pkg.rel(MAIN, "styles", "word/styles.xml")
         pkg.part("word/styles.xml", "$TYPE.styles+xml", styles())
         pkg.rel(MAIN, "settings", "word/settings.xml")
@@ -512,9 +514,11 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
     }
 
     companion object {
-        fun write(doc: WordDocument, target: File) = PackageWriter(target).use { DocxExporter(doc, it).write() }
+        /** With [macros] the file is a .docm. */
+        fun write(doc: WordDocument, target: File, macros: VbaProject? = null) = PackageWriter(target).use { DocxExporter(doc, it, macros).write() }
 
         private const val MAIN = "word/document.xml"
+        private const val MACRO_TYPE = "application/vnd.ms-word.document.macroEnabled.main+xml"
         private const val TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml"
         private const val DEFAULT_FONT = "Times New Roman"
 

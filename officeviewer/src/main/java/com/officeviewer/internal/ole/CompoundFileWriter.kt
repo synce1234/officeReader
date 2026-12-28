@@ -17,7 +17,7 @@ internal object CompoundFileWriter {
         val name: String
     }
 
-    class Storage(override val name: String, val children: List<Node>) : Node
+    class Storage(override val name: String, val children: List<Node>, val classId: ByteArray? = null) : Node
 
     class Stream(override val name: String, val size: Long, val open: () -> InputStream) : Node {
         constructor(name: String, bytes: ByteArray) : this(name, bytes.size.toLong(), { bytes.inputStream() })
@@ -43,7 +43,9 @@ internal object CompoundFileWriter {
         var size = 0L
     }
 
-    fun write(target: File, nodes: List<Node>) {
+    fun write(target: File, nodes: List<Node>) = target.outputStream().buffered(1 shl 16).use { write(it, nodes) }
+
+    fun write(out: OutputStream, nodes: List<Node>) {
         val entries = arrayListOf(Entry(null))
         entries[0].child = addSiblings(nodes, entries)
 
@@ -94,25 +96,23 @@ internal object CompoundFileWriter {
             e.start = place(units(e.size, SECTOR))
         }
 
-        target.outputStream().buffered(1 shl 16).use { out ->
-            out.write(header(fatSectors, difatSectors, dirStart, miniFatStart, miniFatSectors))
-            out.write(ints(fat))
-            for (d in 0 until difatSectors) {
-                val sector = IntArray(PER_FAT) { FREE }
-                for (i in 0 until PER_FAT - 1) {
-                    val f = HEADER_DIFAT + d * (PER_FAT - 1) + i
-                    if (f < fatSectors) sector[i] = f
-                }
-                sector[PER_FAT - 1] = if (d + 1 < difatSectors) fatSectors + d + 1 else END
-                out.write(ints(sector))
+        out.write(header(fatSectors, difatSectors, dirStart, miniFatStart, miniFatSectors))
+        out.write(ints(fat))
+        for (d in 0 until difatSectors) {
+            val sector = IntArray(PER_FAT) { FREE }
+            for (i in 0 until PER_FAT - 1) {
+                val f = HEADER_DIFAT + d * (PER_FAT - 1) + i
+                if (f < fatSectors) sector[i] = f
             }
-            for (e in entries) out.write(directoryEntry(e))
-            repeat(dirSectors * SECTOR / 128 - entries.size) { out.write(directoryEntry(null)) }
-            out.write(ints(miniFat))
-            for (e in small) copy(e.node as Stream, out, MINI)
-            pad(out, minis * MINI.toLong(), SECTOR)
-            for (e in large) copy(e.node as Stream, out, SECTOR)
+            sector[PER_FAT - 1] = if (d + 1 < difatSectors) fatSectors + d + 1 else END
+            out.write(ints(sector))
         }
+        for (e in entries) out.write(directoryEntry(e))
+        repeat(dirSectors * SECTOR / 128 - entries.size) { out.write(directoryEntry(null)) }
+        out.write(ints(miniFat))
+        for (e in small) copy(e.node as Stream, out, MINI)
+        pad(out, minis * MINI.toLong(), SECTOR)
+        for (e in large) copy(e.node as Stream, out, SECTOR)
     }
 
     /** Adds [nodes] and all under them as the search tree the format keeps siblings in; returns its root. */
@@ -161,6 +161,7 @@ internal object CompoundFileWriter {
         b.put(0x42, if (e.node == null) 5 else if (e.node is Storage) 1 else 2)
         b.put(0x43, if (e.black) 1 else 0)
         b.putInt(0x44, e.left).putInt(0x48, e.right).putInt(0x4C, e.child)
+        (e.node as? Storage)?.classId?.forEachIndexed { i, v -> b.put(0x50 + i, v) }
         b.putInt(0x74, if (e.node is Storage) 0 else e.start)
         b.putLong(0x78, e.size)
         return b.array()

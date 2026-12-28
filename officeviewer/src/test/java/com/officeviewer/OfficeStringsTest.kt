@@ -67,8 +67,10 @@ class OfficeStringsTest {
         assertEquals("Edit a .docx copy", english.convertTitle(".docx"))
         for (f in listOf(OfficeFormat.DOC, OfficeFormat.XLS, OfficeFormat.PPT)) {
             assertFalse(hasVietnamese(english.convertLosses(f)))
-            assertTrue(hasVietnamese(vietnamese.convertLosses(f)))
+            assertEquals(f != OfficeFormat.PPT, hasVietnamese(vietnamese.convertLosses(f)))
         }
+        assertEquals("With macros (.docm)", english.convertWithMacros(".docm"))
+        assertEquals("Không có macro (.docx)", vietnamese.convertWithoutMacros(".docx"))
         assertEquals("This chart can't be shown (radar)", english.chartUnsupported("radar"))
         assertEquals("Chưa hiển thị được biểu đồ", vietnamese.chartUnsupported(""))
     }

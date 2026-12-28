@@ -263,7 +263,17 @@ internal class PptParser(
         }
     }
 
-    fun parse(): Presentation {
+    fun parse(): Presentation = document.let { if (it != null) buildFromDocument(it) else buildFromScan() }
+
+    /** The compound file with the macros of the presentation; null when it has none. */
+    fun macros(): ByteArray? {
+        val atom = child(child(child(document ?: return null, 0x07D0), 0x03FF), 0x0400) ?: return null
+        val hasMacros = LE.i32(doc, atom.body + 4) != 0
+        return if (hasMacros) persist[LE.i32(doc, atom.body)]?.let { rec(it) }?.takeIf { it.type == 0x1011 }?.let { objectFile(it) } else null
+    }
+
+    /** The record of the document, with what else there is made readable; null when its place is not known. */
+    private val document: R? by lazy {
         val cu = cf.stream("Current User")
         if (cu != null && cu.size >= 20 && LE.i32(cu, 12) == 0xF3D1C4DF.toInt()) {
             decryptPresentation(cu)
@@ -271,12 +281,11 @@ internal class PptParser(
             throw OfficeReadException("Legacy binary encryption is not supported", reason = OfficeReadException.Reason.ENCRYPTION_UNSUPPORTED)
         }
 
-        val docRec = try {
+        try {
             readPersist(cu)
         } catch (e: Exception) {
             null
         }
-        return if (docRec != null) buildFromDocument(docRec) else buildFromScan()
     }
 
     /**

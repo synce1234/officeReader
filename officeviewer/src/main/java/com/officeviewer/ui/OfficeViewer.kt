@@ -9,9 +9,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,6 +43,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,9 +57,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import com.officeviewer.OfficeMacros
 import com.officeviewer.OfficeReadException
 import com.officeviewer.OfficeReadException.Reason
 import com.officeviewer.OfficeReader
+import com.officeviewer.OfficeReader.extension
 import com.officeviewer.model.OfficeDocument
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.Presentation
@@ -100,6 +106,10 @@ class ConvertRequest(
     val error: Throwable?,
     val confirm: () -> Unit,
     val cancel: () -> Unit,
+    /** The macros in the file, which the copy leaves out; null when there are none. */
+    val macros: OfficeMacros? = null,
+    /** Goes on as [confirm] does, but keeps the macros: the copy is then a .docm, .xlsm or .pptm. They are never run. */
+    val confirmWithMacros: () -> Unit = confirm,
 )
 
 /**
@@ -196,28 +206,28 @@ private abstract class DocumentSource(protected val context: Context) {
     abstract fun canWrite(): Boolean
 
     /** Opens a copy of an old file in today's format. */
-    abstract fun convert(password: String?): OfficeReader.OpenedDocument
+    abstract fun convert(password: String?, keepMacros: Boolean): OfficeReader.OpenedDocument
 }
 
 private class UriSource(context: Context, override val uri: Uri) : DocumentSource(context) {
     override fun read(password: String?, progress: ReadProgress) = OfficeReader.read(context, uri, password, progress)
     override fun readEditable(password: String?, progress: ReadProgress) = OfficeReader.readEditable(context, uri, password, progress)
     override fun canWrite() = SafeFileSaver.canWriteUri(context, uri)
-    override fun convert(password: String?) = OfficeReader.convertEditable(context, uri, password)
+    override fun convert(password: String?, keepMacros: Boolean) = OfficeReader.convertEditable(context, uri, password, keepMacros)
 }
 
 private class FileSource(context: Context, override val file: File) : DocumentSource(context) {
     override fun read(password: String?, progress: ReadProgress) = OfficeReader.read(file, password, progress)
     override fun readEditable(password: String?, progress: ReadProgress) = OfficeReader.readEditable(file, password, progress, workDir)
     override fun canWrite() = file.canWrite()
-    override fun convert(password: String?) = OfficeReader.convertEditable(file, password, workDir)
+    override fun convert(password: String?, keepMacros: Boolean) = OfficeReader.convertEditable(file, password, workDir, keepMacros = keepMacros)
 }
 
 private class NewSource(context: Context, val format: OfficeFormat, val name: String) : DocumentSource(context) {
     override fun read(password: String?, progress: ReadProgress) = throw UnsupportedOperationException()
     override fun readEditable(password: String?, progress: ReadProgress) = OfficeReader.blankEditable(format, workDir, name)
     override fun canWrite() = false
-    override fun convert(password: String?) = throw UnsupportedOperationException()
+    override fun convert(password: String?, keepMacros: Boolean) = throw UnsupportedOperationException()
 }
 
 @Composable
@@ -235,6 +245,7 @@ private fun SourceViewer(
     convertPrompt: @Composable (ConvertRequest) -> Unit,
 ) {
     var attempt by remember(source) { mutableStateOf(PasswordAttempt()) }
+    var macros by remember(source) { mutableStateOf<OfficeMacros?>(null) }
     val state by produceState<OfficeLoadState>(OfficeLoadState.Loading(), source, attempt, editState) {
         value = OfficeLoadState.Loading()
         if (editState == null) {
@@ -242,6 +253,7 @@ private fun SourceViewer(
         } else {
             editState.detach()
             val result = loadEditable({ value = it }) { progress -> source.readEditable(attempt.password, progress) to source.canWrite() }
+            macros = result.opened?.macros
             if (result.opened != null) {
                 editState.attach(
                     newSession = result.opened.session,
@@ -266,7 +278,7 @@ private fun SourceViewer(
 
     val old = (state as? OfficeLoadState.Loaded)?.document?.format
     if (editState != null && old != null && editState.needsConversion && editState.enabled) {
-        Conversion(source, attempt.password, old, editState, convertPrompt)
+        Conversion(source, attempt.password, old, macros, editState, convertPrompt)
     }
 }
 
@@ -276,14 +288,16 @@ private fun Conversion(
     source: DocumentSource,
     password: String?,
     format: OfficeFormat,
+    macros: OfficeMacros?,
     editState: OfficeEditState,
     prompt: @Composable (ConvertRequest) -> Unit,
 ) {
     var confirmed by remember { mutableStateOf(false) }
+    var keepMacros by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Throwable?>(null) }
     LaunchedEffect(confirmed) {
         if (!confirmed) return@LaunchedEffect
-        val result = loadEditable({}) { source.convert(password) to false }
+        val result = loadEditable({}) { source.convert(password, keepMacros) to false }
         val opened = result.opened
         if (opened?.session != null) {
             editState.attach(opened.session, null, null, opened.fileName, false, source.workDir.parentFile, password = opened.password)
@@ -292,6 +306,11 @@ private fun Conversion(
             confirmed = false
         }
     }
+    fun start(withMacros: Boolean) {
+        failure = null
+        keepMacros = withMacros
+        confirmed = true
+    }
     prompt(
         ConvertRequest(
             from = format,
@@ -299,11 +318,10 @@ private fun Conversion(
             hasPassword = password != null,
             isConverting = confirmed,
             error = failure,
-            confirm = {
-                failure = null
-                confirmed = true
-            },
+            confirm = { start(withMacros = false) },
             cancel = { editState.enabled = false },
+            macros = macros,
+            confirmWithMacros = { start(withMacros = true) },
         ),
     )
 }
@@ -533,7 +551,10 @@ private fun DefaultError(e: Throwable) {
 private fun DefaultConvertPrompt(request: ConvertRequest) {
     val strings = officeStrings()
     val from = ".${request.from.name.lowercase()}"
-    val to = ".${request.to.name.lowercase()}"
+    var keepMacros by remember { mutableStateOf(false) }
+    val plain = ".${request.to.extension(macros = false)}"
+    val withMacros = ".${request.to.extension(macros = true)}"
+    val to = if (keepMacros) withMacros else plain
     AlertDialog(
         // A tap outside does not stop a conversion; the back key and the button do.
         onDismissRequest = request.cancel,
@@ -542,7 +563,17 @@ private fun DefaultConvertPrompt(request: ConvertRequest) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(strings.convertMessage(from, to))
-                Text(strings.convertLosses(request.from), modifier = Modifier.padding(top = 8.dp))
+                val losses = strings.convertLosses(request.from)
+                if (losses.isNotEmpty()) Text(losses, modifier = Modifier.padding(top = 8.dp))
+                request.macros?.let { macros ->
+                    Text(strings.convertHasMacros, modifier = Modifier.padding(top = 8.dp))
+                    MacroChoice(strings.convertWithoutMacros(plain), !keepMacros, !request.isConverting) { keepMacros = false }
+                    MacroChoice(strings.convertWithMacros(withMacros), keepMacros, !request.isConverting) { keepMacros = true }
+                    if (keepMacros) {
+                        Text(strings.convertMacroWarning)
+                        if (macros.signed) Text(strings.convertDropsSignature, modifier = Modifier.padding(top = 8.dp))
+                    }
+                }
                 if (request.hasPassword) Text(strings.convertKeepsPassword, modifier = Modifier.padding(top = 8.dp))
                 if (request.isConverting) LinearProgressIndicator(Modifier.padding(top = 16.dp).fillMaxWidth())
                 request.error?.let {
@@ -555,12 +586,23 @@ private fun DefaultConvertPrompt(request: ConvertRequest) {
             }
         },
         confirmButton = {
-            TextButton(onClick = request.confirm, enabled = !request.isConverting) {
+            TextButton(onClick = if (keepMacros) request.confirmWithMacros else request.confirm, enabled = !request.isConverting) {
                 Text(if (request.isConverting) strings.converting else strings.convert)
             }
         },
         dismissButton = { TextButton(onClick = request.cancel) { Text(strings.cancel) } },
     )
+}
+
+@Composable
+private fun MacroChoice(text: String, selected: Boolean, enabled: Boolean, onSelect: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected, onClick = null, enabled = enabled)
+        Text(text, Modifier.padding(start = 8.dp))
+    }
 }
 
 @Composable

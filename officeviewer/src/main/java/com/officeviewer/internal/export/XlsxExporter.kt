@@ -8,6 +8,7 @@ import com.officeviewer.internal.edit.FormulaShifter
 import com.officeviewer.internal.edit.XmlDom
 import com.officeviewer.internal.export.PackageWriter.Companion.esc
 import com.officeviewer.internal.export.PackageWriter.Companion.hex
+import com.officeviewer.internal.vba.VbaProject
 import com.officeviewer.internal.xls.XlsFormulas
 import com.officeviewer.internal.xlsx.XlsxCommentsPatcher
 import com.officeviewer.internal.xlsx.XlsxSheetPatcher
@@ -34,6 +35,8 @@ internal class XlsxContent(
     val base: CellStyle = CellStyle(fontName = "Calibri"),
     val date1904: Boolean = false,
     val names: List<XlsxName> = emptyList(),
+    /** What macros call the workbook. */
+    val codeName: String? = null,
 )
 
 internal class XlsxSheetContent(
@@ -50,9 +53,11 @@ internal class XlsxSheetContent(
     val formats: List<CondFormat> = emptyList(),
     /** The chart part of each of the sheet's charts, in their order; null for one that is left out. */
     val charts: List<String?> = emptyList(),
+    /** What macros call the sheet. */
+    val codeName: String? = null,
 ) {
     fun with(sheet: Sheet, charts: List<String?>) =
-        XlsxSheetContent(sheet, cells, state, defaultColWidthPt, defaultRowHeightPt, columns, rows, formats, charts)
+        XlsxSheetContent(sheet, cells, state, defaultColWidthPt, defaultRowHeightPt, columns, rows, formats, charts, codeName)
 }
 
 internal class XlsxCell(
@@ -76,7 +81,7 @@ internal class XlsxRow(val heightPt: Float, val custom: Boolean, val hidden: Boo
 internal class XlsxName(val name: String, val sheet: Int, val formula: String, val hidden: Boolean)
 
 /** Writes [XlsxContent] as a new XLSX package. */
-internal class XlsxExporter private constructor(private val book: XlsxContent, private val pkg: PackageWriter) {
+internal class XlsxExporter private constructor(private val book: XlsxContent, private val pkg: PackageWriter, private val macros: VbaProject?) {
 
     /** The distinct pieces styles.xml is made of, in the order they are first used. */
     private class Pool {
@@ -107,8 +112,8 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
             sheet(s, i)
             pkg.rel(MAIN, "worksheet", part(i))
         }
-        pkg.part(MAIN, "$TYPE.sheet.main+xml") { w ->
-            w.write("<workbook $NS><workbookPr${if (book.date1904) """ date1904="1"""" else ""}/>")
+        pkg.part(MAIN, if (macros == null) "$TYPE.sheet.main+xml" else MACRO_TYPE) { w ->
+            w.write("<workbook $NS><workbookPr${if (book.date1904) """ date1904="1"""" else ""}${codeName(book.codeName)}/>")
             w.write("""<bookViews><workbookView activeTab="${book.active}" firstSheet="0"/></bookViews><sheets>""")
             book.sheets.forEachIndexed { i, s ->
                 val state = s.state?.let { """ state="$it"""" }.orEmpty()
@@ -125,6 +130,7 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
             }
             w.write("""<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>""")
         }
+        macros?.let { pkg.macros(MAIN, it) }
         pkg.rel(MAIN, "styles", "xl/styles.xml")
         pkg.part("xl/styles.xml", "$TYPE.styles+xml", styles())
         if (strings.isNotEmpty()) {
@@ -138,13 +144,18 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
         pkg.finish()
     }
 
+    /** By this name the macros know the workbook or a sheet. */
+    private fun codeName(name: String?): String = if (macros == null || name.isNullOrEmpty()) "" else """ codeName="${esc(name)}""""
+
     private fun part(index: Int) = "xl/worksheets/sheet${index + 1}.xml"
 
     // ------------------------------------------------------------------ sheets
 
     private fun sheet(s: XlsxSheetContent, index: Int) = pkg.part(part(index), "$TYPE.worksheet+xml") { w ->
         val sh = s.sheet
-        w.write("<worksheet $NS><sheetViews><sheetView")
+        w.write("<worksheet $NS>")
+        codeName(s.codeName).let { if (it.isNotEmpty()) w.write("<sheetPr$it/>") }
+        w.write("<sheetViews><sheetView")
         if (!sh.showGridLines) w.write(""" showGridLines="0"""")
         if (index == book.active) w.write(""" tabSelected="1"""")
         w.write(""" workbookViewId="0">""")
@@ -401,11 +412,13 @@ internal class XlsxExporter private constructor(private val book: XlsxContent, p
     }
 
     companion object {
-        fun write(book: XlsxContent, target: File) = PackageWriter(target).use { XlsxExporter(book, it).write() }
+        /** With [macros] the file is an .xlsm. */
+        fun write(book: XlsxContent, target: File, macros: VbaProject? = null) = PackageWriter(target).use { XlsxExporter(book, it, macros).write() }
 
         private const val EMU_PER_PT = 12700f
         private const val DRAWING = "http://schemas.openxmlformats.org/drawingml/2006"
         private const val MAIN = "xl/workbook.xml"
+        private const val MACRO_TYPE = "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
         private const val TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml"
         private const val NS = """xmlns="${XmlDom.SSML_NS}" xmlns:r="${PackageWriter.REL}""""
 
