@@ -7,6 +7,9 @@ import com.officeviewer.DocDrawing.Companion.container
 import com.officeviewer.DocDrawing.Companion.flags
 import com.officeviewer.DocDrawing.Companion.group
 import com.officeviewer.DocDrawing.Companion.shape
+import com.officeviewer.internal.diagram.OfficeArt
+import com.officeviewer.internal.ole.CompoundFile
+import com.officeviewer.internal.ole.LE
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
@@ -133,6 +136,64 @@ class DocFloatingTest {
         val doc = d.read()
         assertTrue(objects(doc.blocks).isEmpty())
         assertEquals("Nộidungchính.", (doc.blocks.first() as WordParagraph).inlines.joinToString("") { (it as WordInline.Text).text })
+    }
+
+    /** embedded97.doc has a chart in its line at each 0x01: the first of Microsoft Graph, the third of Excel, the fifth damaged. */
+    @Test
+    fun chartsFloatWhereTheirPicturesDo() {
+        val d = DocDrawing(resource("embedded97.doc"))
+        val n = d.picture(png)
+        val places = d.text.indices.filter { d.text[it] == '\u0001' }
+        d.place(Anchor(places[0], 1026, 200, 400, 6200, 4400, flags(h = 1, v = 1)), shape(1026, PICTURE_FRAME, 0x4104 to n))
+        d.place(Anchor(places[2], 1027, 0, 0, 6000, 4000, flags(behind = true)), shape(1027, PICTURE_FRAME))
+        d.place(Anchor(places[3], 1028, 0, 0, 6000, 4000, flags()), shape(1028, PICTURE_FRAME, 0x4104 to n))
+        d.place(Anchor(places[4], 1029, 0, 0, 6000, 4000, flags()), shape(1029, PICTURE_FRAME, 0x4104 to n))
+        val old = objects((OfficeReader.read(resource("embedded97.doc")) as WordDocument).blocks)
+        val new = objects(d.read().blocks)
+        assertEquals(old.size, new.size)
+        val graph = new[0] as WordInline.Floating
+        assertEquals(listOf(10f, 20f, 300f, 200f), box(graph))
+        assertNull(graph.image)
+        assertEquals((old[0] as WordInline.ChartObject).chart.plots.single().series.map { it.values }, graph.chart!!.plots.single().series.map { it.values })
+        // Its picture is missing, its data is not.
+        val excel = new[2] as WordInline.Floating
+        assertEquals(listOf(11.0, 22.0, 33.0), excel.chart!!.plots.single().series.single().values)
+        assertTrue(excel.behindText)
+        // Cells of Excel, and a chart that cannot be read: their pictures.
+        for (i in 3..4) (new[i] as WordInline.Floating).let {
+            assertNull(it.chart)
+            assertArrayEquals(png, it.image!!.bytes)
+        }
+        assertTrue(new[1] is WordInline.ChartObject)
+    }
+
+    @Test
+    fun chartTextWrapsAroundIsInItsLine() {
+        val d = DocDrawing(resource("embedded97.doc"))
+        d.place(Anchor(d.text.indexOf('\u0001'), 1026, 0, 0, 4000, 3000, flags(wrap = 2)), shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png)))
+        val c = objects(d.read().blocks).first() as WordInline.ChartObject
+        assertEquals(listOf(200f, 150f), listOf(c.widthPt, c.heightPt))
+    }
+
+    /** The first picture of smartart97.doc is SmartArt of 363 by 123 points; here its shape floats. */
+    private fun smartArt(): DocDrawing {
+        val source = resource("smartart97.doc")
+        val data = CompoundFile(source.readBytes()).stream("Data")!!
+        val saved = OfficeArt.lastShape(data.copyOfRange(LE.u16(data, 4), LE.i32(data, 0)))!!.savedPackage!!
+        val d = DocDrawing(source)
+        val shape = shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png), 0xC3A9 to saved.size, complex = saved)
+        return d.place(Anchor(d.text.indexOf('\u0001'), 1026, 100, 200, 7360, 2660, flags(h = 0, v = 0)), shape)
+    }
+
+    @Test
+    fun smartArtFloatsAsShapes() {
+        val old = objects((OfficeReader.read(resource("smartart97.doc")) as WordDocument).blocks)
+        val new = objects(smartArt().read().blocks)
+        val f = new[0] as WordInline.Floating
+        assertNull(f.image)
+        assertEquals(listOf(5f, 10f, 363f, 123f), box(f))
+        assertEquals((old[0] as WordInline.DiagramObject).diagram.elements.map { it.xf }, f.diagram!!.elements.map { it.xf })
+        assertEquals(old.size, new.size)
     }
 
     @Test

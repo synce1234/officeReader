@@ -17,7 +17,7 @@ internal class DocDrawings(
     anchors: List<Pair<Pair<Int, Int>, Int>>,
     private val page: PageSetup,
 ) {
-    /** A picture anchored in the text. Null alignments leave it to the offsets, which are from what [hRelative] and [vRelative] name. */
+    /** A picture or other shape anchored in the text; [image] is null when there is none to show. Null alignments leave it to the offsets, which are from what [hRelative] and [vRelative] name. */
     class Placed(
         val shape: OfficeArt.Shape,
         val image: ImageData?,
@@ -89,7 +89,7 @@ internal class DocDrawings(
         return Node(own, own.groupArea, parts.drop(1))
     }
 
-    /** The pictures anchored at [position] in the text: one, those of a group, or none for shapes that are not shown. */
+    /** What is anchored at [position] in the text: a shape, or the pictures of a group. */
     fun at(position: Int): List<Placed> {
         val a = byPosition[position] ?: return emptyList()
         val node = nodes[a.shape] ?: return emptyList()
@@ -136,11 +136,12 @@ internal class DocDrawings(
         return Box(x, y, b.w, b.h)
     }
 
-    private fun collect(n: Node, box: Box, out: MutableList<Pair<Node, Box>>) {
+    private fun collect(n: Node, box: Box, out: MutableList<Pair<Node, Box>>, inGroup: Boolean = false) {
         if (n.shape.hidden) return
         val area = n.area
         if (area == null) {
-            if (n.shape.picture > 0 && box.w > 0 && box.h > 0) out.add(n to box)
+            // One that is not in a group may be an object without its picture.
+            if ((n.shape.picture > 0 || !inGroup) && box.w > 0 && box.h > 0) out.add(n to box)
             return
         }
         val w = area[2].toFloat() - area[0]
@@ -150,7 +151,7 @@ internal class DocDrawings(
             val r = c.shape.groupAnchor ?: continue
             val x = box.x + (r[0].toFloat() - area[0]) / w * box.w
             val y = box.y + (r[1].toFloat() - area[1]) / h * box.h
-            collect(c, Box(x, y, (r[2].toFloat() - r[0]) / w * box.w, (r[3].toFloat() - r[1]) / h * box.h), out)
+            collect(c, Box(x, y, (r[2].toFloat() - r[0]) / w * box.w, (r[3].toFloat() - r[1]) / h * box.h), out, inGroup = true)
         }
     }
 

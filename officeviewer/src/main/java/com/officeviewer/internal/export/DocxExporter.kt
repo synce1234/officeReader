@@ -372,7 +372,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
             }
         }
         is WordInline.Image -> picture(i.image, i.widthPt, i.heightPt, part)
-        is WordInline.Floating -> i.image?.let { picture(it, i.widthPt, i.heightPt, part) }.orEmpty()
+        is WordInline.Floating -> i.content?.let { inline(it, base, part) } ?: i.image?.let { picture(it, i.widthPt, i.heightPt, part) }.orEmpty()
         is WordInline.ChartObject -> chart(i, part)
         is WordInline.DiagramObject -> diagram(i, part)
     }

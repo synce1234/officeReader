@@ -23,6 +23,14 @@ internal class DocDrawing(private val base: File) {
     private val headerShapes = ArrayList<ByteArray>()
     private val pictures = ArrayList<ByteArray>()
 
+    /** The text of [base], which is in one piece. */
+    val text: String by lazy {
+        val cf = CompoundFile(base.readBytes())
+        val wd = cf.stream("WordDocument")!!
+        val table = cf.stream(if (LE.u16(wd, 0x0A) and 0x0200 != 0) "1Table" else "0Table")!!
+        LE.utf16(wd, LE.i32(table, LE.i32(wd, 154 + 33 * 8) + 5 + 8 + 2), LE.i32(wd, 76))
+    }
+
     /** Adds a PNG; returns its number. */
     fun picture(png: ByteArray): Int {
         pictures.add(record(0x6E0, 0xF01E, ByteArray(17) + png))

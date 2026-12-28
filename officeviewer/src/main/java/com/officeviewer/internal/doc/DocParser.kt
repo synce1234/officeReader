@@ -842,13 +842,18 @@ internal class DocParser(
         return Picture(null, w, h, shape)
     }
 
-    /** Text is not laid out around pictures: one it goes around is put in its line, so that it does not cover any. */
-    private fun floating(p: DocDrawings.Placed): WordInline? {
-        val image = p.image ?: return null
-        if (p.wrapped) return WordInline.Image(image, p.widthPt, p.heightPt)
+    /**
+     * What to show for shape [p], which is the picture of [source] when that is given. Text is not laid out around
+     * pictures: one it goes around is put in its line, so that it does not cover any.
+     */
+    private fun floating(p: DocDrawings.Placed, source: EmbeddedChart?): WordInline? {
+        val picture = Picture(p.image, p.widthPt, p.heightPt, p.shape)
+        val content = source?.let { chart(it, picture) } ?: diagram(picture) ?: picture.inline() ?: return null
+        if (p.wrapped) return content
         return WordInline.Floating(
-            image, p.widthPt, p.heightPt, p.xPt, p.yPt, p.hRelative, p.vRelative, p.hAlign, p.vAlign, p.behindText,
-        )
+            (content as? WordInline.Image)?.image, p.widthPt, p.heightPt, p.xPt, p.yPt, p.hRelative, p.vRelative, p.hAlign, p.vAlign, p.behindText,
+            (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram,
+        ).also { it.content = content }
     }
 
     // ---------------------------------------------------------------- blocks
@@ -1001,7 +1006,7 @@ internal class DocParser(
                         fieldStack.removeLastOrNull()?.let { f ->
                             val pf = f.pageField
                             if (pf != null && !f.emitted) parts.last().add(WordInline.Field(pf, runProps(i, styleRun)))
-                            // The picture of a chart floating over the text is not found: the chart is shown in its line.
+                            // A chart whose picture is not found is shown in its line.
                             f.chart?.let { if (!runProps(i, styleRun).hidden) parts.last().add(chart(it, null)) }
                         }
                         continue
@@ -1055,9 +1060,12 @@ internal class DocParser(
                         flush()
                         parts.last().add(WordInline.Text("\u00A0", rp.copy(comments = ids)))
                     }
-                    '\u0008' -> for (p in drawings.at(i)) floating(p)?.let {
+                    '\u0008' -> for (p in drawings.at(i)) {
+                        val field = fieldStack.lastOrNull { it.chart != null }
+                        val shown = floating(p, field?.chart) ?: continue
+                        field?.chart = null
                         flush()
-                        parts.last().add(it)
+                        parts.last().add(shown)
                     }
                     '\u0003', '\u0004' -> {}
                     else -> {

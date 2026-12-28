@@ -413,7 +413,7 @@ thanh sai số; màu đường là màu gần nhất trong bảng màu của t�
 
 Biểu đồ nhúng trong tệp DOC và PPT, làm bằng Microsoft Graph hoặc là trang biểu đồ của Excel, được vẽ từ số liệu của nó, đúng chỗ và đúng cỡ. Loại khác hoặc
 dữ liệu hỏng thì hiện ảnh lưu kèm, không có ảnh thì hiện khung báo. Bảng tính Excel nhúng và đối tượng hiện bằng biểu tượng vẫn hiện bằng ảnh, vì đó không phải biểu đồ.
-Biểu đồ bị cắt bớt trên slide cũng hiện bằng ảnh. Biểu đồ trong khung nổi của tệp DOC chưa hiện.
+Biểu đồ bị cắt bớt trên slide cũng hiện bằng ảnh. Biểu đồ và SmartArt đặt nổi trong tệp DOC cũng hiện như vậy, đúng chỗ của chúng.
 Khi chuyển sang DOCX hoặc PPTX, biểu đồ vẽ được từ số liệu vẫn là biểu đồ thật, cùng vị trí và cỡ, kèm sổ tính Excel để sửa số liệu trong Word hay PowerPoint. Hàng, cột
 mà biểu đồ Graph bỏ qua thì ẩn trong sổ tính đó. Biểu đồ hiện bằng ảnh, hoặc bị xoay trên slide, thì bản sao giữ ảnh. Bản sao không có thanh sai số.
 
@@ -422,11 +422,11 @@ và thanh sai số không được vẽ.
 
 ## Chưa hỗ trợ
 
-Ảnh nổi trong tệp DOC hiện đúng chỗ, kể cả trong đầu trang, chân trang và nhóm hình. Ảnh có chữ chạy quanh thì nằm trong dòng chữ, như với tệp DOCX, vì chữ
+Ảnh, biểu đồ và SmartArt nổi trong tệp DOC hiện đúng chỗ, kể cả trong đầu trang, chân trang và nhóm hình. Ảnh có chữ chạy quanh thì nằm trong dòng chữ, như với tệp DOCX, vì chữ
 chưa được dàn quanh ảnh. Hộp chữ và hình vẽ nổi trong DOC chưa hiện; ảnh chưa được xoay, lật hay cắt. Ảnh nổi trong ô của bảng lấy vị trí theo lề trang, không theo ô.
 
 Còn thiếu: biểu đồ bản đồ (hiện ảnh Office lưu sẵn trong DOCX/PPTX nếu có, không thì hiện khung
-"Chưa hiển thị được biểu đồ"), biểu đồ trong khung nổi của tệp DOC, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`; trong tệp DOC/XLS/PPT cũ thì hiện ảnh Office lưu sẵn), SmartArt trong khung nổi của tệp DOC, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
+"Chưa hiển thị được biểu đồ"), SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`; trong tệp DOC/XLS/PPT cũ thì hiện ảnh Office lưu sẵn), lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
 hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và
 định dạng số trong định dạng có điều kiện, luật kiểu Excel 2007 trở lên lưu trong tệp XLS. Với chú thích Word: đánh số lại

@@ -216,7 +216,10 @@ sealed interface WordInline {
         val behindText: Boolean,
         val chart: Chart? = null,
         val diagram: Diagram? = null,
-    ) : WordInline
+    ) : WordInline {
+        /** What floats, as it would be in the text flow; only there when read from an old file. */
+        internal var content: WordInline? = null
+    }
 }
 
 enum class FieldType { PAGE, NUM_PAGES }
