@@ -755,23 +755,15 @@ internal class PptParser(
         if (placeholder != null && skipPlaceholders) return
         val a = map(anchor(sp) ?: return)
 
-        var rot = ((own[0x0004] ?: 0) / 65536f) % 360f
-        if (rot < 0) rot += 360f
-        var x = minOf(a[0], a[2])
-        var y = minOf(a[1], a[3])
-        var w = kotlin.math.abs(a[2] - a[0])
-        var h = kotlin.math.abs(a[3] - a[1])
-        if (rot in 45f..135f || rot in 225f..315f) {
-            // The stored rectangle is the unrotated box turned by 90 degrees.
-            val cx = x + w / 2
-            val cy = y + h / 2
-            val t = w
-            w = h
-            h = t
-            x = cx - w / 2
-            y = cy - h / 2
-        }
-        val xf = Transform(x, y, w, h, rot, flags and 0x40 != 0, flags and 0x80 != 0)
+        val xf = OfficeArt.upright(
+            Transform(
+                minOf(a[0], a[2]), minOf(a[1], a[3]), kotlin.math.abs(a[2] - a[0]), kotlin.math.abs(a[3] - a[1]),
+                (own[0x0004] ?: 0) / 65536f, flags and 0x40 != 0, flags and 0x80 != 0,
+            ),
+        )
+        val rot = xf.rotation
+        val w = xf.w
+        val h = xf.h
         val plain = placeholder != null || spt == 202 || spt == 75
 
         fun crop(id: Int) = ((own[id] ?: 0) / 65536f).coerceIn(0f, 0.99f)
@@ -811,8 +803,7 @@ internal class PptParser(
 
         val text = textBody(sp, all, ctx)
         val preset = OfficeArt.preset(spt)
-        val isLine = preset == "line" || preset.startsWith("bentConnector") || preset.startsWith("curvedConnector")
-        val fill = if (isLine) null else fill(own, all, ctx.scheme, !plain)
+        val fill = if (OfficeArt.isLine(preset)) null else fill(own, all, ctx.scheme, !plain)
         val line = line(own, all, ctx.scheme, !plain)
         val blank = text == null || text.paragraphs.all { p -> p.runs.all { it.text.isBlank() } }
         if (fill == null && line == null && blank) return
@@ -854,54 +845,11 @@ internal class PptParser(
         return Theme(colors, Theme.DEFAULT.majorFont, Theme.DEFAULT.minorFont) to ColorResolver.DEFAULT_MAP
     }
 
-    private fun color(v: Int?, scheme: IntArray): Int? {
-        if (v == null) return null
-        val f = v ushr 24
-        val r = v and 0xFF
-        return when {
-            f and 0x08 != 0 -> scheme.getOrNull(r)
-            f and 0x10 != 0 -> null
-            else -> Colors.rgb(r, (v ushr 8) and 0xFF, (v ushr 16) and 0xFF)
-        }
-    }
+    private fun fill(own: Map<Int, Int>, all: Map<Int, Int>, scheme: IntArray, defaultOn: Boolean): Fill? =
+        OfficeArt.fill(own, all, if (defaultOn) defaults[0x01BF] else null, scheme, defaultOn, ::blip)
 
-    private fun fill(own: Map<Int, Int>, all: Map<Int, Int>, scheme: IntArray, defaultOn: Boolean): Fill? {
-        val bools = own[0x01BF] ?: if (defaultOn) defaults[0x01BF] else null
-        val on = if (bools != null && bools and 0x100000 != 0) bools and 0x10 != 0 else defaultOn
-        if (!on) return null
-        val c0 = color(all[0x0181], scheme) ?: scheme[4]
-        val opacity = all[0x0182]?.let { it / 65536f } ?: 1f
-        val c = if (opacity < 1f) Colors.withAlpha(c0, opacity) else c0
-        return when (all[0x0180] ?: 0) {
-            2, 3 -> all[0x0186]?.let { blip(it) }?.let { Fill.Picture(it) } ?: Fill.Solid(c)
-            4, 5, 6, 7, 8 -> {
-                val back = color(all[0x0183], scheme) ?: Colors.WHITE
-                val angle = (all[0x018B] ?: 0) / 65536f
-                val focus = all[0x018C] ?: 0
-                val stops = when (focus) {
-                    50, -50 -> listOf(0f to back, 0.5f to c, 1f to back)
-                    100, -100 -> listOf(0f to back, 1f to c)
-                    else -> listOf(0f to c, 1f to back)
-                }
-                Fill.Gradient(stops, 90f - angle, radial = (all[0x0180] ?: 0) in 5..6)
-            }
-            9 -> Fill.Solid(scheme[0])
-            else -> Fill.Solid(c)
-        }
-    }
-
-    private fun line(own: Map<Int, Int>, all: Map<Int, Int>, scheme: IntArray, defaultOn: Boolean): LineStyle? {
-        val bools = own[0x01FF] ?: if (defaultOn) defaults[0x01FF] else null
-        val on = if (bools != null && bools and 0x80000 != 0) bools and 0x8 != 0 else defaultOn
-        if (!on) return null
-        return LineStyle(
-            widthEmu = (all[0x01CB] ?: 9525).toFloat(),
-            color = color(all[0x01C0], scheme) ?: scheme[1],
-            dashed = (all[0x01CE] ?: 0) != 0,
-            headArrow = (all[0x01D0] ?: 0) != 0,
-            tailArrow = (all[0x01D1] ?: 0) != 0,
-        )
-    }
+    private fun line(own: Map<Int, Int>, all: Map<Int, Int>, scheme: IntArray, defaultOn: Boolean): LineStyle? =
+        OfficeArt.line(own, all, if (defaultOn) defaults[0x01FF] else null, scheme, defaultOn)
 
     private fun blip(index: Int): ImageData? = blipCache.getOrPut(index) {
         val at = blipRecords.getOrNull(index - 1) ?: return@getOrPut null

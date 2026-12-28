@@ -1,9 +1,17 @@
 package com.officeviewer.internal.doc
 
+import com.officeviewer.internal.Colors
 import com.officeviewer.internal.diagram.OfficeArt
+import com.officeviewer.internal.docx.DocxShapes
+import com.officeviewer.internal.docx.DrawnShape
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.model.Geometry
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.PageSetup
+import com.officeviewer.model.PictureElement
+import com.officeviewer.model.ShapeElement
+import com.officeviewer.model.Transform
+import com.officeviewer.model.VAlign
 import com.officeviewer.model.WordPlacement
 import com.officeviewer.model.WordPlacement.Wrap
 
@@ -26,6 +34,9 @@ internal class DocDrawings(
         val widthPt: Float,
         val heightPt: Float,
         val placement: WordPlacement,
+        /** Shapes to draw instead of a picture; [texts] are what they have for text, by the numbers the shapes give. */
+        val drawn: List<DrawnShape>? = null,
+        val texts: List<Int> = emptyList(),
     )
 
     private class Anchor(val shape: Int, val left: Int, val top: Int, val right: Int, val bottom: Int, val flags: Int)
@@ -45,6 +56,9 @@ internal class DocDrawings(
     /** Where the entry of each picture of the file is. */
     private val store = ArrayList<Int>()
     private val images = HashMap<Int, ImageData?>()
+
+    /** The properties shapes of the file have that do not say otherwise. */
+    private var usual: Map<Int, Int> = emptyMap()
 
     init {
         for ((at, base) in anchors) readAnchors(at, base)
@@ -67,6 +81,7 @@ internal class DocDrawings(
         if (fc < 0 || lcb < 8 || lcb > table.size - fc) return
         val end = fc + lcb
         val shared = OfficeArt.records(table, fc, end).firstOrNull() ?: return
+        usual = shared.children().firstOrNull { it.type == PROPERTIES }?.let { OfficeArt.Shape(table, shared.from, shared.end).properties() }.orEmpty()
         for (r in shared.children()) if (r.type == STORE) r.children().filter { it.type == ENTRY_OF_STORE }.forEach { store.add(it.start) }
         // A drawing for the text and one for the headers, each after a byte that says which.
         var p = shared.end + 1
@@ -97,23 +112,99 @@ internal class DocDrawings(
         val hAlign = node.shape.property(H_ALIGN)?.let { H_ALIGNS.getOrNull(it) }
         val vAlign = node.shape.property(V_ALIGN)?.let { V_ALIGNS.getOrNull(it) }
         val grouped = node.children.isNotEmpty()
+        if (!node.shape.hidden && hasShapes(node, 0)) {
+            val texts = ArrayList<Int>()
+            val drawn = ArrayList<DrawnShape>()
+            val frame = OfficeArt.upright(turned(node.shape, box))
+            draw(node, frame.copy(x = 0f, y = 0f), null, drawn, texts)
+            return listOf(Placed(node.shape, null, frame.w / EMU, frame.h / EMU, placement(node, a, Box(frame.x / EMU, frame.y / EMU, 0f, 0f), hRelative, vRelative, hAlign, vAlign), drawn, texts))
+        }
         val whole = if (grouped) aligned(box, hRelative, vRelative, hAlign, vAlign) else box
         val found = ArrayList<Pair<Node, Box>>()
         collect(node, whole, found)
         return found.map { (n, b) ->
             Placed(
                 n.shape, image(n.shape.picture), b.w, b.h,
-                WordPlacement(
-                    b.x, b.y, hRelative, vRelative, hAlign.takeUnless { grouped }, vAlign.takeUnless { grouped },
-                    behindText = a.flags and 0x4000 != 0,
-                    wrap = WRAPS.getOrNull(a.flags shr 5 and 0xF) ?: Wrap.SQUARE,
-                    wrapText = WRAP_TEXTS.getOrNull(a.flags shr 9 and 0xF) ?: "bothSides",
-                    distances = DISTANCES.map { (id, usual) -> node.shape.property(id)?.coerceIn(0, MAX_DISTANCE) ?: usual },
-                    order = n.order,
-                    outline = n.shape.wrapOutline,
-                ),
+                placement(n, a, b, hRelative, vRelative, hAlign.takeUnless { grouped }, vAlign.takeUnless { grouped }, node),
             )
         }
+    }
+
+    @Suppress("LongParameterList")
+    private fun placement(n: Node, a: Anchor, b: Box, hRelative: String, vRelative: String, hAlign: String?, vAlign: String?, whole: Node = n) = WordPlacement(
+        b.x, b.y, hRelative, vRelative, hAlign, vAlign,
+        behindText = a.flags and 0x4000 != 0,
+        wrap = WRAPS.getOrNull(a.flags shr 5 and 0xF) ?: Wrap.SQUARE,
+        wrapText = WRAP_TEXTS.getOrNull(a.flags shr 9 and 0xF) ?: "bothSides",
+        distances = DISTANCES.map { (id, usual) -> whole.shape.property(id)?.coerceIn(0, MAX_DISTANCE) ?: usual },
+        order = n.order,
+        outline = n.shape.wrapOutline,
+    )
+
+    // ---------------------------------------------------------------- shapes
+
+    /** Whether there is more to show of [n] than pictures. */
+    private fun hasShapes(n: Node, depth: Int): Boolean =
+        if (n.area != null) depth <= MAX_DEPTH && n.children.any { hasShapes(it, depth + 1) } else !n.shape.hidden && n.shape.picture == 0 && !isLeftOut(n.shape.type)
+
+    private fun isLeftOut(type: Int) = type == PICTURE_FRAME || OfficeArt.isWordArt(type)
+
+    /** [shape] at [box] in EMU, as its file says. */
+    private fun turned(shape: OfficeArt.Shape, box: Box) = Transform(box.x * EMU, box.y * EMU, box.w * EMU, box.h * EMU, shape.rotation, shape.flips.first, shape.flips.second)
+
+    /** Adds what is in [n], which is at [at], in a group that is turned or mirrored as [group] says. */
+    private fun draw(n: Node, at: Transform, group: Transform?, out: MutableList<DrawnShape>, texts: MutableList<Int>) {
+        if (n.shape.hidden) return
+        val area = n.area
+        if (area != null) {
+            val w = area[2].toFloat() - area[0]
+            val h = area[3].toFloat() - area[1]
+            if (w <= 0 || h <= 0) return
+            val inner = ArrayList<DrawnShape>()
+            for (c in n.children) {
+                val r = c.shape.groupAnchor ?: continue
+                val x = at.x + (r[0].toFloat() - area[0]) / w * at.w
+                val y = at.y + (r[1].toFloat() - area[1]) / h * at.h
+                val own = Transform(x, y, (r[2].toFloat() - r[0]) / w * at.w, (r[3].toFloat() - r[1]) / h * at.h, c.shape.rotation, c.shape.flips.first, c.shape.flips.second)
+                draw(c, OfficeArt.upright(own), at.takeIf { it.rotation != 0f || it.flipH || it.flipV }, inner, texts)
+            }
+            out.addAll(if (group == null) inner else inner.map { it.turnedWith(group) })
+            return
+        }
+        val s = n.shape
+        val drawn = shape(s, at, texts) ?: return
+        out.add(if (group == null) drawn else drawn.turnedWith(group))
+    }
+
+    private fun shape(s: OfficeArt.Shape, at: Transform, texts: MutableList<Int>): DrawnShape? {
+        if (s.picture > 0) return image(s.picture)?.let { DrawnShape(PictureElement(at, it)) }
+        if (isLeftOut(s.type)) return null
+        val own = s.properties()
+        val all = usual + own
+        val path = s.path
+        val preset = OfficeArt.preset(s.type)
+        val adjust = if (preset == "roundRect") own[0x0147]?.let { mapOf("adj" to (it / 21600f * 100000f).coerceIn(0f, 50000f)) }.orEmpty() else emptyMap()
+        val geometry = if (path != null) Geometry(paths = listOf(path)) else Geometry(preset, adjust)
+        // Of a shape of its own kind whose path is not read only the text is shown.
+        val known = path != null || s.type != 0
+        val fill = if (!known || OfficeArt.isLine(preset)) null else OfficeArt.fill(own, all, usual[0x01BF], SCHEME, true, ::image)
+        val line = if (!known) null else OfficeArt.line(own, all, usual[0x01FF], SCHEME, true)
+        val element = ShapeElement(at, geometry, fill, line, null)
+        if (s.text ushr 16 == 0) return DrawnShape(element)
+        fun inset(id: Int, usual: Float) = (all[id]?.toFloat() ?: usual) / EMU
+        val insets = listOf(inset(0x0081, 91440f), inset(0x0082, 45720f), inset(0x0083, 91440f), inset(0x0084, 45720f))
+        val anchor = when (all[0x0087] ?: 0) {
+            1, 4 -> VAlign.CENTER
+            2, 5, 7, 9 -> VAlign.BOTTOM
+            else -> VAlign.TOP
+        }
+        val turned = when (all[0x0088] ?: 0) {
+            1, 3, 5 -> 1
+            2 -> -1
+            else -> 0
+        }
+        texts.add(s.text)
+        return DrawnShape(element, DocxShapes.box(at, geometry, insets, anchor, turned), texts.size - 1)
     }
 
     /** A group is aligned as a whole: where that puts it. */
@@ -175,6 +266,12 @@ internal class DocDrawings(
         const val STORE = 0xF001
         const val ENTRY_OF_STORE = 0xF007
         const val GROUP = 0xF003
+        const val PROPERTIES = 0xF00B
+        const val PICTURE_FRAME = 75
+        const val EMU = 12700f
+
+        /** What the numbered colors are: those of the paper, the text, a shadow, a title and a fill. */
+        val SCHEME = intArrayOf(Colors.WHITE, Colors.BLACK, Colors.rgb(0x80, 0x80, 0x80), Colors.BLACK, Colors.WHITE)
 
         const val H_ALIGN = 0x038F
         const val H_RELATIVE = 0x0390

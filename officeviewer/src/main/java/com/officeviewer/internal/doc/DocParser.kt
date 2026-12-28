@@ -10,6 +10,7 @@ import com.officeviewer.internal.crypto.XorObfuscation
 import com.officeviewer.internal.diagram.OfficeArt
 import com.officeviewer.internal.diagram.SavedDiagram
 import com.officeviewer.internal.docx.DocxParser
+import com.officeviewer.internal.docx.DocxShapes
 import com.officeviewer.internal.docx.Numbering
 import com.officeviewer.internal.metafile.MetafileUtil
 import com.officeviewer.internal.ole.CompoundFile
@@ -103,9 +104,12 @@ internal class DocParser(
         drawings = DocDrawings(wd, table, fcLcb(50), listOf(fcLcb(40) to 0, fcLcb(41) to ccpText + ccp[1]), page)
         footnotes = Notes(fcLcb(2), fcLcb(3), base = ccpText, end = ccpText + ccp[1], endnote = false)
         val hddBase = ccpText + ccp[1]
-        val (header, footer) = readHeadersAndFooters(hddBase, hddBase + ccp[2])
         val atnBase = hddBase + ccp[2] + ccp[3]
         val ednBase = atnBase + ccp[4]
+        val boxBase = ednBase + ccp[5]
+        bodyBoxes = TextBoxes(fcLcb(56), fcLcb(75), boxBase, boxBase + ccp[6])
+        headerBoxes = TextBoxes(fcLcb(58), fcLcb(76), boxBase + ccp[6], boxBase + ccp[6] + ccp[7])
+        val (header, footer) = readHeadersAndFooters(hddBase, hddBase + ccp[2])
         endnotes = Notes(fcLcb(46), fcLcb(47), base = ednBase, end = ednBase + ccp[5], endnote = true)
         val comments = readComments(atnBase, atnBase + ccp[4])
         val refs = HashMap<Int, Pair<Notes, Int>>()
@@ -186,7 +190,7 @@ internal class DocParser(
             // Every non-empty PlcfHdd story ends with a guard paragraph mark (\r).
             if (to > from && text[to - 1] == '\r') to--
             if (to <= from) return emptyList()
-            val blocks = Builder(from, to, emptyMap()).build()
+            val blocks = Builder(from, to, emptyMap(), boxes = headerBoxes).build()
             return if (hasContent(blocks)) blocks else emptyList()
         }
         fun pick(vararg offsets: Int): List<WordBlock> {
@@ -200,6 +204,53 @@ internal class DocParser(
         }
         return pick(1, 4, 0) to pick(3, 5, 2)
     }
+
+    // ---------------------------------------------------------------- text boxes
+
+    /**
+     * The texts of text boxes, in the subdocument from [base] to [end]. [textPlc] says where each starts; one may run
+     * through a chain of boxes, and [breakPlc] says where in it each box starts.
+     */
+    private inner class TextBoxes(textPlc: Pair<Int, Int>, breakPlc: Pair<Int, Int>, private val base: Int, private val end: Int) {
+        private val starts = positions(textPlc, FTXBXS)
+        private val breaks = positions(breakPlc, TBKD)
+
+        /** The text each part of [breaks] is of, but the last, which is of none. */
+        private val owners = IntArray((breaks.size - 2).coerceAtLeast(0)) { LE.i16(table, breakPlc.first + breaks.size * 4 + it * TBKD) }
+        private val read = HashMap<Int, List<WordBlock>>()
+
+        private fun positions(plc: Pair<Int, Int>, size: Int): IntArray {
+            val (fc, lcb) = plc
+            if (fc < 0 || lcb < 4 + size || lcb > table.size - fc) return IntArray(0)
+            return IntArray((lcb - 4) / (4 + size) + 1) { LE.i32(table, fc + it * 4) }
+        }
+
+        /** The text of the box that says it has [id]: a text, from 1, in the high half, and which box of its chain this is in the low one. */
+        fun text(id: Int): List<WordBlock> = read.getOrPut(id) {
+            val index = (id ushr 16) - 1
+            val box = id and 0xFFFF
+            if (index !in 0 until starts.size - 1) return@getOrPut emptyList()
+            val from = starts[index]
+            val to = starts[index + 1]
+            val parts = owners.indices.filter { owners[it] == index && breaks[it] in from until to }
+            when {
+                parts.size < 2 -> if (box == 0) blocks(from, to, true) else emptyList()
+                box !in parts.indices -> emptyList()
+                else -> blocks(if (box == 0) from else breaks[parts[box]], parts.getOrNull(box + 1)?.let { breaks[it] } ?: to, box == parts.lastIndex)
+            }
+        }
+
+        private fun blocks(from: Int, to: Int, isLast: Boolean): List<WordBlock> {
+            val a = (base.toLong() + from).coerceIn(base.toLong(), end.toLong()).toInt()
+            var b = (base.toLong() + to).coerceIn(a.toLong(), end.toLong()).toInt()
+            // A paragraph mark follows the text.
+            if (isLast && b > a && text[b - 1] == '\r') b--
+            return Builder(a, b, emptyMap(), boxes = null).build()
+        }
+    }
+
+    private lateinit var bodyBoxes: TextBoxes
+    private lateinit var headerBoxes: TextBoxes
 
     /** Parsed comments (annotations) and the main-text ranges or reference CPs they attach to. */
     private class DocComments(
@@ -844,7 +895,16 @@ internal class DocParser(
     }
 
     /** What to show for shape [p], which is the picture of [source] when that is given. */
-    private fun floating(p: DocDrawings.Placed, source: EmbeddedChart?): WordInline? {
+    private fun floating(p: DocDrawings.Placed, source: EmbeddedChart?, boxes: TextBoxes): WordInline? {
+        if (p.drawn != null && source == null) {
+            val layers = DocxShapes.layers(p.drawn).ifEmpty { return null }
+            val drawing = DocxShapes.drawing(layers) { i, _ -> boxes.text(p.texts[i]) }
+            val place = p.placement
+            return WordInline.Floating(
+                null, p.widthPt, p.heightPt, place.xPt, place.yPt, place.hRelative, place.vRelative, place.hAlign, place.vAlign, place.behindText,
+                wrap = place.textWrap(), drawing = drawing, order = place.order.toLong(),
+            ).also { f -> f.content = WordInline.DrawingObject(drawing, p.widthPt, p.heightPt).also { it.placement = place } }
+        }
         val picture = Picture(p.image, p.widthPt, p.heightPt, p.shape)
         val content = source?.let { chart(it, picture) } ?: diagram(picture) ?: picture.inline() ?: return null
         val place = p.placement
@@ -857,7 +917,7 @@ internal class DocParser(
         return WordInline.Floating(
             (content as? WordInline.Image)?.image, p.widthPt, p.heightPt,
             place.xPt, place.yPt, place.hRelative, place.vRelative, place.hAlign, place.vAlign, place.behindText,
-            (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram, place.textWrap(),
+            (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram, place.textWrap(), order = place.order.toLong(),
         ).also { it.content = content }
     }
 
@@ -874,6 +934,8 @@ internal class DocParser(
         private val noteMark: String? = null,
         private val noteBack: String? = null,
         private val comments: DocComments = DocComments(),
+        /** The texts of shapes anchored in the text; null where there are no shapes, in text boxes themselves. */
+        private val boxes: TextBoxes? = bodyBoxes,
     ) {
         private val out = ArrayList<WordBlock>()
         private val fieldStack = ArrayList<Field>()
@@ -1065,9 +1127,9 @@ internal class DocParser(
                         flush()
                         parts.last().add(WordInline.Text("\u00A0", rp.copy(comments = ids)))
                     }
-                    '\u0008' -> for (p in drawings.at(i)) {
+                    '\u0008' -> if (boxes != null) for (p in drawings.at(i)) {
                         val field = fieldStack.lastOrNull { it.chart != null }
-                        val shown = floating(p, field?.chart) ?: continue
+                        val shown = floating(p, field?.chart, boxes) ?: continue
                         field?.chart = null
                         flush()
                         parts.last().add(shown)
@@ -1240,6 +1302,10 @@ internal class DocParser(
 
         /** The place of the theme among those the header tells of. */
         private const val THEME = 181
+
+        /** The sizes of what goes with each text of a text box, and with each part of one. */
+        private const val FTXBXS = 22
+        private const val TBKD = 6
 
         val ICO: List<Int?> = listOf(
             null, 0x000000, 0x0000FF, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0xFFFF00, 0xFFFFFF,

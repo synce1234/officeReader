@@ -193,7 +193,9 @@ sealed interface WordInline {
         internal var placement: WordPlacement? = null
     }
     /** Shapes and text boxes in the text flow, sized like a picture. */
-    class DrawingObject(val drawing: WordDrawing, val widthPt: Float, val heightPt: Float) : WordInline
+    class DrawingObject(val drawing: WordDrawing, val widthPt: Float, val heightPt: Float) : WordInline {
+        internal var placement: WordPlacement? = null
+    }
 
     /** Page number fields, resolved when the page is laid out. */
     class Field(val type: FieldType, val props: RunProps) : WordInline

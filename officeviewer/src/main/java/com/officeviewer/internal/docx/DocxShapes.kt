@@ -20,6 +20,8 @@ import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordShapes
 import com.officeviewer.model.WordTextBox
+import com.officeviewer.model.at
+import com.officeviewer.model.turnedWith
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -27,7 +29,19 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** A shape read, before what is in its text box: [text] is its number among the text boxes of the drawing. */
-internal class DrawnShape(val element: SlideElement, val box: WordTextBox? = null, val text: Int? = null, val textColor: Int? = null)
+internal class DrawnShape(val element: SlideElement, val box: WordTextBox? = null, val text: Int? = null, val textColor: Int? = null) {
+    /** This shape in a group that is itself turned or mirrored, as [group] says. */
+    fun turnedWith(group: Transform): DrawnShape {
+        val now = element.turnedWith(group)
+        val b = box ?: return DrawnShape(now)
+        // Where the text is goes with the shape, and so do the turns; text is not mirrored, but a vertical flip turns it over.
+        val was = element.xf
+        val turn = b.rotation - was.rotation - (if (was.flipV) 180f else 0f) + now.xf.rotation + (if (now.xf.flipV) 180f else 0f)
+        val dx = (now.xf.x + now.xf.w / 2 - was.x - was.w / 2) / DocxShapes.EMU
+        val dy = (now.xf.y + now.xf.h / 2 - was.y - was.h / 2) / DocxShapes.EMU
+        return DrawnShape(now, b.copy(xPt = b.xPt + dx, yPt = b.yPt + dy, rotation = turn), text, textColor)
+    }
+}
 
 /** What the shapes of drawings in Word documents have in common, in whatever way a file holds them. */
 internal object DocxShapes {
@@ -77,12 +91,7 @@ internal object DocxShapes {
             bottom = max(bottom, t.y + t.h / 2 + h)
         }
         val moved = elements.map { e ->
-            val at = e.xf.copy(x = e.xf.x - left, y = e.xf.y - top)
-            when (e) {
-                is ShapeElement -> ShapeElement(at, e.geometry, e.fill, e.line, null)
-                is PictureElement -> PictureElement(at, e.image, e.cropLeft, e.cropTop, e.cropRight, e.cropBottom, e.line, e.geometry)
-                else -> e
-            }
+            e.at(e.xf.copy(x = e.xf.x - left, y = e.xf.y - top))
         }
         return WordShapes(left / EMU, top / EMU, Diagram(right - left, bottom - top, moved), box)
     }

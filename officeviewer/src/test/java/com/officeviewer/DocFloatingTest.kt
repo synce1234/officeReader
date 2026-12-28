@@ -115,7 +115,7 @@ class DocFloatingTest {
         val whole = container(
             0xF003,
             group(1026, intArrayOf(0, 0, 1000, 1000)) + shape(1027, PICTURE_FRAME, 0x4104 to n, child = intArrayOf(0, 500, 500, 1000)) +
-                shape(1028, RECTANGLE, 0x0181 to 0xFF, child = intArrayOf(0, 0, 1000, 1000)) + inner,
+                shape(1028, PICTURE_FRAME, child = intArrayOf(0, 0, 1000, 1000)) + inner,
         )
         val floats = d.place(Anchor(3, 1026, 200, 400, 4200, 2400, flags(h = 1, v = 1)), whole).floats()
         assertEquals(listOf(listOf(10f, 70f, 100f, 50f), listOf(160f, 45f, 50f, 25f)), floats.map { box(it) })
@@ -137,10 +137,10 @@ class DocFloatingTest {
     }
 
     @Test
-    fun otherAndHiddenShapesAreLeftOut() {
+    fun hiddenShapesAreLeftOut() {
         val d = drawing()
         val n = d.picture(png)
-        d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, RECTANGLE, 0x0181 to 0xFF))
+        d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, RECTANGLE, 0x0181 to 0xFF, 0x03BF to 0x20002))
         d.place(Anchor(8, 1027, 0, 0, 2000, 1000, flags()), shape(1027, PICTURE_FRAME, 0x4104 to n, 0x03BF to 0x20002))
         val doc = d.read()
         assertTrue(objects(doc.blocks).isEmpty())

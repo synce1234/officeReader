@@ -42,6 +42,70 @@ internal class DocDrawing(private val base: File) {
         (if (anchor.header) headerShapes else bodyShapes).add(shape)
     }
 
+    /** The text of a text box, a paragraph of new text or characters [same] of the main text, and where in it further boxes start. */
+    private class BoxText(val new: String, val same: IntRange?, val breaks: List<Int>, val header: Boolean) {
+        val length get() = new.length + (same?.count() ?: 0)
+    }
+
+    private val texts = ArrayList<BoxText>()
+
+    /** Adds the text of a text box, or of several that [breaks] says the starts of; returns what the first of them has to say it has. */
+    fun text(new: String, header: Boolean = false, breaks: List<Int> = emptyList(), same: IntRange? = null): Int {
+        texts.add(BoxText(new, same, breaks, header))
+        return texts.count { it.header == header } shl 16
+    }
+
+    /** What is added to [wd] and [table] for the texts of text boxes, which are after all other text. */
+    private fun writeTexts(wd: ByteArray, table: ByteArray): Pair<ByteArray, ByteArray> {
+        if (texts.isEmpty()) return wd to table
+        val clx = LE.i32(wd, 154 + 33 * 8)
+        val textAt = LE.i32(table, clx + 5 + 8 + 2)
+        val before = (0 until 8).sumOf { LE.i32(wd, 76 + it * 4) }
+        val cps = arrayListOf(0, before)
+        val fcs = arrayListOf(textAt)
+        var newWd = wd
+        var newTable = table
+        val fib = ArrayList<Pair<Int, Int>>()
+        fun piece(length: Int, at: Int) {
+            cps.add(cps.last() + length)
+            fcs.add(at)
+        }
+        for (header in listOf(false, true)) {
+            val own = texts.filter { it.header == header }
+            if (own.isEmpty()) continue
+            val starts = arrayListOf(0)
+            for (t in own) {
+                if (t.same != null) piece(t.same.count(), textAt + 2 * t.same.first)
+                val s = t.new + "\r"
+                piece(s.length, newWd.size)
+                newWd += s.toByteArray(Charsets.UTF_16LE)
+                starts.add(starts.last() + t.length + 1)
+            }
+            // One that is free to be used, with a paragraph of its own.
+            piece(1, newWd.size)
+            newWd += "\r".toByteArray(Charsets.UTF_16LE)
+            val end = starts.last() + 1
+            fun add(index: Int, bytes: ByteArray) {
+                fib.add(154 + index * 8 to newTable.size)
+                fib.add(158 + index * 8 to bytes.size)
+                newTable += bytes
+            }
+            add(if (header) 58 else 56, ints(*starts.toIntArray(), end) + own.map { ints(1, 0) + shorts(0) + ByteArray(12) }.join() + ByteArray(22))
+            val parts = own.flatMapIndexed { i, t -> (listOf(0) + t.breaks).map { starts[i] + it to i } }
+            add(if (header) 76 else 75, ints(*parts.map { it.first }.toIntArray(), starts.last(), end) + parts.map { (_, i) -> shorts(i, 0, 0) }.join() + ByteArray(6))
+            fib.add(76 + 4 * (if (header) 7 else 6) to end)
+        }
+        val n = fcs.size
+        val plc = ints(*cps.toIntArray()) + fcs.map { shorts(0) + ints(it) + shorts(0) }.join()
+        fib.add(154 + 33 * 8 to newTable.size)
+        fib.add(158 + 33 * 8 to plc.size + 5)
+        check(plc.size == 4 + 12 * n)
+        newTable += byteArrayOf(2) + ints(plc.size) + plc
+        val out = newWd.copyOf()
+        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).let { b -> for ((at, v) in fib) b.putInt(at, v) }
+        return out to newTable
+    }
+
     fun write(target: File, extra: List<CompoundFileWriter.Node> = emptyList()): File {
         val cf = CompoundFile(base.readBytes())
         var wd = cf.stream("WordDocument")!!
@@ -75,7 +139,8 @@ internal class DocDrawing(private val base: File) {
         // The numbers of the first part of the file were written to the array it was before pictures were added.
         out.array().copyInto(wd, 0, 0, minOf(out.capacity(), wd.size))
         val same = cf.root!!.nodes().filter { n -> n.name != "WordDocument" && n.name != name && extra.none { it.name == n.name } }
-        CompoundFileWriter.write(target, same + extra + Stream("WordDocument", wd) + Stream(name, table))
+        val (allWd, allTable) = writeTexts(wd, table)
+        CompoundFileWriter.write(target, same + extra + Stream("WordDocument", allWd) + Stream(name, allTable))
         return target
     }
 
@@ -86,9 +151,9 @@ internal class DocDrawing(private val base: File) {
         /** Flags of an anchor. Relative to 0 margin, 1 page, 2 column or paragraph; [wrap] 3 for none, 2 for a square. */
         fun flags(h: Int = 2, v: Int = 2, wrap: Int = 3, behind: Boolean = false) = (h shl 1) or (v shl 3) or (wrap shl 5) or (if (behind) 0x4000 else 0)
 
-        fun shape(id: Int, type: Int, vararg properties: Pair<Int, Int>, child: IntArray? = null, complex: ByteArray = ByteArray(0)): ByteArray = container(
+        fun shape(id: Int, type: Int, vararg properties: Pair<Int, Int>, child: IntArray? = null, complex: ByteArray = ByteArray(0), flags: Int = 0xA00): ByteArray = container(
             0xF004,
-            record(type, 0xF00A, ints(id, 0xA00), version = 2) +
+            record(type, 0xF00A, ints(id, flags), version = 2) +
                 record(properties.size, 0xF00B, properties.toList().map { (p, v) -> shorts(p) + ints(v) }.join() + complex, version = 3) +
                 (child?.let { record(0, 0xF00F, ints(*it)) } ?: ByteArray(0)),
         )

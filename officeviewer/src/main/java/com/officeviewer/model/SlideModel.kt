@@ -58,6 +58,17 @@ sealed interface SlideElement {
     val xf: Transform
 }
 
+/** This element of a group that is itself turned or mirrored, as [group] says. */
+internal fun SlideElement.turnedWith(group: Transform): SlideElement =
+    if (group.rotation == 0f && !group.flipH && !group.flipV) this else at(xf.turnedWith(group))
+
+/** This shape or picture at [place]; what has a place of its own stays. */
+internal fun SlideElement.at(place: Transform): SlideElement = when (this) {
+    is ShapeElement -> ShapeElement(place, geometry, fill, line, text)
+    is PictureElement -> PictureElement(place, image, cropLeft, cropTop, cropRight, cropBottom, line, geometry)
+    is TableElement, is ChartElement -> this
+}
+
 class ShapeElement(
     override val xf: Transform,
     val geometry: Geometry,

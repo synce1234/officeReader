@@ -41,6 +41,7 @@ import com.officeviewer.model.TextParagraph
 import com.officeviewer.model.TextRun
 import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
+import com.officeviewer.model.turnedWith
 
 /** Parses PresentationML (PPTX), resolving placeholders and text styles through layout and master. */
 internal class PptxParser(
@@ -325,17 +326,6 @@ internal class PptxParser(
                 out.addAll(if (group == null) inner else inner.map { WordShape(it.element.turnedWith(group), it.source) })
             }
             "wpc" -> for (c in e.children) wordShape(c, part, ctx, xf, null, out)
-        }
-    }
-
-    /** This element of a group that is itself turned or mirrored, as [group] says. */
-    private fun SlideElement.turnedWith(group: Transform): SlideElement {
-        if (group.rotation == 0f && !group.flipH && !group.flipV) return this
-        val moved = xf.turnedWith(group)
-        return when (this) {
-            is ShapeElement -> ShapeElement(moved, geometry, fill, line, text)
-            is PictureElement -> PictureElement(moved, image, cropLeft, cropTop, cropRight, cropBottom, line, geometry)
-            is TableElement, is ChartElement -> this
         }
     }
 
