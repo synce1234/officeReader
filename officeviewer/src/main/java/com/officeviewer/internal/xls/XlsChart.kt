@@ -273,6 +273,7 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
                     0 -> sb.append("<c:splitType val=\"pos\"/><c:splitPos val=\"${LE.i16(d, 4)}\"/>")
                     1 -> LE.f64(d, 12).takeIf { it.isFinite() }?.let { sb.append("<c:splitType val=\"val\"/><c:splitPos val=\"$it\"/>") }
                     2 -> sb.append("<c:splitType val=\"percent\"/><c:splitPos val=\"${LE.i16(d, 6)}\"/>")
+                    3 -> g.first(BOP_POP_CUSTOM)?.let { sb.append("<c:splitType val=\"cust\"/><c:custSplit>${customSplit(it.body)}</c:custSplit>") }
                 }
                 sb.append("<c:secondPieSize val=\"${LE.i16(d, 8).coerceIn(5, 200)}\"/>")
                 groupLines(g, 2)?.let { sb.append("<c:serLines>$it</c:serLines>") }
@@ -330,6 +331,8 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
             if (style.pie && p.explosion > 0) sb.append("<c:explosion val=\"${p.explosion}\"/>")
             sb.append(paint(p, n, true)).append("</c:dPt>")
         }
+        // The slice that stands for the second plot comes after the last point.
+        if (style.name == "ofPie" && style.varied && values.size !in points) sb.append("<c:dPt><c:idx val=\"${values.size}\"/>${paint(look, values.size, true)}</c:dPt>")
         sb.append(labels(s, look, points, style, texts))
         if (!style.pie && style.name != "radar") for (t in all) {
             val trend = t.record.first(SER_AUX_TREND) ?: continue
@@ -352,6 +355,15 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
             1 -> if (round) "cone" else "pyramid"
             else -> if (round) "coneToMax" else "pyramidToMax"
         }
+    }
+
+    /** The points in the second plot: a bit for each, the first in the highest place, and one more at the end. */
+    private fun customSplit(d: ByteArray): String {
+        val bits = (d.size - 2) * 8
+        val points = LE.u16(d, 0) - 1
+        val unused = bits - points - 1
+        if (unused < 0) return ""
+        return (0 until points).filter { i -> LE.u8(d, 2 + (unused + i) / 8) shr (7 - (unused + i) % 8) and 1 != 0 }.joinToString("") { "<c:secondPiePt val=\"$it\"/>" }
     }
 
     /** Each side of the error bars of a series is a series of its own in [parts]. */
@@ -913,6 +925,7 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
         private const val SER_FMT = 0x105D
         private const val BAR_SHAPE = 0x105F
         private const val BOP_POP = 0x1061
+        private const val BOP_POP_CUSTOM = 0x1067
         private const val AXC_EXT = 0x1062
         private const val DATA_TABLE = 0x1063
         private const val SI_INDEX = 0x1065

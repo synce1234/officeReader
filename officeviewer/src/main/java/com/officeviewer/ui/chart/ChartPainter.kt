@@ -41,6 +41,7 @@ import com.officeviewer.model.ChartNode
 import com.officeviewer.model.ChartPlot
 import com.officeviewer.model.ChartSeries
 import com.officeviewer.model.ChartTrendline
+import com.officeviewer.model.SecondPlot
 import com.officeviewer.model.TrendlineType
 import com.officeviewer.model.ChartType
 import com.officeviewer.model.ChartView3D
@@ -98,6 +99,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             when {
                 drawable.isEmpty() -> drawUnsupported(area, chart)
                 surface != null -> drawSurface(surface, area, px)
+                pie?.second != null -> drawPieOfPie(chart, pie, pie.second, area)
                 pie != null -> drawPie(chart, pie, area)
                 radars.isNotEmpty() -> drawRadar(chart, radars, area, px)
                 drawable[0].type == ChartType.FUNNEL -> drawFunnel(chart, drawable[0], area)
@@ -289,12 +291,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 drawPath(path, Color(s.pointColors?.getOrNull(i) ?: s.color))
                 drawPath(path, sep, style = Stroke(0.75f, join = StrokeJoin.Round))
                 s.labels?.takeIf { it.showValue || it.showPercent || it.showCategory }?.let { lb ->
-                    val parts = listOfNotNull(
-                        plot.categories.getOrNull(i)?.takeIf { lb.showCategory },
-                        if (lb.showValue) format(s.values[i] ?: 0.0, lb.formatCode ?: s.formatCode) else null,
-                        if (lb.showPercent) format(values[i] / total, "0%") else null,
-                    )
-                    val l = text(parts.joinToString(", "), chart.textSizePt, LABEL_DARK)
+                    val l = sliceLabel(chart, s, lb, plot.categories.getOrNull(i), s.values[i] ?: 0.0, total)
                     val mid = Math.toRadians((start + sweep / 2).toDouble())
                     val rr = if (doughnut) (rIn + rOut) / 2 else rOut * 0.65f
                     val lx = center.x + (rr * cos(mid)).toFloat()
@@ -303,6 +300,77 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 }
                 start += sweep
             }
+        }
+    }
+
+    private fun sliceLabel(chart: Chart, s: ChartSeries, lb: DataLabels, name: String?, value: Double, total: Double): TextLayoutResult {
+        val parts = listOfNotNull(
+            name.takeIf { lb.showCategory },
+            if (lb.showValue) format(value, lb.formatCode ?: s.formatCode) else null,
+            if (lb.showPercent) format(value / total, "0%") else null,
+        )
+        return text(parts.joinToString(", "), chart.textSizePt, lb.color ?: LABEL_DARK)
+    }
+
+    /** The pie at the left, with the slice for the rest facing the second plot at the right. */
+    private fun DrawScope.drawPieOfPie(chart: Chart, plot: ChartPlot, second: SecondPlot, area: Rect) {
+        class Slice(val index: Int, val value: Double, val name: String?, val color: Int)
+
+        val s = plot.series.first()
+        val all = s.values.mapIndexed { i, v -> Slice(i, v?.takeIf { it > 0 } ?: 0.0, plot.categories.getOrNull(i), s.pointColors?.getOrNull(i) ?: s.color) }
+        val total = all.sumOf { it.value }
+        if (total <= 0) return
+        val (apart, own) = all.filter { it.value > 0 }.partition { it.index in second.points }
+        val rest = Slice(all.size, apart.sumOf { it.value }, strings.chartOther, second.restColor)
+
+        // Everything in widths of the pie's radius first.
+        val size = second.sizePct / 100f
+        val secondW = if (second.bar) size else size * 2
+        val gap = second.gapWidthPct / 200f * (2 + secondW) / 2
+        val r = min(area.width / (2 + gap + secondW), area.height / 2 / max(1f, size)) * 0.95f
+        val left = area.center.x - r * (2 + gap + secondW) / 2
+        val center = Offset(left + r, area.center.y)
+        val from = left + r * (2 + gap)
+        val sep = Color(chart.background ?: Chart.WHITE)
+        val lb = s.labels?.takeIf { it.showValue || it.showPercent || it.showCategory }
+        fun label(slice: Slice, at: Offset) {
+            if (lb == null || slice.index in lb.hidden) return
+            val l = sliceLabel(chart, s, lb, slice.name, slice.value, total)
+            drawLayout(l, at.x - width(l) / 2, at.y - height(l) / 2)
+        }
+        fun pie(slices: List<Slice>, c: Offset, radius: Float, first: Float) {
+            val sum = slices.sumOf { it.value }
+            var start = first
+            for (slice in slices) {
+                val sweep = (slice.value / sum * 360).toFloat()
+                val path = sector(c, 0f, radius, start, sweep)
+                drawPath(path, Color(slice.color))
+                drawPath(path, sep, style = Stroke(0.75f, join = StrokeJoin.Round))
+                val mid = Math.toRadians((start + sweep / 2).toDouble())
+                val away = if (slices.size == 1) 0f else radius * 0.65f
+                label(slice, Offset(c.x + (away * cos(mid)).toFloat(), c.y + (away * sin(mid)).toFloat()))
+                start += sweep
+            }
+        }
+        val half = (rest.value / total * 180).toFloat()
+        second.lineColor?.let { color ->
+            // From the corners of the slice, or from the top and bottom of the pie when it is more than half.
+            val a = Math.toRadians(min(half, 90f).toDouble())
+            val x = center.x + (r * cos(a)).toFloat()
+            val y = (r * sin(a)).toFloat()
+            val to = if (second.bar) from else from + r * size
+            for (side in listOf(-1, 1)) drawLine(Color(color), Offset(x, center.y + side * y), Offset(to, center.y + side * r * size), second.lineWidthPt)
+        }
+        pie(own + rest, center, r, half)
+        if (!second.bar) return pie(apart, Offset(from + r * size, center.y), r * size, -90f)
+        var top = center.y - r * size
+        for (slice in apart) {
+            val h = (slice.value / rest.value * r * size * 2).toFloat()
+            val box = Rect(from, top, from + r * secondW, top + h)
+            drawRect(Color(slice.color), box.topLeft, box.size)
+            drawRect(sep, box.topLeft, box.size, style = Stroke(0.75f))
+            label(slice, box.center)
+            top += h
         }
     }
 
@@ -593,7 +661,9 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
         /** Points of trendline [t] with values from start to end, close enough to look curved. */
         fun curve(t: ChartTrendline, logX: Boolean): List<Pair<Double, Double>> {
-            if (t.type == TrendlineType.LINEAR) return listOf(t.from, t.to).map { it to t.valueAt(it) }
+            // On a logarithmic axis even a line is curved.
+            val straight = catAx?.logBase == null && primaryValAx?.logBase == null && secValAx?.logBase == null
+            if (t.type == TrendlineType.LINEAR && straight) return listOf(t.from, t.to).map { it to t.valueAt(it) }
             if (t.type == TrendlineType.MOVING_AVERAGE) return emptyList()
             val byPowers = logX && t.from > 0
             return List(CURVE_STEPS + 1) { i ->

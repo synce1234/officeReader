@@ -417,7 +417,10 @@ Biểu đồ bị cắt bớt trên slide cũng hiện bằng ảnh. Biểu đ�
 Khi chuyển sang DOCX hoặc PPTX, biểu đồ vẽ được từ số liệu vẫn là biểu đồ thật, cùng vị trí và cỡ, kèm sổ tính Excel để sửa số liệu trong Word hay PowerPoint. Hàng, cột
 mà biểu đồ Graph bỏ qua thì ẩn trong sổ tính đó. Biểu đồ hiện bằng ảnh, hoặc bị xoay trên slide, thì bản sao giữ ảnh.
 
-Trục logarit vẽ theo lũy thừa của cơ số ghi trong tệp. Biểu đồ 3-D (trừ bề mặt) vẽ phẳng, "bánh có cột" vẽ như biểu đồ tròn thường.
+Trục logarit vẽ theo lũy thừa của cơ số ghi trong tệp. Biểu đồ 3-D (trừ bề mặt) vẽ phẳng.
+
+Biểu đồ pie-of-pie và bar-of-pie có phần phụ bên cạnh, tách lát theo vị trí, giá trị, phần trăm hoặc tùy chỉnh như trong tệp. Khi tệp để tự động thì
+khoảng một phần ba số điểm cuối nằm ở phần phụ; Excel không công bố cách nó tự chọn, nên có thể lệch một lát.
 
 Đường xu hướng có đủ sáu kiểu (tuyến tính, mũ, logarit, đa thức, lũy thừa, trung bình trượt), kể cả hệ số chặn cố định, phần kéo dài, phương trình và R².
 Biểu đồ cộng dồn và biểu đồ 3-D không vẽ đường này. Đường mà số liệu không cho phép, như kiểu mũ với số âm, thì bỏ, biểu đồ vẫn hiện.

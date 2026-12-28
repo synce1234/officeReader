@@ -57,6 +57,8 @@ class ChartPlot(
     val holeSizePct: Float = 50f,
     /** Degrees clockwise from 12 o'clock where the first pie slice starts. */
     val firstSliceAngle: Float = 0f,
+    /** For [ChartType.PIE]: the plot beside the pie that shows some of its slices, in pie-of-pie and bar-of-pie charts. */
+    val second: SecondPlot? = null,
     /** For [ChartType.RADAR]: the series are filled shapes instead of lines. */
     val filled: Boolean = false,
     /** For [ChartType.BUBBLE]: percent of the usual size, where the largest bubble is a quarter of the plot area. */
@@ -179,6 +181,23 @@ class ChartErrorBars(
     val lineWidthPt: Float = 0.75f,
     /** Lengths of dashes and gaps in widths of the line; empty for a solid one. */
     val dashes: List<Float> = emptyList(),
+)
+
+/** The smaller plot of a pie-of-pie or bar-of-pie chart; in the pie one slice stands for all that it shows. */
+class SecondPlot(
+    /** A stacked column instead of a pie. */
+    val bar: Boolean,
+    /** Indexes of the points shown here. */
+    val points: Set<Int>,
+    /** Of the size of the pie. */
+    val sizePct: Float = 75f,
+    /** Of half the average width of both. */
+    val gapWidthPct: Float = 100f,
+    /** Color of the slice that stands for [points]. */
+    val restColor: Int,
+    /** Color of the lines from that slice to this plot; null for none. */
+    val lineColor: Int? = null,
+    val lineWidthPt: Float = 0.75f,
 )
 
 enum class TrendlineType { LINEAR, EXPONENTIAL, LOGARITHMIC, POLYNOMIAL, POWER, MOVING_AVERAGE }

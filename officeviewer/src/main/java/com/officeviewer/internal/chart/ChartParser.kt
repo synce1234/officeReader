@@ -18,6 +18,7 @@ import com.officeviewer.model.ChartView3D
 import com.officeviewer.model.DataLabels
 import com.officeviewer.model.LabelPosition
 import com.officeviewer.model.LegendPosition
+import com.officeviewer.model.SecondPlot
 import com.officeviewer.model.TrendlineType
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -194,6 +195,7 @@ internal class ChartParser(
             grouping = grouping,
             gapWidthPct = e.child("gapWidth")?.floatAttr("val") ?: 150f,
             overlapPct = e.child("overlap")?.floatAttr("val") ?: if (grouping == ChartGrouping.CLUSTERED) 0f else 100f,
+            second = if (e.name == "ofPieChart") secondPlot(e, series.firstOrNull()?.values.orEmpty(), varyColors) else null,
             holeSizePct = e.child("holeSize")?.floatAttr("val") ?: 50f,
             firstSliceAngle = e.child("firstSliceAng")?.floatAttr("val") ?: 0f,
             filled = filled,
@@ -232,6 +234,37 @@ internal class ChartParser(
             fieldOfView = (value("perspective") ?: if (fromAbove) 0f else 30f).coerceIn(0f, 240f) / 2,
             heightPct = value("hPercent")?.coerceIn(5f, 500f),
             depthPct = (value("depthPercent") ?: 100f).coerceIn(20f, 2000f),
+        )
+    }
+
+    /** The second plot of c:ofPieChart, for a series of [values]; null when nothing goes there. */
+    private fun secondPlot(e: XElement, values: List<Double?>, varyColors: Boolean): SecondPlot? {
+        val n = values.size
+        val total = values.sumOf { v -> v?.takeIf { it > 0 } ?: 0.0 }
+        val at = e.child("splitPos")?.attr("val")?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        fun last(count: Int) = (n - count.coerceIn(0, (n - 1).coerceAtLeast(0)) until n).toSet()
+        val type = e.child("splitType")?.attr("val")
+        val points = when {
+            type == "cust" -> e.child("custSplit")?.children("secondPiePt").orEmpty().mapNotNull { it.intAttr("val") }.filter { it in 0 until n }.toSet()
+            type == "pos" && at != null -> last(at.toInt())
+            type == "val" && at != null -> values.indices.filter { i -> values[i]?.let { it < at } == true }.toSet()
+            type == "percent" && at != null -> values.indices.filter { i -> values[i]?.let { it * 100 / total < at } == true }.toSet()
+            // Excel does not say how many it takes by itself: about the last third.
+            else -> last((n + 2) / 3)
+        }
+        if (points.none { (values[it] ?: 0.0) > 0 }) return null
+        val series = e.child("ser")
+        val own = series?.children("dPt")?.firstOrNull { it.child("idx")?.intAttr("val") == n }
+        val plain = if (varyColors) defaultColor(n) else fillOf(series?.child("spPr"), defaultColor(0)) ?: defaultColor(0)
+        val lines = e.child("serLines")?.child("spPr")
+        return SecondPlot(
+            bar = e.child("ofPieType")?.attr("val") == "bar",
+            points = points,
+            sizePct = (e.child("secondPieSize")?.floatAttr("val") ?: 75f).coerceIn(5f, 200f),
+            gapWidthPct = (e.child("gapWidth")?.floatAttr("val") ?: 100f).coerceIn(0f, 500f),
+            restColor = fillOf(own?.child("spPr"), plain) ?: plain,
+            lineColor = if (e.child("serLines") == null) null else lineOf(lines, Chart.TEXT_GRAY),
+            lineWidthPt = lines?.child("ln")?.floatAttr("w")?.let { it / EMU_PER_PT } ?: 0.75f,
         )
     }
 

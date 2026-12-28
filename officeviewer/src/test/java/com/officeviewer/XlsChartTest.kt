@@ -216,7 +216,7 @@ class XlsChartTest {
         )
         val GROUP = names(
             "barDir ofPieType scatterStyle radarStyle wireframe grouping varyColors ser dLbls dropLines hiLowLines upDownBars marker gapWidth overlap gapDepth " +
-                "splitType splitPos secondPieSize serLines firstSliceAng holeSize bubbleScale showNegBubbles sizeRepresents axId",
+                "splitType splitPos custSplit secondPieSize serLines firstSliceAng holeSize bubbleScale showNegBubbles sizeRepresents axId",
         )
         val ORDER = mapOf(
             "chartSpace" to names("date1904 roundedCorners chart spPr txPr"),

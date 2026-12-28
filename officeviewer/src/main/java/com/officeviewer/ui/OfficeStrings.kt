@@ -165,6 +165,9 @@ open class OfficeStrings {
     open val chartDecrease: String get() = "Decrease"
     open val chartTotal: String get() = "Total"
 
+    /** Label of the slice that stands for all of the second plot, in pie-of-pie and bar-of-pie charts. */
+    open val chartOther: String get() = "Other"
+
     /** Name of a trendline of [series] in the legend; [period] is how many points a moving average is of. */
     open fun trendlineName(type: TrendlineType, period: Int, series: String): String = when (type) {
         TrendlineType.LINEAR -> "Linear ($series)"
@@ -456,6 +459,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val chartIncrease get() = "Tăng"
     override val chartDecrease get() = "Giảm"
     override val chartTotal get() = "Tổng"
+    override val chartOther get() = "Khác"
     override fun trendlineName(type: TrendlineType, period: Int, series: String) = when (type) {
         TrendlineType.LINEAR -> "Tuyến tính ($series)"
         TrendlineType.EXPONENTIAL -> "Hàm mũ ($series)"
