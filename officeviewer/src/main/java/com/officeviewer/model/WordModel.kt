@@ -220,15 +220,41 @@ sealed interface WordInline {
         val behindText: Boolean,
         val chart: Chart? = null,
         val diagram: Diagram? = null,
+        /** How text goes around it; null when it does not, but runs over or under it. */
+        val wrap: TextWrap? = null,
     ) : WordInline {
         /** What floats, as it would be in the text flow, with its placement; only there when read from an old file. */
         internal var content: WordInline? = null
     }
 }
 
+/** How text goes around an object, and how far it stays away from it on each side. */
+data class TextWrap(
+    val kind: Kind,
+    val sides: Sides = Sides.BOTH,
+    val leftPt: Float = 0f,
+    val topPt: Float = 0f,
+    val rightPt: Float = 0f,
+    val bottomPt: Float = 0f,
+) {
+    enum class Kind { SQUARE, TOP_AND_BOTTOM }
+
+    /** The sides that text is on; [LARGEST] is the one with more room. */
+    enum class Sides { BOTH, LEFT, RIGHT, LARGEST }
+
+    companion object {
+        /** By the name that DOCX files have for them. */
+        internal fun sides(name: String?): Sides = when (name) {
+            "left" -> Sides.LEFT
+            "right" -> Sides.RIGHT
+            "largest" -> Sides.LARGEST
+            else -> Sides.BOTH
+        }
+    }
+}
+
 /**
- * Where a copy of an old file puts something that is not in a line there, even if it is shown in one because text goes
- * around it. The rest as in [WordInline.Floating].
+ * Where a copy of an old file puts something that is not in a line there. The rest as in [WordInline.Floating].
  */
 internal class WordPlacement(
     val xPt: Float,
@@ -247,6 +273,12 @@ internal class WordPlacement(
     val order: Int,
 ) {
     enum class Wrap { NONE, TOP_AND_BOTTOM, SQUARE, TIGHT, THROUGH }
+
+    fun textWrap(): TextWrap? {
+        if (wrap == Wrap.NONE) return null
+        val (left, top, right, bottom) = distances.map { it / 12700f }
+        return TextWrap(if (wrap == Wrap.TOP_AND_BOTTOM) TextWrap.Kind.TOP_AND_BOTTOM else TextWrap.Kind.SQUARE, TextWrap.sides(wrapText), left, top, right, bottom)
+    }
 }
 
 enum class FieldType { PAGE, NUM_PAGES }

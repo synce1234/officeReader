@@ -843,10 +843,7 @@ internal class DocParser(
         return Picture(null, w, h, shape)
     }
 
-    /**
-     * What to show for shape [p], which is the picture of [source] when that is given. Text is not laid out around
-     * pictures: one it goes around is put in its line, so that it does not cover any.
-     */
+    /** What to show for shape [p], which is the picture of [source] when that is given. */
     private fun floating(p: DocDrawings.Placed, source: EmbeddedChart?): WordInline? {
         val picture = Picture(p.image, p.widthPt, p.heightPt, p.shape)
         val content = source?.let { chart(it, picture) } ?: diagram(picture) ?: picture.inline() ?: return null
@@ -857,11 +854,10 @@ internal class DocParser(
             is WordInline.DiagramObject -> content.placement = place
             else -> Unit
         }
-        if (place.wrap != WordPlacement.Wrap.NONE) return content
         return WordInline.Floating(
             (content as? WordInline.Image)?.image, p.widthPt, p.heightPt,
             place.xPt, place.yPt, place.hRelative, place.vRelative, place.hAlign, place.vAlign, place.behindText,
-            (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram,
+            (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram, place.textWrap(),
         ).also { it.content = content }
     }
 

@@ -1,0 +1,140 @@
+package com.officeviewer.ui.word
+
+import com.officeviewer.model.TextWrap
+import kotlin.math.max
+import kotlin.math.min
+
+/** From [left] to [right], in points. */
+internal data class Span(val left: Float, val right: Float) {
+    val width get() = right - left
+}
+
+/** An area text stays out of: that of an object, with the distance text keeps from it. In points, on a page or in a cell. */
+internal data class Zone(val left: Float, val top: Float, val right: Float, val bottom: Float, val kind: TextWrap.Kind, val sides: TextWrap.Sides) {
+    fun moved(dx: Float, dy: Float) = copy(left = left + dx, top = top + dy, right = right + dx, bottom = bottom + dy)
+
+    fun crosses(top: Float, bottom: Float) = this.top < bottom - EPS && this.bottom > top + EPS
+
+    /** Whether it is over any of a column from [left] to [right]. */
+    fun over(left: Float, right: Float) = this.left < right - EPS && this.right > left + EPS
+
+    companion object {
+        const val EPS = 0.05f
+
+        /** Word leaves room narrower than an inch empty. */
+        private const val LEAST = 72f
+
+        /** The zone around an object at ([x], [y]). */
+        fun around(x: Float, y: Float, w: Float, h: Float, wrap: TextWrap) =
+            Zone(x - wrap.leftPt, y - wrap.topPt, x + w + wrap.rightPt, y + h + wrap.bottomPt, wrap.kind, wrap.sides)
+
+        /** Where in a column from [left] to [right] there is room for a line from [top] to [bottom]. */
+        fun room(zones: List<Zone>, left: Float, right: Float, top: Float, bottom: Float): List<Span> {
+            var free = listOf(Span(left, right))
+            var cut = false
+            for (z in zones) {
+                if (!z.crosses(top, bottom) || !z.over(left, right)) continue
+                if (z.kind == TextWrap.Kind.TOP_AND_BOTTOM) return emptyList()
+                cut = true
+                val before = z.left - left
+                val after = right - z.right
+                val useBefore = z.sides == TextWrap.Sides.BOTH || z.sides == TextWrap.Sides.LEFT || (z.sides == TextWrap.Sides.LARGEST && before >= after)
+                val useAfter = z.sides == TextWrap.Sides.BOTH || z.sides == TextWrap.Sides.RIGHT || (z.sides == TextWrap.Sides.LARGEST && before < after)
+                free = free.flatMap { s ->
+                    listOfNotNull(
+                        Span(s.left, min(s.right, z.left)).takeIf { useBefore && it.width > 0 },
+                        Span(max(s.left, z.right), s.right).takeIf { useAfter && it.width > 0 },
+                    )
+                }
+            }
+            return if (cut) free.filter { it.width >= LEAST } else free
+        }
+    }
+}
+
+/** Says where the lines of a paragraph have room, one after the other. */
+internal interface LineRoom {
+    /**
+     * Where line [line] can have text when it is [height] points high, from the left edge of the text; null when it and all
+     * after it have the full width. It is asked again for the same line when that turns out to be higher.
+     */
+    fun spans(line: Int, height: Float): List<Span>?
+
+    /** Whether [line], the last one asked for, had to go down past an object. */
+    fun isMovedDown(line: Int): Boolean
+}
+
+/**
+ * The lines of a paragraph [width] points wide with its left edge at [left], that go around objects. Those placed on one
+ * page stay as they are when the rest is laid out on the next.
+ */
+internal class LinesAround(private val left: Float, private val width: Float) : LineRoom {
+    /** What each line was given; null for one with the full width. */
+    private val given = ArrayList<List<Span>?>()
+    private val tops = ArrayList<Float>()
+    private val heights = ArrayList<Float>()
+
+    /** The room left above each line because there was none beside an object. */
+    private val gaps = ArrayList<Float>()
+    private var from = 0
+    private var y = 0f
+    private var zones = emptyList<Zone>()
+
+    /** Lines from this one on have the full width. */
+    var rest = 0
+        private set
+
+    /** Lays out from line [line] on, which is at [y] of a page or cell with [zones]. */
+    fun begin(line: Int, y: Float, zones: List<Zone>) {
+        for (list in listOf(given, tops, heights, gaps)) while (list.size > line) list.removeAt(list.size - 1)
+        while (given.size < line) {
+            given.add(null)
+            tops.add(0f)
+            heights.add(0f)
+            gaps.add(0f)
+        }
+        from = line
+        this.y = y
+        this.zones = zones
+        rest = line
+    }
+
+    override fun spans(line: Int, height: Float): List<Span>? {
+        if (line < from) return given[line] ?: listOf(Span(0f, width))
+        for (list in listOf(given, tops, heights, gaps)) while (list.size > line) list.removeAt(list.size - 1)
+        val start = if (line == from) y else tops[line - 1] + heights[line - 1]
+        var top = start
+        var room: List<Span>? = null
+        while (true) {
+            if (zones.none { it.bottom > top + Zone.EPS }) break
+            val free = Zone.room(zones, left, left + width, top, top + height)
+            if (free.isNotEmpty()) {
+                room = free.map { Span(it.left - left, it.right - left) }
+                break
+            }
+            top = zones.filter { it.crosses(top, top + height) }.minOf { it.bottom }
+        }
+        // A line moved down is told apart from those after it, even with the full width.
+        if (room == null && top > start + 0.5f) room = listOf(Span(0f, width))
+        given.add(room)
+        tops.add(top)
+        heights.add(height)
+        gaps.add(top - start)
+        rest = if (room == null) line else line + 1
+        return room
+    }
+
+    override fun isMovedDown(line: Int) = gaps.getOrElse(line) { 0f } > 0.5f
+
+    /** Where each line of [m] is, counted like the place [begin] was given; those before that line are at 0. */
+    fun places(m: Para): FloatArray {
+        val out = FloatArray(m.lineCount)
+        var at = y
+        for (i in from until m.lineCount) {
+            at += gaps.getOrElse(i) { 0f }
+            out[i] = at
+            at += m.lineBottom(i) - m.lineTop(i)
+        }
+        return out
+    }
+}

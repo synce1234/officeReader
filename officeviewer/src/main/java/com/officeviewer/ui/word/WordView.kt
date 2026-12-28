@@ -600,8 +600,8 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
         is TextOp -> {
             // Clip only where a paragraph was split across pages, so tall accents are never cut.
             val full = op.layout.size.height / U
-            val top = if (op.clipTop > 0.01f) op.y + op.clipTop else -page.heightPt
-            val bottom = if (op.clipBottom < full - 0.01f) op.y + op.clipBottom else page.heightPt * 2
+            val top = if (op.clipTop > 0.01f) op.y + op.clipTop - op.spareAbove else -page.heightPt
+            val bottom = if (op.clipBottom < full - 0.01f) op.y + op.clipBottom + op.spareBelow else page.heightPt * 2
             clipRect(-page.widthPt, top, page.widthPt * 2, bottom) {
                 translate(op.x, op.y) {
                     scale(1f / U, 1f / U, pivot = Offset.Zero) {

@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
@@ -128,6 +129,9 @@ internal data class TextOp(
     val repeated: Boolean = false,
     /** The paragraph of the file these lines are of; see [WordParagraph.source]. */
     val source: Int? = null,
+    /** Empty room of the layout above and below the band, in points, for marks that stick out of its lines. */
+    val spareAbove: Float = 0f,
+    val spareBelow: Float = 0f,
 ) : PageOp {
     override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy)
 }
@@ -166,8 +170,17 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
 
     private class Floating(val f: WordInline.Floating, val paraTop: Float)
 
-    /** Laid-out blocks; [notes] are the footnotes they refer to. */
-    private class Stack(val ops: List<PageOp>, val floats: List<Floating>, val height: Float, val notes: List<Int> = emptyList())
+    /** Laid-out blocks; [notes] are the footnotes they refer to, and [zones] is what text goes around in them. */
+    private class Stack(val ops: List<PageOp>, val floats: List<Floating>, val height: Float, val notes: List<Int> = emptyList(), val zones: List<Zone> = emptyList())
+
+    /**
+     * An object that text above its own paragraph goes around, so that it has to be known where its page starts. It is
+     * the [number]th one of its block, [unit].
+     */
+    private data class Reserved(val page: Int, val unit: Int, val number: Int, val op: ImageOp, val zone: Zone, val behind: Boolean)
+
+    /** Page [page] has to be filled again, as an object was found that text before it goes around. */
+    private class Again(val page: Int) : RuntimeException(null, null, false, false)
 
     // ------------------------------------------------------------------ what is remembered
 
@@ -196,10 +209,12 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         val front: Int,
         val notes: List<Int>,
         val notesH: Float,
+        /** What text goes around from here on. */
+        val zones: List<Zone>,
     ) {
         /** Whether what follows here falls as it did after [o]. */
         fun continuesLike(o: Mark) = y == o.y && hasContent == o.hasContent && (page == 0) == (o.page == 0) &&
-            notesH == o.notesH && notes == o.notes
+            notesH == o.notesH && notes == o.notes && zones == o.zones
     }
 
     /** One finished layout. */
@@ -214,6 +229,8 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         val marks: List<Mark>,
         val raw: List<RawPage>,
         val pages: List<Page>,
+        val reserved: List<Reserved>,
+        val fixedZones: List<Zone>,
     )
 
     private var last: Run? = null
@@ -253,6 +270,15 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
     private var bodyTop = 0f
     private var bodyBottom = 0f
     private var pageHasContent = false
+
+    /** What text on the page being filled goes around, and what of that is in the header and footer of each page. */
+    private var zones = ArrayList<Zone>()
+    private var fixedZones = emptyList<Zone>()
+    private var reserved = ArrayList<Reserved>()
+
+    /** The block being placed, and how many objects that text goes around it has had so far. */
+    private var unit = 0
+    private var objects = 0
 
     /** Footnotes on the page being filled, and the height they take with their separator. */
     private var pageNotes = ArrayList<Int>()
@@ -308,12 +334,21 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
     private fun newPage() {
         placeNotes()
         raw.add(RawPage(behind, ops, front))
+        startPage()
+    }
+
+    private fun startPage() {
         behind = ArrayList()
         ops = ArrayList()
         front = ArrayList()
         y = bodyTop
         pageHasContent = false
         pageNumber = raw.size + 1
+        zones = ArrayList(fixedZones)
+        for (o in reserved) if (o.page == raw.size) {
+            zones.add(o.zone)
+            if (o.behind) behind.add(o.op) else front.add(o.op)
+        }
     }
 
     @Synchronized
@@ -329,8 +364,12 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         val sameSetup = before != null && before.doc.page == pg && before.doc.defaultTabPt == doc.defaultTabPt
         if (!sameSetup) fixed = Memo()
         memo = fixed
-        val headerH = if (doc.header.isEmpty()) 0f else stack(doc.header, contentWidth).height
-        val footerH = if (doc.footer.isEmpty()) 0f else stack(doc.footer, contentWidth).height
+        val header = if (doc.header.isEmpty()) null else headerStack()
+        val footer = if (doc.footer.isEmpty()) null else footerStack()
+        val headerH = header?.height ?: 0f
+        val footerH = footer?.height ?: 0f
+        fixedZones = header?.zones.orEmpty().map { it.moved(pg.marginLeftPt, pg.headerDistancePt) } +
+            footer?.zones.orEmpty().map { it.moved(pg.marginLeftPt, footerTop(footerH)) }
         bodyTop = max(pg.marginTopPt, pg.headerDistancePt + headerH)
         bodyBottom = pg.heightPt - max(pg.marginBottomPt, pg.footerDistancePt + footerH)
         if (bodyBottom - bodyTop < 72f) {
@@ -347,6 +386,21 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         }
         last = run
         return run.pages
+    }
+
+    private fun footerTop(height: Float) = pg.heightPt - pg.footerDistancePt - height
+
+    private fun headerStack() = stack(doc.header, contentWidth) { f, paraTop ->
+        resolveFloat(f, pg.headerDistancePt + paraTop).moved(-pg.marginLeftPt, -pg.headerDistancePt)
+    }
+
+    /** Where the footer starts depends on its height, which what is in it may change once. */
+    private fun footerStack(): Stack {
+        fun at(height: Float) = stack(doc.footer, contentWidth) { f, paraTop ->
+            resolveFloat(f, footerTop(height) + paraTop).moved(-pg.marginLeftPt, -footerTop(height))
+        }
+        val first = at(0f)
+        return if (first.zones.isEmpty()) first else at(first.height)
     }
 
     /** Fills the pages with the text, going by [before], the layout of an earlier version, where that still holds. */
@@ -379,31 +433,33 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         val sameNotes = before != null && before.doc.footnotes.zip(doc.footnotes).all { (a, b) -> sameBlocks(a.blocks, b.blocks) }
         if (!sameNotes) noteStacks.clear()
         noteStacks.keys.removeAll { it >= doc.footnotes.size }
-        val reuse = before?.takeIf { sameNotes && it.bodyTop == bodyTop && it.bodyBottom == bodyBottom }
+        val reuse = before?.takeIf { sameNotes && it.bodyTop == bodyTop && it.bodyBottom == bodyBottom && it.fixedZones == fixedZones }
 
-        val marks = ArrayList<Mark>(n + 1)
-        val start = if (reuse == null) 0 else head
-        raw.clear()
-        if (reuse != null) {
-            marks.addAll(reuse.marks.subList(0, start))
-            resume(reuse, reuse.marks[start])
-        } else {
-            behind = ArrayList()
-            ops = ArrayList()
-            front = ArrayList()
-            pageNotes = ArrayList()
-            notesH = 0f
-            y = bodyTop
-            pageHasContent = false
+        var marks = ArrayList<Mark>(n + 1)
+        var start = if (reuse == null) 0 else head
+        // A page that goes around objects of a later block cannot be kept when that is not.
+        while (start > 0) {
+            val page = reuse!!.reserved.filter { it.unit >= start && it.page <= reuse.marks[start].page }.minOfOrNull { it.page } ?: break
+            start = lastBefore(reuse.marks, page, start - 1)
         }
-        pageNumber = raw.size + 1
+        raw.clear()
+        pageNotes = ArrayList()
+        notesH = 0f
+        reserved = ArrayList(reuse?.reserved.orEmpty().filter { it.unit < start })
+        if (start > 0) {
+            marks.addAll(reuse!!.marks.subList(0, start))
+            resume(reuse.raw, reuse.marks[start])
+        } else {
+            startPage()
+        }
 
         // Blocks that show their page number hold only on the page they were on.
         val fieldsFrom = units.indexOfLast { it != null && hasFields(listOf(it)) }
         var joined = false
-        for (i in start..n) {
-            val mark = Mark(raw.size, y, pageHasContent, behind.size, ops.size, front.size, pageNotes.toList(), notesH)
-            if (reuse != null && i >= n - tail) {
+        var i = start
+        while (i <= n) {
+            val mark = Mark(raw.size, y, pageHasContent, behind.size, ops.size, front.size, pageNotes.toList(), notesH, zones.filter { it.bottom > y })
+            if (reuse != null && i >= n - tail && sameReserved(reuse, i + shift, mark.page - reuse.marks[i + shift].page, i)) {
                 val was = reuse.marks[i + shift]
                 if (mark.continuesLike(was) && (mark.page == was.page || i > fieldsFrom)) {
                     join(reuse, i + shift, mark, marks)
@@ -414,20 +470,54 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             marks.add(mark)
             if (i < n) {
                 memo = memos[i]
-                flow(units[i])
+                unit = i
+                objects = 0
+                try {
+                    flow(units[i])
+                } catch (again: Again) {
+                    i = lastBefore(marks, again.page, i)
+                    val from = marks[i]
+                    marks = ArrayList(marks.subList(0, i))
+                    if (i == 0) {
+                        raw.clear()
+                        pageNotes = ArrayList()
+                        notesH = 0f
+                        startPage()
+                    } else {
+                        resume(raw + RawPage(behind, ops, front), from)
+                    }
+                    continue
+                }
             }
+            i++
         }
         if (!joined) newPage()
         val pages = ArrayList(raw)
         numPages = pages.size
         memo = fixed
-        return Run(doc, bodyTop, bodyBottom, units, memos, marks, pages, finish(pages, reuse))
+        return Run(doc, bodyTop, bodyBottom, units, memos, marks, pages, finish(pages, reuse), reserved.toList(), fixedZones)
     }
 
-    /** Takes up the layout [from] where it was at [mark]. */
-    private fun resume(from: Run, mark: Mark) {
-        raw.addAll(from.raw.subList(0, mark.page))
-        val page = from.raw[mark.page]
+    /** The last block up to [last] that starts before page [page], or the first. */
+    private fun lastBefore(marks: List<Mark>, page: Int, last: Int): Int {
+        var i = last
+        while (i > 0 && marks[i].page >= page) i--
+        return i
+    }
+
+    /** Whether the pages up to the one being filled go around the same objects of blocks from [now] on as [from] did from [unit] on. */
+    private fun sameReserved(from: Run, unit: Int, pages: Int, now: Int): Boolean {
+        val then = from.reserved.filter { it.unit >= unit }.map { it.copy(page = it.page + pages, unit = it.unit - unit + now) }
+        val here = reserved.filter { it.unit >= now }
+        return then.containsAll(here) && then.all { it.page > raw.size || it in here }
+    }
+
+    /** Takes up the layout that filled [pages] where it was at [mark]. */
+    private fun resume(pages: List<RawPage>, mark: Mark) {
+        val before = pages.subList(0, mark.page).toList()
+        val page = pages[mark.page]
+        raw.clear()
+        raw.addAll(before)
         behind = ArrayList(page.behind.subList(0, mark.behind))
         ops = ArrayList(page.ops.subList(0, mark.ops))
         front = ArrayList(page.front.subList(0, mark.front))
@@ -435,6 +525,8 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         notesH = mark.notesH
         y = mark.y
         pageHasContent = mark.hasContent
+        pageNumber = raw.size + 1
+        zones = ArrayList(mark.zones)
     }
 
     /** Ends the layout, now at [at], with all that [from] has from its unit [unit] on. */
@@ -461,6 +553,11 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         pageNotes = ArrayList()
         notesH = 0f
         val pages = at.page - was.page
+        val units = marks.size - unit
+        for (o in from.reserved) if (o.unit >= unit) {
+            val moved = o.copy(page = o.page + pages, unit = o.unit + units)
+            if (moved !in reserved) reserved.add(moved)
+        }
         for (i in unit until from.marks.size) {
             val m = from.marks[i]
             val here = m.page == was.page
@@ -471,7 +568,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                     if (here) m.behind + at.behind - was.behind else m.behind,
                     if (here) m.ops + at.ops - was.ops else m.ops,
                     if (here) m.front + at.front - was.front else m.front,
-                    m.notes, m.notesH,
+                    m.notes, m.notesH, m.zones,
                 ),
             )
         }
@@ -485,8 +582,8 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         val kept = IdentityHashMap<RawPage, Int>()
         if (same) before!!.raw.forEachIndexed { i, r -> kept[r] = i }
 
-        val fixedHeader = if (hasFields(doc.header)) null else stack(doc.header, contentWidth)
-        val fixedFooter = if (hasFields(doc.footer)) null else stack(doc.footer, contentWidth)
+        val fixedHeader = if (hasFields(doc.header)) null else headerStack()
+        val fixedFooter = if (hasFields(doc.footer)) null else footerStack()
         return raw.mapIndexed { i, page ->
             kept[page]?.let { if (it == i || !numbered) return@mapIndexed before!!.pages[it] }
             pageNumber = i + 1
@@ -504,11 +601,11 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                     if (f.f.behindText) extraBehind.add(op) else extra.add(op)
                 }
             }
-            if (doc.header.isNotEmpty()) place(fixedHeader ?: stack(doc.header, contentWidth), pg.headerDistancePt)
+            if (doc.header.isNotEmpty()) place(fixedHeader ?: headerStack(), pg.headerDistancePt)
             if (doc.footer.isNotEmpty()) {
                 extra = footerOps
-                val s = fixedFooter ?: stack(doc.footer, contentWidth)
-                place(s, pg.heightPt - pg.footerDistancePt - s.height)
+                val s = fixedFooter ?: footerStack()
+                place(s, footerTop(s.height))
             }
             // Ops run in reading order: header, body, footer.
             Page(pg.widthPt, pg.heightPt, extraBehind + page.behind, headerOps + page.ops + page.front + footerOps)
@@ -541,68 +638,167 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
 
     private fun flowParagraph(p: WordParagraph) {
         if (p.props.pageBreakBefore && pageHasContent) newPage()
-        val m = measure(p, contentWidth)
         // Word drops the space before a paragraph that starts a page after a natural break.
         val naturalTop = !pageHasContent && raw.isNotEmpty() && !p.props.pageBreakBefore
         if (!naturalTop) y += p.props.spaceBeforePt
-        val lines = m.lineCount
+        val lines = Lines(p, pg.marginLeftPt, contentWidth)
+        var own = wrapped(lines.m)
         var line = 0
         var first = true
-        while (line < lines) {
+        lines.layFrom(0, y, zones + own.map { it.zone })
+        while (line < lines.m.lineCount) {
+            val m = lines.m
             // Lines that refer to footnotes must leave room for them at the foot of the page.
-            val avail = bodyBottom - notesH - y
+            val bottom = bodyBottom - notesH
             var k = line
-            while (k < lines && m.lineBottom(k) - m.lineTop(line) + notesHeight(m.notesIn(line, k + 1)) <= avail + 0.01f) k++
-            if (k < lines) {
+            while (k < m.lineCount && lines.bottom(k, line, y) + notesHeight(m.notesIn(line, k + 1)) <= bottom + 0.01f) k++
+            if (k < m.lineCount) {
                 // Widow and orphan control: never leave one line behind or carry one line over.
-                if (line == 0 && k == 1 && lines > 1) {
+                if (line == 0 && k == 1 && m.lineCount > 1) {
                     k = 0
-                } else if (lines - k == 1 && k - line >= 2) {
+                } else if (m.lineCount - k == 1 && k - line >= 2) {
                     k--
                 }
             }
             if (k == line) {
-                if (!pageHasContent) {
+                val pushed = lines.top(line, line, y) > y + 0.01f
+                if (!pageHasContent && pushed && own.isNotEmpty()) {
+                    // Its own objects leave no room for the text on the page they are on.
+                    own.forEach { put(it) }
+                    own = emptyList()
+                    pageHasContent = true
+                }
+                if (!pageHasContent && !(pushed && reserved.any { it.page == raw.size })) {
                     k = line + 1 // taller than a page: place it anyway
+                    if (pushed) lines.straighten()
                 } else {
                     newPage()
+                    if (line == 0 && own.isNotEmpty()) own = wrapped(lines.m)
+                    lines.layFrom(line, y, zones + own.map { it.zone })
                     continue
                 }
             }
-            placeSlice(m, line, k, first)
+            for (o in own) {
+                if (pageHasContent && o.zone.top < y - 0.01f) {
+                    reserved.add(o)
+                    throw Again(o.page)
+                }
+                put(o)
+            }
+            own = emptyList()
+            placeLines(lines, line, k, first)
             first = false
             line = k
-            if (line < lines) newPage()
+            if (line < m.lineCount) {
+                newPage()
+                lines.layFrom(line, y, zones)
+            }
         }
         y += p.props.spaceAfterPt
     }
 
-    private fun placeSlice(m: Para, from: Int, to: Int, first: Boolean) {
-        val h = m.lineBottom(to - 1) - m.lineTop(from)
-        m.props.shading?.let {
-            ops.add(
-                RectOp(
-                    pg.marginLeftPt + m.props.indentLeftPt, y,
-                    contentWidth - m.props.indentLeftPt - m.props.indentRightPt, h, it,
-                ),
-            )
+    /** The objects of [m], a paragraph at the place reached, that text goes around; those known before are left out. */
+    private fun wrapped(m: Para): List<Reserved> {
+        objects = 0
+        return m.floats.mapNotNull { f ->
+            val wrap = f.wrap ?: return@mapNotNull null
+            val number = objects++
+            if (reserved.any { it.unit == unit && it.number == number }) return@mapNotNull null
+            val op = resolveFloat(f, y)
+            Reserved(raw.size, unit, number, op, Zone.around(op.x, op.y, op.w, op.h, wrap), f.behindText)
         }
-        ops.add(m.op(pg.marginLeftPt, y, from, to))
+    }
+
+    private fun put(o: Reserved) {
+        zones.add(o.zone)
+        if (o.behind) behind.add(o.op) else front.add(o.op)
+    }
+
+    /** The lines of [p], which go around objects where there are any. */
+    private inner class Lines(private val p: WordParagraph, private val left: Float, private val width: Float) {
+        var m = measure(p, width)
+            private set
+        private var around: LinesAround? = null
+
+        /** Where the lines are; null when each is right under the one before. */
+        private var places: FloatArray? = null
+
+        /** Lays out the lines from [line] on, the first of them at [y], around [zones]. */
+        fun layFrom(line: Int, y: Float, zones: List<Zone>) {
+            places = null
+            val near = zones.filter { it.bottom > y + Zone.EPS && it.over(left, left + width) }
+            var a = around
+            if (near.isEmpty() && (a == null || a.rest <= line)) return
+            if (a == null) a = LinesAround(left, width).also { around = it }
+            a.begin(line, y, near)
+            m = measurer.wrap(p, width, doc.defaultTabPt, pageNumber, numPages, a)
+            places = a.places(m)
+        }
+
+        fun straighten() {
+            places = null
+        }
+
+        /** Where line [i] is when line [from] is at [y]. */
+        fun top(i: Int, from: Int, y: Float) = places?.get(i) ?: (y + m.lineTop(i) - m.lineTop(from))
+        fun bottom(i: Int, from: Int, y: Float) = top(i, from, y) + m.lineBottom(i) - m.lineTop(i)
+
+        /** Lines [from] until [to] in parts that are drawn in one piece each, with where they are. */
+        fun parts(from: Int, to: Int, y: Float): List<Pair<IntRange, Float>> {
+            val out = ArrayList<Pair<IntRange, Float>>()
+            var start = from
+            for (i in from until to) {
+                val apart = i + 1 < to && (top(i + 1, from, y) > bottom(i, from, y) + 0.01f || m.lineTop(i + 1) > m.lineBottom(i) + 0.01f)
+                if (apart || i + 1 == to) {
+                    out.add(start..i to top(start, from, y))
+                    start = i + 1
+                }
+            }
+            return out
+        }
+    }
+
+    private fun placeLines(lines: Lines, from: Int, to: Int, first: Boolean) {
+        val m = lines.m
+        val top = y
+        for ((range, at) in lines.parts(from, to, top)) {
+            val h = m.lineBottom(range.last) - m.lineTop(range.first)
+            m.props.shading?.let {
+                ops.add(
+                    RectOp(
+                        pg.marginLeftPt + m.props.indentLeftPt, at,
+                        contentWidth - m.props.indentLeftPt - m.props.indentRightPt, h, it,
+                    ),
+                )
+            }
+            ops.add(m.op(pg.marginLeftPt, at, range.first, range.last + 1))
+            y = at + h
+        }
         addNotes(m.notesIn(from, to))
         if (first) {
             for (f in m.floats) {
-                val op = resolveFloat(f, y)
+                if (f.wrap != null) continue
+                val op = resolveFloat(f, top)
                 if (f.behindText) behind.add(op) else front.add(op)
             }
         }
-        y += h
         pageHasContent = true
     }
 
     private fun flowTable(t: WordTable) {
         val rows = memo.rows ?: layoutTable(t, contentWidth).also { if (!hasFields(listOf(t))) memo.rows = it }
         for (row in rows) {
-            if (y + row.height + notesHeight(row.notes) > bodyBottom - notesH + 0.01f && pageHasContent) newPage()
+            fun fits() = y + row.height + notesHeight(row.notes) <= bodyBottom - notesH + 0.01f
+            val top = y
+            y = below(zones, y, row.height, pg.marginLeftPt + row.left, pg.marginLeftPt + row.right)
+            if (!fits() && !pageHasContent && y > top) {
+                // Pushed down on a page of its own: by objects placed there, or else by the header, which is on all pages.
+                if (reserved.any { it.page == raw.size }) pageHasContent = true else y = top
+            }
+            if (!fits() && pageHasContent) {
+                newPage()
+                y = below(zones, y, row.height, pg.marginLeftPt + row.left, pg.marginLeftPt + row.right).takeIf { it + row.height <= bodyBottom } ?: y
+            }
             row.ops.forEach { ops.add(it.moved(pg.marginLeftPt, y)) }
             addNotes(row.notes)
             row.floats.forEach { f ->
@@ -612,6 +808,12 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             y += row.height
             pageHasContent = true
         }
+    }
+
+    /** Where something [height] high from [left] to [right], that does not go around [zones], can be from [y] on. */
+    private fun below(zones: List<Zone>, y: Float, height: Float, left: Float, right: Float): Float {
+        var top = y
+        while (true) top = zones.filter { it.crosses(top, top + height) && it.over(left, right) }.maxOfOrNull { it.bottom } ?: return top
     }
 
     private fun resolveFloat(f: WordInline.Floating, paraTop: Float): ImageOp {
@@ -639,32 +841,87 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             "center" -> baseY + (areaH - f.heightPt) / 2
             "bottom" -> baseY + areaH - f.heightPt
             else -> baseY + f.yPt
+        }.let {
+            // What text goes around is kept on the page, as Word does.
+            if (f.wrap == null) it else it.coerceIn(0f, max(0f, pg.heightPt - f.heightPt))
         }
         return ImageOp(x, yy, f.widthPt, f.heightPt, f.image, f.chart, f.diagram)
     }
 
     // ------------------------------------------------------------------ unpaginated stacks (cells, headers)
 
-    private fun stack(blocks: List<WordBlock>, width: Float): Stack {
+    /**
+     * Lays out [blocks] in a column [width] wide. What text in them goes around is where [place] says, given the top of its
+     * paragraph; without it, it is in the column itself, as in a cell, which it makes higher.
+     */
+    private fun stack(blocks: List<WordBlock>, width: Float, place: ((WordInline.Floating, Float) -> ImageOp)? = null): Stack {
+        // Objects that text above them goes around, by their number; they are known from the start the next time.
+        val known = HashMap<Int, ImageOp>()
+        while (true) stackOnce(blocks, width, place ?: { f, top -> inColumn(f, top, width) }, grow = place == null, known)?.let { return it }
+    }
+
+    private fun inColumn(f: WordInline.Floating, paraTop: Float, width: Float): ImageOp {
+        val room = max(0f, width - f.widthPt)
+        val x = when (f.hAlign) {
+            "left" -> 0f
+            "center" -> room / 2
+            "right" -> room
+            else -> f.xPt.coerceIn(0f, room)
+        }
+        val top = if (f.vRelative == "paragraph" || f.vRelative == "line") paraTop else 0f
+        return ImageOp(x, max(0f, top + if (f.vAlign == null) f.yPt else 0f), f.widthPt, f.heightPt, f.image, f.chart, f.diagram)
+    }
+
+    /** As [stack], but null when an object was found, and added to [known], that text above it goes around. */
+    private fun stackOnce(blocks: List<WordBlock>, width: Float, place: (WordInline.Floating, Float) -> ImageOp, grow: Boolean, known: MutableMap<Int, ImageOp>): Stack? {
         var yy = 0f
         val out = ArrayList<PageOp>()
         val floats = ArrayList<Floating>()
         val notes = ArrayList<Int>()
+        val zones = ArrayList<Zone>()
+        val objects = ArrayList<PageOp>()
+        var number = 0
+        if (known.isNotEmpty()) {
+            val all = blocks.filterIsInstance<WordParagraph>().flatMap { p -> p.inlines.filterIsInstance<WordInline.Floating>() }.filter { it.wrap != null }
+            for ((n, op) in known) all.getOrNull(n)?.let { zones.add(Zone.around(op.x, op.y, op.w, op.h, it.wrap!!)) }
+        }
         for (b in blocks) {
             when (b) {
                 is WordParagraph -> {
                     yy += b.props.spaceBeforePt
-                    val m = measure(b, width)
-                    val h = m.height
-                    b.props.shading?.let {
-                        out.add(RectOp(b.props.indentLeftPt, yy, width - b.props.indentLeftPt - b.props.indentRightPt, h, it))
+                    val lines = Lines(b, 0f, width)
+                    for (f in lines.m.floats) {
+                        val wrap = f.wrap
+                        if (wrap == null) {
+                            floats.add(Floating(f, yy))
+                            continue
+                        }
+                        val n = number++
+                        val op = known[n] ?: place(f, yy).also {
+                            val zone = Zone.around(it.x, it.y, it.w, it.h, wrap)
+                            if (out.isNotEmpty() && zone.top < yy - 0.01f) {
+                                known[n] = it
+                                return null
+                            }
+                            zones.add(zone)
+                        }
+                        objects.add(op)
                     }
-                    if (m.lineCount > 0) out.add(m.op(0f, yy, 0, m.lineCount))
-                    m.floats.forEach { floats.add(Floating(it, yy)) }
+                    lines.layFrom(0, yy, zones)
+                    val m = lines.m
+                    for ((range, at) in lines.parts(0, m.lineCount, yy)) {
+                        val h = m.lineBottom(range.last) - m.lineTop(range.first)
+                        b.props.shading?.let {
+                            out.add(RectOp(b.props.indentLeftPt, at, width - b.props.indentLeftPt - b.props.indentRightPt, h, it))
+                        }
+                        out.add(m.op(0f, at, range.first, range.last + 1))
+                        yy = at + h
+                    }
                     notes.addAll(m.notesIn(0, m.lineCount))
-                    yy += h + b.props.spaceAfterPt
+                    yy += b.props.spaceAfterPt
                 }
                 is WordTable -> for (row in layoutTable(b, width)) {
+                    yy = below(zones, yy, row.height, row.left, row.right)
                     row.ops.forEach { out.add(it.moved(0f, yy)) }
                     row.floats.forEach { floats.add(Floating(it.f, yy + it.paraTop)) }
                     notes.addAll(row.notes)
@@ -672,14 +929,15 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                 }
             }
         }
-        return Stack(out, floats, yy, notes)
+        if (grow) for (z in zones) yy = max(yy, z.bottom)
+        return Stack(out + objects, floats, yy, notes, zones)
     }
 
     // ------------------------------------------------------------------ tables
 
     private class CellBox(val col: Int, val x: Float, val w: Float, val cell: WordTableCell, val content: Stack?)
 
-    private class RowBox(val height: Float, val ops: List<PageOp>, val floats: List<Floating>, val notes: List<Int> = emptyList())
+    private class RowBox(val height: Float, val ops: List<PageOp>, val floats: List<Floating>, val notes: List<Int>, val left: Float, val right: Float)
 
     private class MergeSpan(val lastRow: Int)
 
@@ -774,7 +1032,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                 content.ops.forEach { out.add(it.moved(x + b.cell.marginLeftPt, dy)) }
                 content.floats.forEach { floats.add(Floating(it.f, dy + it.paraTop)) }
             }
-            RowBox(h, out + borders, floats, rowBoxes.flatMap { it.content?.notes.orEmpty() })
+            RowBox(h, out + borders, floats, rowBoxes.flatMap { it.content?.notes.orEmpty() }, xOff, xOff + tableW)
         }
     }
 
@@ -817,6 +1075,10 @@ internal abstract class Para(
 /** Breaks a paragraph into lines [width] points wide; page fields show [pageNumber] and [numPages]. */
 internal fun interface ParagraphMeasurer {
     fun measure(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int): Para
+
+    /** As [measure], with lines only as wide as [room] says. */
+    fun wrap(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int, room: LineRoom): Para =
+        measure(p, width, defaultTabPt, pageNumber, numPages)
 }
 
 /** Measures paragraphs as they are drawn. */
@@ -837,13 +1099,18 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         val tabs: Set<Int> = emptySet(),
         notes: List<Pair<Int, Int>> = emptyList(),
         val source: Int? = null,
+        /** The lines of [layout] that are lines of the paragraph, when not all are. */
+        val shown: IntArray? = null,
+        /** Empty room at the top of lines, by number, which is not part of them. */
+        val raised: Map<Int, Float> = emptyMap(),
     ) : Para(props, floats, notes) {
-        override val lineCount get() = layout.lineCount
+        override val lineCount get() = shown?.size ?: layout.lineCount
 
-        override fun lineTop(i: Int) = layout.getLineTop(i) / U
-        override fun lineBottom(i: Int) = layout.getLineBottom(i) / U
+        override fun lineTop(i: Int) = layout.getLineTop(shown?.get(i) ?: i) / U + (raised[i] ?: 0f)
+        override fun lineBottom(i: Int) = layout.getLineBottom(shown?.get(i) ?: i) / U
         override fun op(x: Float, y: Float, fromLine: Int, toLine: Int): TextOp {
             val rects = layout.placeholderRects
+            fun spare(above: Int) = if (shown == null || above !in 1 until lineCount) 0f else (lineTop(above) - lineBottom(above - 1)) / 2
             return TextOp(
                 layout = layout,
                 x = x + boxLeft,
@@ -859,6 +1126,8 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
                 bookmarks = if (fromLine == 0) bookmarks else emptyList(),
                 tabs = tabs,
                 source = source,
+                spareAbove = spare(fromLine),
+                spareBelow = spare(toLine),
             )
         }
     }
@@ -879,7 +1148,75 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         val diagram: Diagram? = null,
     ) : Slot
 
-    override fun measure(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int): Para {
+    /** A paragraph ready to be broken into lines. */
+    private inner class Content(val p: WordParagraph, val width: Float, val defaultTabPt: Float, val text: AnnotatedString, val slots: List<Slot>, val style: TextStyle, val minSize: Float) {
+        val props get() = p.props
+        val boxLeft = props.indentLeftPt + min(props.firstLinePt, 0f)
+        val boxWidth = (width - boxLeft - props.indentRightPt).coerceAtLeast(12f)
+        val tabWidths = FloatArray(slots.size)
+        val leaders = arrayOfNulls<Char>(slots.size)
+
+        fun run(text: AnnotatedString, style: TextStyle, widthPt: Float, from: Int = 0): TextLayoutResult {
+            val placeholders = slots.mapIndexedNotNull { i, s ->
+                if (s.offset < from || s.offset >= from + text.length) return@mapIndexedNotNull null
+                val ph = when (s) {
+                    is TabSlot -> Placeholder(max(tabWidths[i], 0.01f).sp, s.heightPt.sp, PlaceholderVerticalAlign.AboveBaseline)
+                    is ImageSlot -> Placeholder(s.w.sp, s.h.sp, PlaceholderVerticalAlign.AboveBaseline)
+                }
+                AnnotatedString.Range(ph, s.offset - from, s.offset - from + 1)
+            }
+            return measurer.measure(text, style, placeholders = placeholders, constraints = Constraints.fixedWidth((widthPt * U).roundToInt().coerceAtLeast(1)))
+        }
+
+        /**
+         * Makes the tabs of [first] as wide as they have to be, and gives the layout with them. [again] makes a layout of the
+         * text from character [from] on, which starts [left] points after what the tab stops are counted from. Only tabs of
+         * the first line are looked at with [oneLine], and none before character [after].
+         */
+        fun fitTabs(first: TextLayoutResult, from: Int, left: Float, oneLine: Boolean, after: Int = 0, again: () -> TextLayoutResult): TextLayoutResult {
+            var layout = first
+            val length = layout.layoutInput.text.length
+            val tabIdx = slots.indices.filter { slots[it] is TabSlot && slots[it].offset >= after && slots[it].offset - from in 0 until length }
+            for ((n, i) in tabIdx.withIndex()) {
+                val off = slots[i].offset - from
+                if (oneLine && layout.getLineForOffset(off) > 0) break
+                val x = left + layout.getHorizontalPosition(off, true) / U
+                val stop = nextStop(x, props, defaultTabPt)
+                leaders[i] = stop.leader
+                // Width of the text after this tab, up to the next tab or the end of its line.
+                val segEnd = (
+                    tabIdx.getOrNull(n + 1)?.let { slots[it].offset - from }
+                        ?: layout.getLineEnd(layout.getLineForOffset(off), visibleEnd = true)
+                    ).coerceIn(off + 1, length)
+                fun widthTo(end: Int): Float =
+                    if (end <= off + 1) 0f
+                    else (layout.getHorizontalPosition(end, true) - layout.getHorizontalPosition(off + 1, true)) / U
+                val segW = widthTo(segEnd)
+                // A stop at the right margin would make the line exactly as wide as the box;
+                // keep a little slack so rounding does not wrap the text after the tab.
+                val slack = if (stop.align == TabAlign.LEFT) 0f else 0.5f
+                tabWidths[i] = -slack + when (stop.align) {
+                    TabAlign.LEFT -> stop.positionPt - x
+                    TabAlign.RIGHT -> stop.positionPt - x - segW
+                    TabAlign.CENTER -> stop.positionPt - x - segW / 2
+                    TabAlign.DECIMAL -> {
+                        val dot = layout.layoutInput.text.text.substring(off + 1, segEnd).indexOfFirst { it == '.' || it == ',' }
+                        stop.positionPt - x - (if (dot >= 0) widthTo(off + 1 + dot) else segW)
+                    }
+                }.coerceAtLeast(0f)
+                layout = again()
+            }
+            return layout
+        }
+    }
+
+    override fun measure(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int): Para =
+        lay(p, width, defaultTabPt, pageNumber, numPages, null)
+
+    override fun wrap(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int, room: LineRoom): Para =
+        lay(p, width, defaultTabPt, pageNumber, numPages, room)
+
+    private fun lay(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int, room: LineRoom?): Para {
         val props = p.props
         val b = AnnotatedString.Builder()
         val slots = ArrayList<Slot>()
@@ -977,8 +1314,6 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         }
 
         val fl = props.firstLinePt
-        val boxLeft = props.indentLeftPt + min(fl, 0f)
-        val boxWidth = (width - boxLeft - props.indentRightPt).coerceAtLeast(12f)
         val style = TextStyle(
             color = Color(mark.color ?: WordLayoutEngine.BLACK),
             fontSize = baseSize.sp,
@@ -993,61 +1328,166 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
             lineHeight = lineHeight?.sp ?: TextUnit.Unspecified,
             lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Bottom, LineHeightStyle.Trim.None),
         )
-        val constraints = Constraints.fixedWidth((boxWidth * U).roundToInt().coerceAtLeast(1))
-        val tabWidths = FloatArray(slots.size)
-
-        fun run(): TextLayoutResult {
-            val placeholders = slots.mapIndexed { i, s ->
-                val ph = when (s) {
-                    is TabSlot -> Placeholder(max(tabWidths[i], 0.01f).sp, s.heightPt.sp, PlaceholderVerticalAlign.AboveBaseline)
-                    is ImageSlot -> Placeholder(s.w.sp, s.h.sp, PlaceholderVerticalAlign.AboveBaseline)
-                }
-                AnnotatedString.Range(ph, s.offset, s.offset + 1)
-            }
-            return measurer.measure(text, style, placeholders = placeholders, constraints = constraints)
+        val content = Content(p, width, defaultTabPt, text, slots, style, if (maxSize > 0f) minSize else baseSize)
+        val boxLeft = content.boxLeft
+        val wrapped = room?.let { WrappedLines(content, it, lineHeight ?: natural, lineHeight != null) }
+        val around = wrapped?.lay()
+        val layout = around?.first ?: run {
+            val again = { content.run(text, style, content.boxWidth) }
+            content.fitTabs(again(), 0, boxLeft, oneLine = false, again = again)
         }
-
-        var layout = run()
-        val tabIdx = slots.indices.filter { slots[it] is TabSlot }
-        for ((n, i) in tabIdx.withIndex()) {
-            val off = slots[i].offset
-            val x = boxLeft + layout.getHorizontalPosition(off, true) / U
-            val stop = nextStop(x, props, defaultTabPt)
-            // Width of the text after this tab, up to the next tab or the end of its line.
-            val segEnd = (
-                tabIdx.getOrNull(n + 1)?.let { slots[it].offset }
-                    ?: layout.getLineEnd(layout.getLineForOffset(off), visibleEnd = true)
-                ).coerceIn(off + 1, text.length)
-            fun widthTo(end: Int): Float =
-                if (end <= off + 1) 0f
-                else (layout.getHorizontalPosition(end, true) - layout.getHorizontalPosition(off + 1, true)) / U
-            val segW = widthTo(segEnd)
-            // A stop at the right margin would make the line exactly as wide as the box;
-            // keep a little slack so rounding does not wrap the text after the tab.
-            val slack = if (stop.align == TabAlign.LEFT) 0f else 0.5f
-            tabWidths[i] = -slack + when (stop.align) {
-                TabAlign.LEFT -> stop.positionPt - x
-                TabAlign.RIGHT -> stop.positionPt - x - segW
-                TabAlign.CENTER -> stop.positionPt - x - segW / 2
-                TabAlign.DECIMAL -> {
-                    val dot = text.text.substring(off + 1, segEnd).indexOfFirst { it == '.' || it == ',' }
-                    stop.positionPt - x - (if (dot >= 0) widthTo(off + 1 + dot) else segW)
-                }
-            }.coerceAtLeast(0f)
-            layout = run()
-        }
+        val shown = around?.second
 
         val images = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.image?.let { i to it } }
         val charts = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.chart?.let { i to it } }
         val diagrams = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.diagram?.let { i to it } }
-        val leaders = slots.mapIndexedNotNull { i, s ->
-            if (s !is TabSlot || tabWidths[i] < 2f) return@mapIndexedNotNull null
-            val x = boxLeft + layout.getHorizontalPosition(s.offset, true) / U
-            nextStop(x, props, defaultTabPt).leader?.let { i to it }
-        }
+        val leaders = slots.indices.mapNotNull { i -> if (content.tabWidths[i] < 2f) null else content.leaders[i]?.let { i to it } }
         val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
-        val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)) to i }
-        return TextPara(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source)
+        val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)).let { shown?.indexOf(it)?.coerceAtLeast(0) ?: it } to i }
+        return TextPara(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source, shown, wrapped?.raised.orEmpty())
+    }
+
+    /**
+     * Breaks a paragraph into lines that go around objects. All its text stays in one layout, so that selecting, finding
+     * and editing work as in any other: each line is made a paragraph of that layout, set in as far as it has to be, and
+     * a line on both sides of an object has a very wide space in it.
+     */
+    private inner class WrappedLines(private val c: Content, private val room: LineRoom, private val usualHeight: Float, private val sameHeight: Boolean) {
+        private val text get() = c.text
+        private val props get() = c.props
+
+        /** Text from [start] until [end] that starts [x] points from the left edge; [wider] are characters with room after them. */
+        private inner class Line(val start: Int, val end: Int, val x: Float, val height: Float, val wider: List<Pair<Int, Float>>)
+
+        private inner class Piece(val end: Int, val width: Float, val height: Float, val lastX: Float, val lastWidth: Float)
+
+        /** Room added to the layout above lines that are not right under the one before, by line. */
+        val raised = HashMap<Int, Float>()
+
+        /** The layout and which of its lines are lines of the paragraph. */
+        fun lay(): Pair<TextLayoutResult, IntArray> {
+            // Widths of text taken alone and of all of it could differ by a hair, and make a line too long for its room.
+            for (slack in listOf(0.5f, 3f, 12f)) attempt(slack)?.let { return it }
+            raised.clear()
+            val layout = c.run(text, c.style, c.boxWidth)
+            return layout to IntArray(layout.lineCount) { it }
+        }
+
+        private fun attempt(slack: Float): Pair<TextLayoutResult, IntArray>? {
+            val lines = ArrayList<Line>()
+            var at = 0
+            raised.clear()
+            while (true) {
+                var height = usualHeight
+                var spans = room.spans(lines.size, height) ?: break
+                if (at >= text.length) break
+                var line = line(at, spans, slack)
+                if (line.height > height + 0.5f) {
+                    height = line.height
+                    spans = room.spans(lines.size, height) ?: break
+                    line = line(at, spans, slack)
+                }
+                if (sameHeight && lines.size > 0 && room.isMovedDown(lines.size)) raised[lines.size] = usualHeight / 2
+                lines.add(line)
+                at = line.end
+                if (at >= text.length) break
+            }
+            val b = AnnotatedString.Builder(text)
+            for ((i, l) in lines.withIndex()) {
+                val indent = (l.x - c.boxLeft).coerceAtLeast(0f).sp
+                // The text of a higher line is at its foot.
+                val height = raised[i]?.let { (usualHeight + it).sp } ?: TextUnit.Unspecified
+                b.addStyle(ParagraphStyle(textAlign = TextAlign.Left, textIndent = TextIndent(indent, indent), lineHeight = height), l.start, l.end)
+                for ((k, w) in l.wider) b.addStyle(SpanStyle(letterSpacing = w.sp, textDecoration = if (w > GAP) TextDecoration.None else null, background = if (w > GAP) Color.Transparent else Color.Unspecified), k, k + 1)
+            }
+            if (lines.isNotEmpty() && at < text.length) {
+                val rest = max(0f, -props.firstLinePt).sp
+                b.addStyle(ParagraphStyle(textIndent = TextIndent(rest, rest)), at, text.length)
+            }
+            val all = b.toAnnotatedString()
+            val again = { c.run(all, c.style, c.boxWidth) }
+            var layout = again()
+            // The tabs of the other lines have their widths.
+            if (at < text.length) layout = c.fitTabs(layout, 0, c.boxLeft, oneLine = false, after = at, again)
+            val shown = ArrayList<Int>()
+            for ((i, l) in lines.withIndex()) {
+                val n = layout.getLineForOffset(l.start)
+                shown.add(n)
+                val next = if (l.end < text.length) layout.getLineForOffset(l.end) else layout.lineCount
+                // A line break at the end of a line makes one more, which is empty.
+                val broken = text[l.end - 1] == '\n'
+                if (next - n != if (broken) 2 else 1) return null
+                if (broken && i == lines.lastIndex && l.end == text.length) shown.add(n + 1)
+            }
+            if (at < text.length || text.isEmpty()) for (n in layout.getLineForOffset(at) until layout.lineCount) shown.add(n)
+            return layout to shown.toIntArray()
+        }
+
+        private fun line(start: Int, spans: List<Span>, slack: Float): Line {
+            val indent = props.indentLeftPt + if (start == 0) props.firstLinePt else 0f
+            val wider = ArrayList<Pair<Int, Float>>()
+            var at = start
+            var x0 = 0f
+            var height = 0f
+            var last: Piece? = null
+            var lastX = 0f
+            for ((i, span) in spans.withIndex()) {
+                if (i > 0 && (at >= text.length || text[at - 1] == '\n')) break
+                // Without a space to make wide, all is in the widest place there is.
+                if (i > 0 && !text[at - 1].isWhitespace()) return line(start, listOf(spans.maxBy { it.width }), slack)
+                val from = span.left + if (i == 0) indent else 0f
+                val avail = (span.right - from - slack - if (i == spans.lastIndex) props.indentRightPt else 0f).coerceAtLeast(12f)
+                val piece = piece(at, avail, from - span.left)
+                val left = (avail - piece.width).coerceAtLeast(0f)
+                val ends = piece.end >= text.length || text[piece.end - 1] == '\n'
+                val shift = when (props.alignment) {
+                    HAlign.CENTER -> left / 2
+                    HAlign.RIGHT -> left
+                    else -> 0f
+                }
+                if (props.alignment == HAlign.JUSTIFY && !ends) spread(at, piece.end, left, wider)
+                val before = last
+                if (before == null) x0 = from + shift else wider.add(at - 1 to max(0f, from + shift - (lastX + before.lastX + before.lastWidth)))
+                // In a justified line the last space is moved by what was added to those before it.
+                lastX = from + shift + if (props.alignment == HAlign.JUSTIFY && !ends) wider.filter { it.first >= at }.sumOf { it.second.toDouble() }.toFloat() else 0f
+                height = max(height, piece.height)
+                last = piece
+                at = piece.end
+            }
+            return Line(start, at, x0, height, wider)
+        }
+
+        /** Shares [room] among the spaces inside the text from [start] until [end], after its last tab. */
+        private fun spread(start: Int, end: Int, room: Float, wider: MutableList<Pair<Int, Float>>) {
+            var last = end
+            while (last > start && text[last - 1].isWhitespace()) last--
+            val first = c.slots.lastOrNull { it is TabSlot && it.offset in start until last }?.offset ?: start
+            val spaces = (first until last).filter { text[it] == ' ' }
+            if (spaces.isNotEmpty()) for (i in spaces) wider.add(i to room / spaces.size)
+        }
+
+        /** As much text from [start] on as goes in one line [avail] wide, [left] points after what tab stops are counted from. */
+        private fun piece(start: Int, avail: Float, left: Float): Piece {
+            var chunk = (avail / (c.minSize * 0.2f)).toInt() + 40
+            while (true) {
+                val end = min(text.length, start + chunk)
+                val part = text.subSequence(start, end)
+                val again = { c.run(part, c.style.copy(textAlign = TextAlign.Left, textIndent = TextIndent.None), avail, start) }
+                val layout = c.fitTabs(again(), start, left, oneLine = true, again = again)
+                if (layout.lineCount == 1 && end < text.length) {
+                    chunk *= 2
+                    continue
+                }
+                val stop = layout.getLineEnd(0).coerceAtLeast(1)
+                val space = layout.getBoundingBox(stop - 1)
+                return Piece(start + stop, layout.getLineRight(0) / U, (layout.getLineBottom(0) - layout.getLineTop(0)) / U, space.left / U, space.width / U)
+            }
+        }
+    }
+
+    private companion object {
+        /** Room after a character that is the way past an object, not that of a justified line. */
+        const val GAP = 20f
     }
 
     /** The first tab stop after [x] (points from the content's left edge). */

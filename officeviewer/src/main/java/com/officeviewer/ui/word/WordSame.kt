@@ -49,7 +49,7 @@ private fun WordInline.sameAs(o: WordInline): Boolean = this === o || when (this
     is WordInline.DiagramObject -> o is WordInline.DiagramObject && diagram === o.diagram && widthPt == o.widthPt && heightPt == o.heightPt
     is WordInline.Floating -> o is WordInline.Floating && image === o.image && chart === o.chart && diagram === o.diagram &&
         widthPt == o.widthPt && heightPt == o.heightPt && xPt == o.xPt && yPt == o.yPt &&
-        hRelative == o.hRelative && vRelative == o.vRelative && hAlign == o.hAlign && vAlign == o.vAlign && behindText == o.behindText
+        hRelative == o.hRelative && vRelative == o.vRelative && hAlign == o.hAlign && vAlign == o.vAlign && behindText == o.behindText && wrap == o.wrap
 }
 
 private inline fun <T> sameLists(a: List<T>, b: List<T>, same: (T, T) -> Boolean): Boolean {

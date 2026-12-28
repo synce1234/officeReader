@@ -5,6 +5,7 @@ import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.PageSetup
 import com.officeviewer.model.ParagraphProps
 import com.officeviewer.model.RunProps
+import com.officeviewer.model.TextWrap
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
@@ -13,10 +14,12 @@ import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
+import com.officeviewer.ui.word.LineRoom
 import com.officeviewer.ui.word.Page
 import com.officeviewer.ui.word.Para
 import com.officeviewer.ui.word.ParagraphMeasurer
 import com.officeviewer.ui.word.RectOp
+import com.officeviewer.ui.word.Span
 import com.officeviewer.ui.word.WordLayoutEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -26,8 +29,13 @@ import kotlin.random.Random
 
 /** Laying out an edited document from the layout before must give what laying it out anew does. */
 class WordRelayoutTest {
-    /** Ten characters a line, twelve points high; fields show the page they are measured on. A box stands for the lines. */
-    private val measurer = ParagraphMeasurer { p, width, _, page, pages ->
+    /** A character is 45 points wide and a line 12 high; fields show the page they are measured on. A box stands for the lines. */
+    private val measurer = object : ParagraphMeasurer {
+        override fun measure(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int) = lines(p, width, pageNumber, numPages, null)
+        override fun wrap(p: WordParagraph, width: Float, defaultTabPt: Float, pageNumber: Int, numPages: Int, room: LineRoom) = lines(p, width, pageNumber, numPages, room)
+    }
+
+    private fun lines(p: WordParagraph, width: Float, page: Int, pages: Int, room: LineRoom?): Para {
         val notes = ArrayList<Pair<Int, Int>>()
         val text = StringBuilder(p.listLabel.orEmpty())
         val perLine = (width / 45f).toInt().coerceAtLeast(1)
@@ -41,12 +49,20 @@ class WordRelayoutTest {
             else -> Unit
         }
         val shown = text.toString()
-        object : Para(p.props, emptyList(), notes) {
-            override val lineCount = shown.length / perLine + 1
+        val rows = ArrayList<List<Span>>()
+        var at = 0
+        while (at <= shown.length) {
+            val spans = room?.spans(rows.size, 12f) ?: listOf(Span(0f, perLine * 45f))
+            rows.add(spans)
+            at += spans.sumOf { (it.width / 45f).toInt() }.coerceAtLeast(1)
+        }
+        val count = if (room == null) shown.length / perLine + 1 else rows.size
+        return object : Para(p.props, p.inlines.filterIsInstance<WordInline.Floating>(), notes) {
+            override val lineCount = count
             override fun lineTop(i: Int) = i * 12f
             override fun lineBottom(i: Int) = (i + 1) * 12f
             override fun op(x: Float, y: Float, fromLine: Int, toLine: Int) =
-                RectOp(x, y, fromLine.toFloat(), toLine.toFloat(), shown.hashCode())
+                RectOp(x, y, fromLine.toFloat(), toLine.toFloat(), shown.hashCode() + if (room == null) 0 else rows.subList(fromLine, toLine).hashCode())
         }
     }
 
@@ -54,6 +70,14 @@ class WordRelayoutTest {
 
     private fun para(id: Int, s: String, vararg more: WordInline, props: ParagraphProps = ParagraphProps(spaceBeforePt = 3f, spaceAfterPt = 6f)) =
         WordParagraph(listOf(text(s)) + more, props, source = id)
+
+    /** A picture somewhere on the page, that text goes around in one way or another. */
+    private fun picture(rnd: Random) = WordInline.Floating(
+        null, rnd.nextInt(20, 400).toFloat(), rnd.nextInt(10, 390).toFloat(), rnd.nextInt(-50, 400).toFloat(), rnd.nextInt(-80, 200).toFloat(),
+        listOf("page", "margin", "column").random(rnd), listOf("page", "margin", "paragraph", "paragraph").random(rnd),
+        listOf(null, "left", "center", "right").random(rnd), listOf(null, null, "top", "bottom").random(rnd), rnd.nextBoolean(),
+        wrap = if (rnd.nextInt(6) == 0) null else TextWrap(TextWrap.Kind.entries.random(rnd), TextWrap.Sides.entries.random(rnd), 9f, 0f, 9f, rnd.nextInt(9).toFloat()),
+    )
 
     private val small = PageSetup(widthPt = 594f, heightPt = 400f)
 
@@ -110,6 +134,25 @@ class WordRelayoutTest {
         assertEquals(fresh(doc(version(" dài hơn nhiều dòng một chút"))), shown(after))
     }
 
+    /** Lines above and below the paragraph a picture is anchored in go around it, on the page it is on. */
+    @Test
+    fun linesBesideAPictureAreShorter() {
+        fun page(picture: WordInline.Floating?) = WordLayoutEngine(measurer).layout(
+            doc(List(12) { i -> WordParagraph(listOf(text("chữ ".repeat(9))) + listOfNotNull(picture.takeIf { i == 3 }), ParagraphProps(), source = i) }),
+        )
+        fun tops(pages: List<Page>) = pages[0].ops.filterIsInstance<RectOp>().map { it.y }
+        fun square(y: Float, kind: TextWrap.Kind) = WordInline.Floating(null, 225f, 100f, 0f, y, "column", "margin", null, null, false, wrap = TextWrap(kind))
+        val plain = tops(page(null))
+        assertEquals(listOf(0f, 48f, 96f), plain.take(3).map { it - plain[0] })
+        // One line of ten characters, then lines of five beside the picture: seven for 36 of them.
+        val around = tops(page(square(60f, TextWrap.Kind.SQUARE)))
+        assertEquals(plain.take(2), around.take(2))
+        assertEquals(listOf(0f, 48f, 132f), around.take(3).map { it - around[0] })
+        // The second paragraph has its first line above the picture, and the others below it.
+        val below = tops(page(square(60f, TextWrap.Kind.TOP_AND_BOTTOM)))
+        assertEquals(listOf(0f, 48f, 160f, 196f), below.take(4).map { it - below[0] })
+    }
+
     @Test
     fun manyEditsGiveWhatANewLayoutDoes() {
         for (seed in 1..60) {
@@ -124,6 +167,7 @@ class WordRelayoutTest {
                 1 -> para(nextId++, words(), props = ParagraphProps(pageBreakBefore = true, spaceBeforePt = 9f))
                 2 -> if (seed % 3 == 0) para(nextId++, words(), WordInline.Field(FieldType.PAGE, RunProps())) else para(nextId++, words())
                 3 -> para(nextId++, words(), WordInline.NoteRef("*", RunProps(), -1))
+                4, 5 -> if (seed % 2 == 0) para(nextId++, words(), picture(rnd)) else para(nextId++, words())
                 else -> para(nextId++, words())
             }
 

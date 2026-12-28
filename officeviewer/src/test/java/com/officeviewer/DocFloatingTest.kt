@@ -11,6 +11,7 @@ import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.diagram.OfficeArt
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.model.TextWrap
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
@@ -78,14 +79,20 @@ class DocFloatingTest {
         assertEquals(listOf(false, true), listOf(a.behindText, b.behindText))
     }
 
-    /** As in DOCX files: text is not laid out around pictures, which would cover it. */
     @Test
-    fun pictureTextWrapsAroundIsInItsLine() {
+    fun textGoesAroundPictures() {
+        val kinds = listOf(1 to TextWrap.Kind.TOP_AND_BOTTOM, 2 to TextWrap.Kind.SQUARE)
+        for ((wrap, kind) in kinds) for ((side, sides) in TextWrap.Sides.entries.withIndex()) {
+            val d = drawing()
+            // 5 points away on the left, and as far as is usual on the other sides.
+            val s = shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png), 0x0384 to 63500)
+            val f = d.place(Anchor(3, 1026, 200, 0, 2200, 1000, flags(wrap = wrap) or (side shl 9)), s).floats().single()
+            assertEquals(listOf(10f, 0f, 100f, 50f), box(f))
+            assertEquals(TextWrap(kind, sides, 5f, 0f, 9f, 0f), f.wrap)
+            assertEquals(f.wrap, (objects((OfficeReader.read(d.converted()) as WordDocument).blocks).single() as WordInline.Floating).wrap.let { if (kind == TextWrap.Kind.SQUARE) it else it!!.copy(sides = sides) })
+        }
         val d = drawing()
-        d.place(Anchor(3, 1026, 200, 0, 2200, 1000, flags(wrap = 2)), shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png)))
-        val i = objects(d.read().blocks).single() as WordInline.Image
-        assertArrayEquals(png, i.image.bytes)
-        assertEquals(listOf(100f, 50f), listOf(i.widthPt, i.heightPt))
+        assertNull(d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png))).floats().single().wrap)
     }
 
     @Test
@@ -169,11 +176,13 @@ class DocFloatingTest {
     }
 
     @Test
-    fun chartTextWrapsAroundIsInItsLine() {
+    fun textGoesAroundCharts() {
         val d = DocDrawing(resource("embedded97.doc"))
         d.place(Anchor(d.text.indexOf('\u0001'), 1026, 0, 0, 4000, 3000, flags(wrap = 2)), shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png)))
-        val c = objects(d.read().blocks).first() as WordInline.ChartObject
+        val c = objects(d.read().blocks).first() as WordInline.Floating
+        assertNotNull(c.chart)
         assertEquals(listOf(200f, 150f), listOf(c.widthPt, c.heightPt))
+        assertEquals(TextWrap.Kind.SQUARE, c.wrap!!.kind)
     }
 
     /** The first picture of smartart97.doc is SmartArt of 363 by 123 points; here its shape floats. */

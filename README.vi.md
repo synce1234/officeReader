@@ -434,8 +434,8 @@ Thanh sai số có đủ năm cách tính (cố định, phần trăm, độ l�
 
 ## Chưa hỗ trợ
 
-Ảnh, biểu đồ và SmartArt nổi trong tệp DOC hiện đúng chỗ, kể cả trong đầu trang, chân trang và nhóm hình. Ảnh có chữ chạy quanh thì nằm trong dòng chữ, như với tệp DOCX, vì chữ
-chưa được dàn quanh ảnh. Hộp chữ và hình vẽ nổi trong DOC chưa hiện; ảnh chưa được xoay, lật hay cắt. Ảnh nổi trong ô của bảng lấy vị trí theo lề trang, không theo ô.
+Ảnh, biểu đồ và SmartArt nổi trong tệp DOC hiện đúng chỗ, kể cả trong đầu trang, chân trang và nhóm hình. Trong DOC và DOCX, chữ
+chạy quanh khung của chúng (hai bên, một bên, hoặc trên và dưới), kể cả khi tệp muốn chữ ôm theo đường viền ảnh. Hàng của bảng không nằm cạnh vật mà bắt đầu dưới vật. Hộp chữ và hình vẽ nổi trong DOC chưa hiện; ảnh chưa được xoay, lật hay cắt. Ảnh nổi trong ô của bảng lấy vị trí theo lề trang, không theo ô.
 
 Còn thiếu: biểu đồ bản đồ (hiện ảnh Office lưu sẵn trong DOCX/PPTX nếu có, không thì hiện khung
 "Chưa hiển thị được biểu đồ"), SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`; trong tệp DOC/XLS/PPT cũ thì hiện ảnh Office lưu sẵn), lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,

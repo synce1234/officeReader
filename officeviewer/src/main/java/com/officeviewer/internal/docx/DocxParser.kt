@@ -28,6 +28,7 @@ import com.officeviewer.model.RunProps
 import com.officeviewer.model.TabAlign
 import com.officeviewer.model.TabStop
 import com.officeviewer.model.TablePart
+import com.officeviewer.model.TextWrap
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
@@ -1028,7 +1029,7 @@ internal class DocxParser(
             }
             if (w <= 0f || h <= 0f) return
 
-            if (container.name == "anchor" && container.child("wrapNone") != null) {
+            if (container.name == "anchor") {
                 val ph = container.child("positionH")
                 val pv = container.child("positionV")
                 out.add(
@@ -1045,6 +1046,7 @@ internal class DocxParser(
                         behindText = container.attr("behindDoc") == "1",
                         chart = chart,
                         diagram = diagram,
+                        wrap = textWrap(container),
                     ),
                 )
             } else if (img != null) {
@@ -1054,6 +1056,17 @@ internal class DocxParser(
             } else if (diagram != null) {
                 out.add(WordInline.DiagramObject(diagram, w, h))
             }
+        }
+
+        private fun textWrap(anchor: XElement): TextWrap? {
+            val e = anchor.children.firstOrNull { it.name.startsWith("wrap") && it.name != "wrapNone" } ?: return null
+            // The distances said with the way of wrapping go before those of the object.
+            fun distance(name: String) = ((e.floatAttr(name) ?: anchor.floatAttr(name) ?: 0f) / EMU_PER_PT).coerceIn(0f, MAX_DISTANCE_PT)
+            return TextWrap(
+                if (e.name == "wrapTopAndBottom") TextWrap.Kind.TOP_AND_BOTTOM else TextWrap.Kind.SQUARE,
+                TextWrap.sides(e.attr("wrapText")),
+                distance("distL"), distance("distT"), distance("distR"), distance("distB"),
+            )
         }
 
         private fun vml(e: XElement, out: MutableList<WordInline>, extra: MutableList<WordBlock>) {
@@ -1353,6 +1366,9 @@ internal class DocxParser(
         private const val DELETED_OBJECT = '▣'
 
         const val EMU_PER_PT = 12700f
+
+        /** The most Word allows between an object and the text around it. */
+        const val MAX_DISTANCE_PT = 22 * 72f
         const val LIST_PARAGRAPH = "list paragraph"
         private val HEADING = Regex("heading ([1-9])")
 
