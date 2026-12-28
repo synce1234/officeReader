@@ -221,7 +221,7 @@ internal object FormulaFunctions {
                 val from = (count(1) - 1).also { if (it < 0) throw Fail(VALUE) }.coerceAtMost(t.length)
                 t.substring(0, from) + s(3) + t.drop(from + count(2))
             }
-            "REPT" -> if (s(0).length.toLong() * count(1) > 32_767) throw Fail(VALUE) else s(0).repeat(count(1))
+            "REPT" -> if (s(0).length.toLong() * count(1) > Formula.MAX_TEXT) throw Fail(VALUE) else s(0).repeat(count(1))
             "EXACT" -> s(0) == s(1)
             "TEXT" -> {
                 val x = v[0]
@@ -507,13 +507,13 @@ internal object FormulaFunctions {
             "COLUMNS" -> grid(0).cols.toDouble()
 
             "CONCATENATE" -> args.indices.joinToString("") { Values.text(v(it)) }.also { if (it.length > Formula.MAX_TEXT) throw Fail(VALUE) }
-            "CONCAT" -> buildString { values { x, _ -> append(Values.text(x)) } }.also { if (it.length > 32_767) throw Fail(VALUE) }
+            "CONCAT" -> buildString { values { x, _ -> append(Values.text(x)) } }.also { if (it.length > Formula.MAX_TEXT) throw Fail(VALUE) }
             "TEXTJOIN" -> {
                 val by = Values.text(v(0))
                 val skip = Values.truth(v(1))
                 val parts = ArrayList<String>()
                 values(2) { x, _ -> Values.text(x).let { if (!skip || it.isNotEmpty()) parts.add(it) } }
-                parts.joinToString(by).also { if (it.length > 32_767) throw Fail(VALUE) }
+                parts.joinToString(by).also { if (it.length > Formula.MAX_TEXT) throw Fail(VALUE) }
             }
             "NETWORKDAYS", "WORKDAY" -> {
                 val dates = FormulaDates(at.run.date1904)

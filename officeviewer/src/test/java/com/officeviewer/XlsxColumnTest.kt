@@ -21,6 +21,7 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+import kotlin.math.roundToInt
 
 /** Columns inserted and deleted in XLSX files, and what of rows works the same way. */
 class XlsxColumnTest {
@@ -280,6 +281,53 @@ class XlsxColumnTest {
         changed(file, { deleteCol(0, 2) }) { assertEquals(listOf("note"), it.sheet().comments.map { c -> c.text }) }
         val rows = open(file).also { assertTrue(it.insertRow(0, 0)) }
         assertEquals("Data!\$A\$2:\$C\$2", texts(part(save(rows), "xl/charts/chart1.xml"), "f").first())
+    }
+
+    /** What is not to be sized with the cells under it keeps its size, and what is not to be moved its place too. */
+    @Test
+    fun objectsKeepTheirSizeWhenAskedTo() {
+        // Columns of 48 points but C, which has twice the width; EMU to a point: 12700.
+        fun corner(name: String, col: Int, off: Int, row: Int) = "<xdr:$name><xdr:col>$col</xdr:col><xdr:colOff>$off</xdr:colOff><xdr:row>$row</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:$name>"
+        fun anchor(editAs: String) = """<xdr:twoCellAnchor$editAs>${corner("from", 1, 127000, 2)}${corner("to", 3, 254000, 9)}<xdr:graphicFrame><a:graphic><a:graphicData uri="$drawingNs/chart"><c:chart xmlns:c="$drawingNs/chart" xmlns:r="$rel" r:id="c1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>"""
+        val file = book(
+            """<sheetFormatPr defaultRowHeight="15"/>""" + cells("A1=1 B1=2 C1=3 F12=4") + """<drawing r:id="d"/>""",
+            overrides = """<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>""",
+            parts = mapOf(
+                "xl/worksheets/_rels/sheet1.xml.rels" to """<Relationships xmlns="$pkgRel"><Relationship Id="d" Type="$rel/drawing" Target="../drawings/drawing1.xml"/></Relationships>""",
+                "xl/drawings/drawing1.xml" to """<xdr:wsDr xmlns:xdr="$drawingNs/spreadsheetDrawing" xmlns:a="$drawingNs/main">${anchor("")}${anchor(" editAs=\"oneCell\"")}${anchor(" editAs=\"absolute\"")}</xdr:wsDr>""",
+                "xl/drawings/_rels/drawing1.xml.rels" to """<Relationships xmlns="$pkgRel"><Relationship Id="c1" Type="$rel/chart" Target="../charts/chart1.xml"/></Relationships>""",
+                "xl/charts/chart1.xml" to """<c:chartSpace xmlns:c="$drawingNs/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:idx val="0"/></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>""",
+            ),
+        )
+        /** Where each object starts and how wide and high it is, in points. */
+        fun boxes(s: OfficeEditState) = s.sheet().run {
+            charts.map { c ->
+                listOf(columnWidthsPt.take(c.col).sum() + c.offsetXPt, c.widthPt, rowHeightsPt.take(c.row).sum() + c.offsetYPt, c.heightPt).map { it.roundToInt() }
+            }
+        }
+        val before = boxes(open(file))
+        val (x, w, y, h) = before.first()
+        assertEquals(List(3) { listOf(x, w, y, h) }, before)
+        // Each change, and by how much it moves and widens what goes with the cells.
+        val wide = 96
+        for ((name, change, result) in listOf<Triple<String, OfficeEditState.() -> Boolean, Pair<Int, Int>>>(
+            Triple("inside", { insertCol(0, 2) }, 0 to 48),
+            Triple("before", { insertCol(0, 0) }, 48 to 0),
+            Triple("deleted inside", { deleteCol(0, 2) }, 0 to -48),
+            Triple("wider", { setColumnWidth(0, 2, wide.toFloat()) }, 0 to 48),
+        )) {
+            val expected = listOf(listOf(x + result.first, w + result.second, y, h), listOf(x + result.first, w, y, h), listOf(x, w, y, h))
+            val state = open(file)
+            assertTrue(name, state.change())
+            assertEquals(name, expected, boxes(state))
+            assertEquals("$name, saved", expected, boxes(open(save(state))))
+            state.undo()
+            assertEquals("$name, undone", before, boxes(state))
+        }
+        val rows = open(file).also { assertTrue(it.insertRow(0, 4)) }
+        val high = listOf(listOf(x, w, y, h + 15), listOf(x, w, y, h), listOf(x, w, y, h))
+        assertEquals(high, boxes(rows))
+        assertEquals(high, boxes(open(save(rows))))
     }
 
     @Test

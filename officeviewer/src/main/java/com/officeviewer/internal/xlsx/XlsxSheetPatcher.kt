@@ -17,8 +17,10 @@ import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.math.BigDecimal
 import java.util.TreeMap
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import com.officeviewer.model.Sheet
 
 /** Value to write into a single XLSX cell during surgical patching. */
 internal sealed interface XlsxCellValue {
@@ -81,6 +83,25 @@ internal data class SheetOp(val at: Int, val delta: Int, val isRow: Boolean = tr
         if (text.isEmpty()) text else FormulaShifter.shift("=$text", isRow, at, delta, target, own).substring(1)
 }
 
+/** Where the columns or rows of [sizes] begin, in points; those past them are [other] in size. */
+internal class SheetEdges(private val sizes: FloatArray, private val other: Float) {
+    private val starts = sizes.runningFold(0f, Float::plus)
+
+    fun start(i: Int): Float = starts.getOrElse(i) { starts.last() + (i - sizes.size) * other }
+
+    /** The column or row that [at] is in, and how far into it. */
+    fun locate(at: Float): Pair<Int, Float> {
+        var i = 0
+        while (i < SheetBuilder.MAX_ROWS && start(i + 1) <= at) i++
+        return i to (at - start(i)).coerceAtLeast(0f)
+    }
+
+    companion object {
+        fun columns(sheet: Sheet) = SheetEdges(sheet.columnWidthsPt, SheetBuilder.charsToPt(8.43f + 0.71f))
+        fun rows(sheet: Sheet) = SheetEdges(sheet.rowHeightsPt, 15f)
+    }
+}
+
 /** Per-sheet surgical patch instructions. */
 internal class SheetPatch(
     /** User-edited cells keyed by `(row shl 20) or col` in final visual coordinates. */
@@ -108,6 +129,9 @@ internal class SheetPatch(
     val formulaTexts: Map<Long, String> = emptyMap(),
     /** The sheet's name, by which formulas elsewhere refer to what [ops] move. */
     val name: String = "",
+    /** The sheet as it is in the file and as it is to be, for objects that keep their size or place. */
+    val before: Sheet? = null,
+    val after: Sheet? = null,
 ) {
     /** The cell metadata of a formula that spills, known once the package has it. */
     var spillMetadata = 0
@@ -125,6 +149,7 @@ internal class SheetPatch(
  * OOXML ZIP parts byte-for-byte.
  */
 internal object XlsxSheetPatcher {
+    private const val EMU_PER_PT = 12700f
     const val DEFAULT_STREAM_THRESHOLD_BYTES = 4L * 1024 * 1024
 
     fun cellKey(row: Int, col: Int): Long = (row.toLong() shl 20) or (col.toLong() and 0xFFFFFL)
@@ -191,10 +216,10 @@ internal object XlsxSheetPatcher {
                     modified.putAll(result.parts)
                     legacyRelId = result.legacyDrawingRelId
                 }
-                if (patch.ops.isNotEmpty()) {
+                if (patch.ops.isNotEmpty() || patch.colWidths.isNotEmpty() || patch.rowHeights.isNotEmpty()) {
                     pkg.relByType(part, "/drawing")?.let { dPart ->
                         pkg.bytes(dPart)?.let { dBytes ->
-                            modified[dPart] = patchDrawingXml(dBytes, patch.ops)
+                            modified[dPart] = patchDrawingXml(dBytes, patch)
                         }
                     }
                 }
@@ -833,25 +858,59 @@ internal object XlsxSheetPatcher {
         }
     }
 
-    /** Shifts the rows and columns that the corners of `<xdr:from>` and `<xdr:to>` are in, in `xl/drawings/drawingN.xml`. */
-    internal fun patchDrawingXml(bytes: ByteArray, ops: List<SheetOp>): ByteArray {
+    /**
+     * Shifts the rows and columns that the corners of `<xdr:from>` and `<xdr:to>` are in, in `xl/drawings/drawingN.xml`.
+     * What is not to be sized or moved with its cells gets corners that leave it so.
+     */
+    private fun patchDrawingXml(bytes: ByteArray, patch: SheetPatch): ByteArray {
+        val ops = patch.ops
         val doc = XmlDom.parse(bytes)
         val root = doc.documentElement ?: return bytes
+        var changed = false
+        fun set(e: Element, value: String) {
+            if (e.textContent.trim() == value) return
+            e.textContent = value
+            changed = true
+        }
         for (anchor in XmlDom.childElements(root)) {
             val name = XmlDom.localNameOf(anchor)
             if (name != "twoCellAnchor" && name != "oneCellAnchor") continue
+            val editAs = anchor.getAttribute("editAs")
             for (side in listOf("row", "col")) {
                 fun index(corner: String) = XmlDom.firstChild(anchor, corner)?.let { XmlDom.firstChild(it, side) }
+                if (name == "twoCellAnchor" && (editAs == "oneCell" || editAs == "absolute") && patch.before != null && patch.after != null) {
+                    val was = if (side == "row") SheetEdges.rows(patch.before) else SheetEdges.columns(patch.before)
+                    val now = if (side == "row") SheetEdges.rows(patch.after) else SheetEdges.columns(patch.after)
+                    val ends = listOf("from", "to").map { index(it) to XmlDom.firstChild(XmlDom.firstChild(anchor, it) ?: continue, side + "Off") }
+                    val old = ends.map { (i, off) -> (i?.textContent?.trim()?.toIntOrNull() ?: continue) to (off?.textContent?.trim()?.toFloatOrNull() ?: 0f) / EMU_PER_PT }
+                    val at = old.map { (i, off) -> was.start(i) + off }
+                    val first = old[0].first
+                    val moved = ops.fold(first) { i, op -> if (side == "row") op.anchorRow(i) else op.anchorCol(i) }
+                    val start = if (editAs == "absolute") at[0] else now.start(moved) + old[0].second
+                    for ((n, end) in ends.withIndex()) {
+                        val place = start + at[n] - at[0]
+                        // The cell it was in, moved along, is right as long as the cells between are as wide as they were.
+                        val same = old[n].first + if (editAs == "absolute") 0 else moved - first
+                        if (abs(now.start(same) + old[n].second - place) < 0.5f) {
+                            set(end.first!!, same.toString())
+                        } else {
+                            val (i, off) = now.locate(place)
+                            set(end.first!!, i.toString())
+                            end.second?.let { set(it, (off * EMU_PER_PT).toLong().toString()) }
+                        }
+                    }
+                    continue
+                }
                 var least = 0
                 for (e in listOfNotNull(index("from"), index("to"))) {
                     val old = e.textContent.trim().toIntOrNull() ?: continue
                     val new = max(least, ops.fold(old) { i, op -> if (side == "row") op.anchorRow(i) else op.anchorCol(i) })
-                    if (new != old) e.textContent = new.toString()
+                    set(e, new.toString())
                     least = new
                 }
             }
         }
-        return XmlDom.serialize(doc)
+        return if (changed) XmlDom.serialize(doc) else bytes
     }
 
     private fun parseCellCoord(cEl: Element, rowIdx: Int, fallbackCol: Int): Pair<Int, Int> {

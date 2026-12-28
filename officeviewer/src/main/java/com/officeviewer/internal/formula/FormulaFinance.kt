@@ -209,6 +209,8 @@ internal object FormulaFinance {
         /** The yield for which [price] is what to pay. */
         fun yieldFor(price: Double, redemption: Double): Double {
             if (price <= 0 || redemption <= 0) throw Fail(NUM)
+            // By months of 30 days there may be no day left before the end; what Excel makes of that is not known.
+            if (left == 1 && toGo <= 0) throw NoValue()
             if (left == 1) return ((redemption + coupon) / (price + accrued) - 1) * whole / toGo * times
             return solve(coupon / 100) { growth -> priceFor(growth, redemption) - price } * times
         }

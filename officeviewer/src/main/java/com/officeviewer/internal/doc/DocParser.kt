@@ -40,7 +40,6 @@ import com.officeviewer.model.WordListLevel
 import com.officeviewer.model.WordListRef
 import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
-import com.officeviewer.model.WordPlacement
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow

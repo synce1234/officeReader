@@ -1,12 +1,10 @@
 package com.officeviewer.internal.export
 
 import com.officeviewer.internal.export.PackageWriter.Companion.esc
-import com.officeviewer.internal.export.PackageWriter.Companion.hex
 import com.officeviewer.internal.pptx.PptxEditSession
 import com.officeviewer.internal.vba.VbaProject
 import com.officeviewer.model.Bullet
 import com.officeviewer.model.ChartElement
-import com.officeviewer.model.Fill
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.PictureElement
 import com.officeviewer.model.Presentation

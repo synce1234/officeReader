@@ -66,6 +66,8 @@ internal class SheetBuilder(private val name: String) {
         val heightPt: Float?,
         val chart: Chart? = null,
         val diagram: Diagram? = null,
+        /** What it does with the cells between its ends, as DrawingML has it: `oneCell` only moves, `absolute` not even that. */
+        val editAs: String? = null,
     )
 
     fun addCell(row: Int, col: Int, cell: SheetCell) {
@@ -212,7 +214,7 @@ internal class SheetBuilder(private val name: String) {
         }
         fun w(a: Anchor) = (a.widthPt ?: ((x(a.toCol ?: a.col) + a.toDx) - (x(a.col) + a.dx))).coerceAtLeast(1f)
         fun h(a: Anchor) = (a.heightPt ?: ((y(a.toRow ?: a.row) + a.toDy) - (y(a.row) + a.dy))).coerceAtLeast(1f)
-        fun end(a: Anchor) = if (a.widthPt != null || a.toRow == null || a.toCol == null) null else SheetAnchorEnd(a.toRow, a.toCol, a.toDx, a.toDy)
+        fun end(a: Anchor) = if (a.widthPt != null || a.toRow == null || a.toCol == null || a.editAs == "oneCell") null else SheetAnchorEnd(a.toRow, a.toCol, a.toDx, a.toDy, a.editAs == "absolute")
         val images = anchors.mapNotNull { a ->
             a.image?.let { SheetImage(it, a.row, a.col, a.dx, a.dy, w(a), h(a), end(a)) }
         }

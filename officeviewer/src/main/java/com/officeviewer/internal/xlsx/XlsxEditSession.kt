@@ -1470,28 +1470,33 @@ internal class XlsxEditSession(
         fun y(row: Int) = top[row.coerceIn(0, rowCount)]
         fun row(r: Int) = ops.fold(r) { i, op -> op.anchorRow(i) }
         fun col(c: Int) = ops.fold(c) { i, op -> op.anchorCol(i) }
-        class Place(val row: Int, val col: Int, val widthPt: Float, val heightPt: Float)
+        class Place(val row: Int, val col: Int, val offsetXPt: Float, val offsetYPt: Float, val widthPt: Float, val heightPt: Float)
         fun place(row0: Int, col0: Int, dx: Float, dy: Float, widthPt: Float, heightPt: Float, end: SheetAnchorEnd?): Place {
             val r = row(row0)
             val c = col(col0)
-            if (end == null) return Place(r, c, widthPt, heightPt)
+            if (end == null) return Place(r, c, dx, dy, widthPt, heightPt)
+            if (end.fixed) {
+                val (atCol, inCol) = SheetEdges(colWidths, defaultColPt).locate(SheetEdges.columns(baseSheet).start(col0) + dx)
+                val (atRow, inRow) = SheetEdges(rowHeights, DEFAULT_ROW_PT).locate(SheetEdges.rows(baseSheet).start(row0) + dy)
+                return Place(atRow, atCol, inCol, inRow, widthPt, heightPt)
+            }
             return Place(
-                r, c,
+                r, c, dx, dy,
                 (x(max(c, col(end.col))) + end.offsetXPt - x(c) - dx).coerceAtLeast(1f),
                 (y(max(r, row(end.row))) + end.offsetYPt - y(r) - dy).coerceAtLeast(1f),
             )
         }
         val images = baseSheet.images.map {
             val p = place(it.row, it.col, it.offsetXPt, it.offsetYPt, it.widthPt, it.heightPt, it.end)
-            SheetImage(it.image, p.row, p.col, it.offsetXPt, it.offsetYPt, p.widthPt, p.heightPt, it.end)
+            SheetImage(it.image, p.row, p.col, p.offsetXPt, p.offsetYPt, p.widthPt, p.heightPt, it.end)
         } + addedImages[sheetIndex].map { SheetImage(it.data, it.rowAfter(ops), it.colAfter(ops), 0f, 0f, it.widthPt, it.heightPt) }
         val charts = baseSheet.charts.map {
             val p = place(it.row, it.col, it.offsetXPt, it.offsetYPt, it.widthPt, it.heightPt, it.end)
-            SheetChart(it.chart, p.row, p.col, it.offsetXPt, it.offsetYPt, p.widthPt, p.heightPt, it.end)
+            SheetChart(it.chart, p.row, p.col, p.offsetXPt, p.offsetYPt, p.widthPt, p.heightPt, it.end)
         }
         val diagrams = baseSheet.diagrams.map {
             val p = place(it.row, it.col, it.offsetXPt, it.offsetYPt, it.widthPt, it.heightPt, it.end)
-            SheetDiagram(it.diagram, p.row, p.col, it.offsetXPt, it.offsetYPt, p.widthPt, p.heightPt, it.end)
+            SheetDiagram(it.diagram, p.row, p.col, p.offsetXPt, p.offsetYPt, p.widthPt, p.heightPt, it.end)
         }
         val sheet = Sheet(
             name = baseSheet.name,
@@ -1691,6 +1696,8 @@ internal class XlsxEditSession(
                 rowHeights = heights,
                 formulaTexts = formulaTexts,
                 name = baseSheets[i].name,
+                before = baseSheets[i],
+                after = document.sheets.getOrNull(i),
             )
         }
         XlsxSheetPatcher.save(workingFile, target, parsed.mainPart, patches, streamThresholdBytes, extraModified)

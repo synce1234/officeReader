@@ -260,11 +260,14 @@ data class WordTextBox(
     val anchor: VAlign = VAlign.TOP,
 )
 
+/** The drawings in the paragraph's text and tied to it. */
+internal fun WordParagraph.drawings(): List<WordDrawing> =
+    inlines.mapNotNull { (it as? WordInline.Floating)?.drawing ?: (it as? WordInline.DrawingObject)?.drawing }
+
 /** These blocks, each paragraph followed by what is in its text boxes. Text in cells of tables stays there. */
 internal fun List<WordBlock>.withTextBoxes(): List<WordBlock> {
-    fun drawings(p: WordParagraph) = p.inlines.mapNotNull { (it as? WordInline.Floating)?.drawing ?: (it as? WordInline.DrawingObject)?.drawing }
-    if (none { b -> b is WordParagraph && drawings(b).isNotEmpty() }) return this
-    return flatMap { b -> if (b !is WordParagraph) listOf(b) else listOf(b) + drawings(b).flatMap { d -> d.layers.flatMap { it.blocks.withTextBoxes() } } }
+    if (none { b -> b is WordParagraph && b.drawings().isNotEmpty() }) return this
+    return flatMap { b -> if (b !is WordParagraph) listOf(b) else listOf(b) + b.drawings().flatMap { d -> d.layers.flatMap { it.blocks.withTextBoxes() } } }
 }
 
 /** A corner of an outline, in parts of the width and height of the frame; it may be outside of that. */

@@ -88,8 +88,11 @@ class SheetLink(val range: CellRange, val target: LinkTarget)
 /** One comment (note or threaded comment) on cell ([row], [col]). */
 class SheetComment(val row: Int, val col: Int, val author: String, val text: String, val date: String? = null)
 
-/** The point in cell ([row], [col]) that the bottom right corner of a picture or chart is tied to. */
-class SheetAnchorEnd(val row: Int, val col: Int, val offsetXPt: Float, val offsetYPt: Float)
+/**
+ * The point in cell ([row], [col]) that the bottom right corner of a picture or chart is at. It is tied to that cell, and
+ * the other corner to its own, unless the object is [fixed]: then it stays where it is whatever happens to the cells.
+ */
+class SheetAnchorEnd(val row: Int, val col: Int, val offsetXPt: Float, val offsetYPt: Float, val fixed: Boolean = false)
 
 /** Picture placed over the grid: starts in cell (row, col) at an offset, sizes in points. */
 class SheetImage(

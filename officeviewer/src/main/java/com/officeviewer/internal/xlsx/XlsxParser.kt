@@ -977,6 +977,7 @@ internal class XlsxParser(
                     heightPt = if (to == null) extH else null,
                     chart = chart,
                     diagram = diagram,
+                    editAs = anchor.attr("editAs"),
                 ),
             )
         }

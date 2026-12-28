@@ -41,13 +41,16 @@ import androidx.compose.ui.unit.sp
 import com.officeviewer.model.FieldType
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
+import com.officeviewer.model.PictureElement
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
+import com.officeviewer.model.drawings
 import com.officeviewer.model.withTextBoxes
 import com.officeviewer.ui.OfficeStrings
 import com.officeviewer.ui.officeStrings
@@ -55,6 +58,8 @@ import com.officeviewer.ui.rememberImages
 
 /** A point of the page as sp on the phone: 11pt body text reads like the system's own. */
 private const val SP_PER_PT = 1.4f
+
+private const val EMU_PT = 12700f
 
 /** Behind text with comments. */
 internal val COMMENTED = Color(0x38FFB300)
@@ -222,15 +227,16 @@ private fun FlowParagraph(p: WordParagraph, editor: WordEditor) {
     }
 }
 
-/** The pictures of [p], and a word for each chart or diagram. */
+/** The pictures of [p], also those among shapes, and a word for each chart, diagram or drawing that shows nothing else here. */
 @Composable
 private fun FlowObjects(p: WordParagraph) {
     val pictures = remember(p) {
-        p.inlines.mapNotNull { i ->
+        p.inlines.flatMap { i ->
             when (i) {
-                is WordInline.Image -> Triple(i.image, i.widthPt, i.heightPt)
-                is WordInline.Floating -> i.image?.let { Triple(it, i.widthPt, i.heightPt) }
-                else -> null
+                is WordInline.Image -> listOf(Triple(i.image, i.widthPt, i.heightPt))
+                is WordInline.Floating -> i.image?.let { listOf(Triple(it, i.widthPt, i.heightPt)) } ?: i.drawing?.pictures().orEmpty()
+                is WordInline.DrawingObject -> i.drawing.pictures()
+                else -> emptyList()
             }
         }
     }
@@ -248,9 +254,15 @@ private fun FlowObjects(p: WordParagraph) {
     }
     val charts = p.inlines.count { it is WordInline.ChartObject || (it is WordInline.Floating && it.chart != null) }
     val diagrams = p.inlines.count { it is WordInline.DiagramObject || (it is WordInline.Floating && it.diagram != null) }
+    val drawings = p.drawings().count { d -> d.pictures().isEmpty() && d.layers.all { it.blocks.isEmpty() } }
     if (charts > 0) Text(officeStrings().chartInPages, fontSize = 13.sp, color = Color(0xFF707070))
     if (diagrams > 0) Text(officeStrings().diagramInPages, fontSize = 13.sp, color = Color(0xFF707070))
+    if (drawings > 0) Text(officeStrings().drawingInPages, fontSize = 13.sp, color = Color(0xFF707070))
 }
+
+/** The pictures among the shapes, with their width and height in points. */
+private fun WordDrawing.pictures(): List<Triple<ImageData, Float, Float>> =
+    layers.flatMap { it.shapes.elements }.filterIsInstance<PictureElement>().map { Triple(it.image, it.xf.w / EMU_PT, it.xf.h / EMU_PT) }
 
 private fun RunProps.onScreen(): RunProps = copy(sizePt = sizePt.coerceAtMost(MAX_PT) * SP_PER_PT)
 

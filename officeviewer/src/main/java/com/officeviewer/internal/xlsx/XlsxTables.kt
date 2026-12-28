@@ -48,7 +48,7 @@ internal data class SheetTable(
         return copy(range = next, columns = columns.take(i) + TableColumn(name, null, null, source = -1) + columns.drop(i))
     }
 
-    /** The table after a row was put in its sheet at [at], or null when it is to be deleted and the table cannot do without. */
+    /** The table after a row was put in or taken from its sheet, or null when the row is to be deleted and the table cannot do without. */
     private fun afterRow(op: SheetOp): SheetTable? {
         val at = op.at
         val next = op.range(range) ?: return null

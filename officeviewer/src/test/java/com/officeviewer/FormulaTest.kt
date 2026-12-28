@@ -536,6 +536,9 @@ class FormulaTest {
     fun functionsOfBonds() {
         val state = open(book(TestSheet("S", false, "A1" to "95.04287", "B1" to "=ROUND(YIELD(39583,42689,0.0575,A1,100,2),6)|0.5")))
         state.check(*bondExpected.toTypedArray())
+        // The last of a month's 30 days: none is left to count.
+        state.set("C1", "=YIELD(DATE(2023,8,30),DATE(2023,8,31),0.05,100,100,2,0)")
+        assertEquals("=YIELD(DATE(2023,8,30),DATE(2023,8,31),0.05,100,100,2,0)", state.show("C1"))
         // On a day of payment what costs 100 yields its interest.
         state.set("A1", "100")
         assertEquals("0.0575", state.show("B1"))

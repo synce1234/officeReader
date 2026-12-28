@@ -261,6 +261,7 @@ open class OfficeStrings {
     open val tableLocked: String get() = "The table can't be changed here (a locked area or automatic field)."
     open val chartInPages: String get() = "[Chart – see Pages]"
     open val diagramInPages: String get() = "[Diagram – see Pages]"
+    open val drawingInPages: String get() = "[Drawing – see Pages]"
     open val pageNumberField: String get() = "[Page]"
     open val pageCountField: String get() = "[Pages]"
 
@@ -549,6 +550,7 @@ open class VietnameseOfficeStrings : OfficeStrings() {
     override val tableLocked get() = "Không sửa được bảng ở đây (có vùng bị khoá hoặc trường tự động)."
     override val chartInPages get() = "[Biểu đồ – xem ở Trang in]"
     override val diagramInPages get() = "[Sơ đồ – xem ở Trang in]"
+    override val drawingInPages get() = "[Hình vẽ – xem ở Trang in]"
     override val pageNumberField get() = "[Trang]"
     override val pageCountField get() = "[Số trang]"
 

@@ -208,10 +208,10 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
             if (w == null || h == null || w <= 0f || h <= 0f) return null
             add(shape, place(style, 0f, 0f, w * EMU, h * EMU))
         }
-        return Drawn(out, x, y, w, h, style)
+        return Drawn(out, x, y, w, h)
     }
 
-    class Drawn(val shapes: List<DrawnShape>, val x: Float, val y: Float, val w: Float, val h: Float, val style: Map<String, String>)
+    class Drawn(val shapes: List<DrawnShape>, val x: Float, val y: Float, val w: Float, val h: Float)
 
     private fun point(s: String?): Pair<Float, Float> {
         val parts = s.orEmpty().split(',')
