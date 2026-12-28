@@ -23,6 +23,15 @@ class Chart(
     /** Entries taken out of the legend, counted from 0: series, or the points of a pie. */
     val legendLeftOut: Set<Int> = emptySet(),
 ) {
+    /**
+     * The axis that the X values of [plot], a scatter or bubble chart, are along. Null when they count the categories of
+     * the other plots from 1: as in Excel, points share the axis of the columns unless one of their own is in the chart.
+     */
+    fun xAxisOf(plot: ChartPlot): ChartAxis? {
+        val own = axes.firstOrNull { it.id == plot.categoryAxisId }
+        return if (plots.all { it.type.isXY }) own else own?.takeIf { it.isValue && !it.absent }
+    }
+
     companion object {
         const val WHITE = 0xFFFFFFFF.toInt()
         const val BORDER = 0xFFD9D9D9.toInt()
@@ -276,4 +285,6 @@ class ChartAxis(
     val crossAxisId: Long? = null,
     /** The axis itself is drawn; for the values of a radar chart, lines from its center to each category. */
     val showLine: Boolean = true,
+    /** The axis is not in the chart at all, while one that is only [deleted] may have no more than its labels missing. */
+    val absent: Boolean = false,
 )

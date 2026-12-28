@@ -620,7 +620,7 @@ internal class XlsChart(private val book: XlsChartBook, records: List<XlsChartRe
         val titled = title(title, automatic = false)
         val tick = a.tick
         val labels = tick?.let { LE.u8(it, 2) } ?: 3
-        val deleted = a.record == null || labels == 0 && !a.hasLine && titled == null
+        val deleted = a.record == null
 
         val sb = StringBuilder("<c:$element><c:axId val=\"$id\"/><c:scaling>")
         if (log) sb.append("<c:logBase val=\"10\"/>")

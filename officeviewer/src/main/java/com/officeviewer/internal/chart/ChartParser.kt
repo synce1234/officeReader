@@ -484,6 +484,7 @@ internal class ChartParser(
             betweenCategories = e.child("crossBetween")?.attr("val") != "midCat",
             crossAxisId = e.child("crossAx")?.attr("val")?.toLongOrNull(),
             showLine = e.child("spPr")?.child("ln")?.child("noFill") == null,
+            absent = e.child("delete")?.boolVal() == true,
         )
     }
 

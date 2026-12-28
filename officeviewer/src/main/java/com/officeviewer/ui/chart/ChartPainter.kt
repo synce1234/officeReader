@@ -553,7 +553,11 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
 
         val primary = plots.first()
         val primaryValAx = axis(primary.valueAxisId)
-        val catAx = axis(primary.categoryAxisId)
+        val catAx = axis((plots.firstOrNull { !it.type.isXY } ?: primary).categoryAxisId)
+
+        /** Scatter and bubble plots with an axis for their X values, and that axis; the others count categories. */
+        val xyPlots = plots.filter { it.type.isXY && (scatterOnly || horizontal || chart.xAxisOf(it) != null) }
+        val xAx = xyPlots.firstOrNull()?.let { axis(it.categoryAxisId) }
 
         /** A plot on a second value axis (one placed at the right or top). */
         fun isSecondary(p: ChartPlot) = p.valueAxisId != null && p.valueAxisId != primary.valueAxisId &&
@@ -662,7 +666,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         /** Points of trendline [t] with values from start to end, close enough to look curved. */
         fun curve(t: ChartTrendline, logX: Boolean): List<Pair<Double, Double>> {
             // On a logarithmic axis even a line is curved.
-            val straight = catAx?.logBase == null && primaryValAx?.logBase == null && secValAx?.logBase == null
+            val straight = (catAx?.logBase ?: xAx?.logBase) == null && primaryValAx?.logBase == null && secValAx?.logBase == null
             if (t.type == TrendlineType.LINEAR && straight) return listOf(t.from, t.to).map { it to t.valueAt(it) }
             if (t.type == TrendlineType.MOVING_AVERAGE) return emptyList()
             val byPowers = logX && t.from > 0
@@ -738,7 +742,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
         fun scatterXScale(plot: Rect): AxisScale {
             var lo = Double.POSITIVE_INFINITY
             var hi = Double.NEGATIVE_INFINITY
-            for (p in plots) for (s in p.series) {
+            for (p in xyPlots) for (s in p.series) {
                 for (i in s.values.indices) xOf(s, i)?.let { v -> lo = min(lo, v); hi = max(hi, v) }
                 for (e in s.errorBars) if (!e.vertical) for (i in s.values.indices) {
                     for (v in reach(p, p.series.indexOf(s), e, i)?.toList().orEmpty()) { lo = min(lo, v); hi = max(hi, v) }
@@ -749,22 +753,26 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 lo = 0.0
                 hi = 1.0
             }
-            catAx?.logBase?.let { base ->
-                val least = plots.flatMap { p -> p.series.flatMap { s -> s.values.indices.mapNotNull { xOf(s, it) } } }.filter { it > 0 }.minOrNull()
-                return AxisScale.logarithmic(least ?: 1.0, hi, base, catAx.min, catAx.max, (plot.width / 50f).toInt())
+            xAx?.logBase?.let { base ->
+                val least = xyPlots.flatMap { p -> p.series.flatMap { s -> s.values.indices.mapNotNull { xOf(s, it) } } }.filter { it > 0 }.minOrNull()
+                return AxisScale.logarithmic(least ?: 1.0, hi, base, xAx.min, xAx.max, (plot.width / 50f).toInt())
             }
-            val (from, to) = roomForBubbles(lo to hi, plot, x = true) { true }
-            return AxisScale.compute(from, to, catAx?.min, catAx?.max, catAx?.majorUnit, max(2, (plot.width / 50f).toInt()))
+            val (from, to) = roomForBubbles(lo to hi, plot, x = true) { it in xyPlots }
+            return AxisScale.compute(from, to, xAx?.min, xAx?.max, xAx?.majorUnit, max(2, (plot.width / 50f).toInt()))
         }
 
-        fun xFormat(): String = catAx?.numberFormat?.takeIf { !catAx.sourceLinked }
-            ?: plots.firstNotNullOfOrNull { p -> p.series.firstNotNullOfOrNull { it.xFormatCode } } ?: catAx?.numberFormat ?: "General"
+        fun xFormat(): String = xAx?.numberFormat?.takeIf { !xAx.sourceLinked }
+            ?: xyPlots.firstNotNullOfOrNull { p -> p.series.firstNotNullOfOrNull { it.xFormatCode } } ?: xAx?.numberFormat ?: "General"
 
         fun draw() = with(scope) {
             val sampleH = height(text("0", chart.textSizePt, chart.textColor))
             val valAxShown = primaryValAx?.deleted != true
             val catAxShown = catAx?.deleted != true
             val secShown = hasSecondary && secValAx?.deleted != true
+            // The points have an X axis besides the categories; it goes to the free side.
+            val ownX = !scatterOnly && !horizontal && xyPlots.isNotEmpty()
+            val ownXShown = ownX && xAx?.deleted != true
+            val ownXBelow = !catAxShown && xAx?.position != AxisPosition.TOP
             val valFmt = valueFormat(false)
             val secFmt = valueFormat(true)
             fun valueLabelW(s: AxisScale, fmt: String) =
@@ -773,11 +781,13 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val valTitle = primaryValAx?.title?.let { text(it, chart.textSizePt + 1f, chart.textColor, true, if (horizontal) outer.width else outer.height, 2) }
             val catTitle = catAx?.title?.let { text(it, chart.textSizePt + 1f, chart.textColor, true, if (horizontal) outer.height else outer.width, 2) }
 
+            val ownXTitle = xAx?.title?.takeIf { ownX }?.let { text(it, chart.textSizePt + 1f, chart.textColor, true, outer.width, 2) }
+
             // Guess the plot box, work out the scales and the room their labels take, then once more.
             var plot = outer
             var scale = scaleFor(false, outer)
             var secScale = if (hasSecondary) scaleFor(true, outer) else null
-            var xScale = if (scatterOnly) scatterXScale(outer) else null
+            var xScale = if (xyPlots.isNotEmpty()) scatterXScale(outer) else null
             repeat(2) {
                 var left = outer.left
                 var right = outer.right
@@ -801,11 +811,13 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     if (scatterOnly) right -= valueLabelW(xScale!!, xFormat()) / 2
                     if (catAxShown) bottom -= sampleH * (if (scatterOnly) 1 else categoryLines(right - left)) + 3f
                     catTitle?.let { bottom -= height(it) + 3f }
+                    val ownXHeight = (if (ownXShown) sampleH + 3f else 0f) + (ownXTitle?.let { height(it) + 3f } ?: 0f)
+                    if (ownXBelow) bottom -= ownXHeight else top += ownXHeight
                 }
                 plot = Rect(left, top, right, bottom)
                 scale = scaleFor(false, plot)
                 if (hasSecondary) secScale = scaleFor(true, plot)
-                if (scatterOnly) xScale = scatterXScale(plot)
+                if (xyPlots.isNotEmpty()) xScale = scatterXScale(plot)
             }
             if (plot.width < 5f || plot.height < 5f) return@with
             val lineW = max(0.75f, px)
@@ -819,7 +831,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                     else drawLine(grid, Offset(plot.left, p), Offset(plot.right, p), lineW)
                 }
             }
-            if (scatterOnly && catAx?.majorGridlines == true) {
+            if ((scatterOnly || ownX) && xAx?.majorGridlines == true) {
                 for (t in xScale!!.ticks) {
                     val x = xPos(xScale!!, t, plot)
                     drawLine(grid, Offset(x, plot.top), Offset(x, plot.bottom), lineW)
@@ -837,12 +849,12 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                             ChartType.BAR, ChartType.WATERFALL -> drawBars(p, s, ax, plot)
                             ChartType.LINE -> drawLines(p, s, ax, plot)
                             ChartType.BOX_WHISKER -> drawBoxes(p, s, ax, plot)
-                            ChartType.BUBBLE -> drawBubbles(p, s, ax, xScale ?: scatterXScale(plot), plot)
-                            else -> drawScatter(p, s, ax, xScale ?: scatterXScale(plot), plot)
+                            ChartType.BUBBLE -> drawBubbles(p, s, ax, xScale.takeIf { p in xyPlots }, plot)
+                            else -> drawScatter(p, s, ax, xScale.takeIf { p in xyPlots }, plot)
                         }
                     }
                 }
-                for (p in plots) drawTrendlines(p, if (isSecondary(p)) secScale!! else scale, if (isSecondary(p)) secValAx else primaryValAx, xScale ?: if (p.type.isXY) scatterXScale(plot) else null, plot)
+                for (p in plots) drawTrendlines(p, if (isSecondary(p)) secScale!! else scale, if (isSecondary(p)) secValAx else primaryValAx, xScale.takeIf { p in xyPlots }, plot)
             }
 
             // The category axis line, where the values cross zero.
@@ -881,6 +893,16 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 } else {
                     drawCategoryLabels(plot)
                 }
+            }
+            if (ownXShown) {
+                for (t in xScale!!.ticks) {
+                    val l = text(format(t, xFormat()), chart.textSizePt, chart.textColor)
+                    drawLayout(l, xPos(xScale, t, plot) - width(l) / 2, if (ownXBelow) plot.bottom + 3f else plot.top - 3f - height(l))
+                }
+            }
+            ownXTitle?.let {
+                val labels = if (ownXShown) sampleH + 3f else 0f
+                drawLayout(it, plot.center.x - width(it) / 2, if (ownXBelow) plot.bottom + 3f + labels else plot.top - 3f - labels - height(it))
             }
             valTitle?.let {
                 if (horizontal) drawLayout(it, plot.center.x - width(it) / 2, outer.bottom - height(it))
@@ -932,11 +954,15 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             return if (horizontal) plot.left + f * plot.width else plot.bottom - f * plot.height
         }
 
-        /** Position of an X value of a scatter or bubble chart. */
-        fun xPos(xs: AxisScale, v: Double, plot: Rect): Float {
+        /** Position of an X value of a scatter or bubble chart; without a scale it counts categories from 1. */
+        fun xPos(xs: AxisScale?, v: Double, plot: Rect): Float {
+            if (xs == null) return categoryPos((v - 1).toFloat(), plot, onEdges)
             val f = xs.fraction(v).toFloat()
-            return plot.left + (if (catAx?.reversed == true) 1f - f else f) * plot.width
+            return plot.left + (if (xAx?.reversed == true) 1f - f else f) * plot.width
         }
+
+        /** Points that count categories are where those of lines are. */
+        private val onEdges get() = primaryValAx?.betweenCategories == false && plots.none { it.type == ChartType.BAR }
 
         /** Center of category [i], or with [edges] its position when points sit on the plot's edges. */
         fun categoryCenter(i: Int, plot: Rect, edges: Boolean): Float = categoryPos(i.toFloat(), plot, edges)
@@ -1099,17 +1125,22 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             val ser = p.series[si]
             for (e in ser.errorBars) for (i in ser.values.indices) {
                 val (at, high, low) = reach(p, si, e, i) ?: continue
-                fun pos(v: Double) = if (e.vertical) valuePos(s, v, plot, ax) else xPos(xs!!, v, plot)
+                fun pos(v: Double) = if (e.vertical) valuePos(s, v, plot, ax) else xPos(xs, v, plot)
                 val other = if (e.vertical) along(i) else valuePos(s, ser.values[i] ?: continue, plot, ax)
                 fun at(v: Float, across: Float) = if (e.vertical) point(other + across, v) else Offset(v, other + across)
                 val color = Color(e.color)
                 val dash = dashes(e.dashes, e.lineWidthPt)
-                val scale = if (e.vertical) s else xs!!
+                val room = when {
+                    e.vertical -> s.min..s.max
+                    xs != null -> xs.min..xs.max
+                    onEdges -> 1.0 - lead..nCat.toDouble() + tail
+                    else -> 0.5 - lead..nCat + tail + 0.5
+                }
                 for (end in listOf(high, low)) {
                     if (end == at) continue
                     drawLine(color, at(pos(at), 0f), at(pos(end), 0f), e.lineWidthPt, pathEffect = dash)
                     // One cut off by the edge of the chart has no end to show.
-                    if (e.endCaps && end >= scale.min && end <= scale.max) drawLine(color, at(pos(end), -ERROR_CAP), at(pos(end), ERROR_CAP), e.lineWidthPt)
+                    if (e.endCaps && end in room) drawLine(color, at(pos(end), -ERROR_CAP), at(pos(end), ERROR_CAP), e.lineWidthPt)
                 }
             }
         }
@@ -1139,7 +1170,7 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             for (si in p.series.indices) drawErrorBars(p, si, s, ax, plot) { categoryCenter(it, plot, edges) }
         }
 
-        fun DrawScope.drawScatter(p: ChartPlot, s: AxisScale, ax: ChartAxis?, xs: AxisScale, plot: Rect) {
+        fun DrawScope.drawScatter(p: ChartPlot, s: AxisScale, ax: ChartAxis?, xs: AxisScale?, plot: Rect) {
             p.series.forEachIndexed { si, ser ->
                 val pts = ser.values.indices.map { xyPoint(ser, it, s, ax, xs, plot) }
                 drawSeriesLine(ser, pts)
@@ -1155,11 +1186,11 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
                 val line = if (average) {
                     t.averages.mapIndexedNotNull { i, v -> if (v == null) null else xOf(ser.takeIf { p.type.isXY } ?: PLAIN, i)?.let { it to v } }
                 } else {
-                    curve(t, xs != null && catAx?.logBase != null)
+                    curve(t, xs != null && xAx?.logBase != null)
                 }
                 val pts = line.map { (x, v) ->
                     val at = valuePos(s, v, plot, ax)
-                    if (xs != null) Offset(xPos(xs, x, plot), at) else point(categoryPos((x - 1).toFloat(), plot, edges), at)
+                    if (p.type.isXY) Offset(xPos(xs, x, plot), at) else point(categoryPos((x - 1).toFloat(), plot, edges), at)
                 }
                 if (pts.size < 2) continue
                 val path = scratchPath.apply { reset() }
@@ -1176,13 +1207,13 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             }
         }
 
-        fun xyPoint(ser: ChartSeries, i: Int, s: AxisScale, ax: ChartAxis?, xs: AxisScale, plot: Rect): Offset? {
+        fun xyPoint(ser: ChartSeries, i: Int, s: AxisScale, ax: ChartAxis?, xs: AxisScale?, plot: Rect): Offset? {
             val y = ser.values.getOrNull(i) ?: return null
             val x = xOf(ser, i) ?: return null
             return Offset(xPos(xs, x, plot), valuePos(s, y, plot, ax))
         }
 
-        fun DrawScope.drawBubbles(p: ChartPlot, s: AxisScale, ax: ChartAxis?, xs: AxisScale, plot: Rect) {
+        fun DrawScope.drawBubbles(p: ChartPlot, s: AxisScale, ax: ChartAxis?, xs: AxisScale?, plot: Rect) {
             class Bubble(val series: ChartSeries, val i: Int, val at: Offset, val radius: Float)
             val largest = largestDiameter(p, plot) / 2
             // Large ones first, so that none hides a smaller one.
