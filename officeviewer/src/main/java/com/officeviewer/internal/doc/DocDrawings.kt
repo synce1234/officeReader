@@ -1,0 +1,187 @@
+package com.officeviewer.internal.doc
+
+import com.officeviewer.internal.diagram.OfficeArt
+import com.officeviewer.internal.ole.LE
+import com.officeviewer.model.ImageData
+import com.officeviewer.model.PageSetup
+
+/**
+ * The shapes of a DOC file that are not in a line of text. A character of the text is where each is anchored: [anchors]
+ * says where that is, and by which number the shape is known among the drawings, at [drawings] in [table].
+ */
+internal class DocDrawings(
+    private val wd: ByteArray,
+    private val table: ByteArray,
+    drawings: Pair<Int, Int>,
+    /** The tables of anchors, each with where the text that its positions count from starts. */
+    anchors: List<Pair<Pair<Int, Int>, Int>>,
+    private val page: PageSetup,
+) {
+    /** A picture anchored in the text. Null alignments leave it to the offsets, which are from what [hRelative] and [vRelative] name. */
+    class Placed(
+        val shape: OfficeArt.Shape,
+        val image: ImageData?,
+        val xPt: Float,
+        val yPt: Float,
+        val widthPt: Float,
+        val heightPt: Float,
+        val hRelative: String,
+        val vRelative: String,
+        val hAlign: String?,
+        val vAlign: String?,
+        val behindText: Boolean,
+        /** Whether text goes around it, instead of over or under it. */
+        val wrapped: Boolean,
+    )
+
+    private class Anchor(val shape: Int, val left: Int, val top: Int, val right: Int, val bottom: Int, val flags: Int)
+
+    /** A shape or, with [children], a group of them that are measured in [area]. */
+    private class Node(val shape: OfficeArt.Shape, val area: IntArray?, val children: List<Node>)
+
+    /** A rectangle in points. */
+    private class Box(val x: Float, val y: Float, val w: Float, val h: Float)
+
+    private val byPosition = HashMap<Int, Anchor>()
+    private val nodes = HashMap<Int, Node>()
+
+    /** Where the entry of each picture of the file is. */
+    private val store = ArrayList<Int>()
+    private val images = HashMap<Int, ImageData?>()
+
+    init {
+        for ((at, base) in anchors) readAnchors(at, base)
+        if (byPosition.isNotEmpty()) readDrawings(drawings)
+    }
+
+    private fun readAnchors(at: Pair<Int, Int>, base: Int) {
+        val (fc, lcb) = at
+        if (fc < 0 || lcb < 4 + ENTRY || lcb > table.size - fc) return
+        val n = (lcb - 4) / ENTRY
+        for (i in 0 until n) {
+            val p = fc + (n + 1) * 4 + i * ANCHOR
+            byPosition[base + LE.i32(table, fc + i * 4)] =
+                Anchor(LE.i32(table, p), LE.i32(table, p + 4), LE.i32(table, p + 8), LE.i32(table, p + 12), LE.i32(table, p + 16), LE.u16(table, p + 20))
+        }
+    }
+
+    private fun readDrawings(at: Pair<Int, Int>) {
+        val (fc, lcb) = at
+        if (fc < 0 || lcb < 8 || lcb > table.size - fc) return
+        val end = fc + lcb
+        val shared = OfficeArt.records(table, fc, end).firstOrNull() ?: return
+        for (r in shared.children()) if (r.type == STORE) r.children().filter { it.type == ENTRY_OF_STORE }.forEach { store.add(it.start) }
+        // A drawing for the text and one for the headers, each after a byte that says which.
+        var p = shared.end + 1
+        while (p < end) {
+            val drawing = OfficeArt.records(table, p, end).firstOrNull() ?: break
+            for (r in drawing.children()) if (r.type == GROUP) node(r, 0)?.children?.forEach { nodes[it.shape.id] = it }
+            p = drawing.end + 1
+        }
+    }
+
+    private fun node(r: OfficeArt.Record, depth: Int): Node? {
+        if (r.type == OfficeArt.SHAPE) return Node(OfficeArt.Shape(table, r.from, r.end), null, emptyList())
+        if (r.type != GROUP || depth > MAX_DEPTH) return null
+        val parts = r.children().mapNotNull { node(it, depth + 1) }
+        // The first says what the group is.
+        val own = parts.firstOrNull()?.shape ?: return null
+        return Node(own, own.groupArea, parts.drop(1))
+    }
+
+    /** The pictures anchored at [position] in the text: one, those of a group, or none for shapes that are not shown. */
+    fun at(position: Int): List<Placed> {
+        val a = byPosition[position] ?: return emptyList()
+        val node = nodes[a.shape] ?: return emptyList()
+        val box = Box(a.left / 20f, a.top / 20f, (a.right - a.left) / 20f, (a.bottom - a.top) / 20f)
+        // What the shape says itself goes before its anchor, made for older versions.
+        val hRelative = (node.shape.property(H_RELATIVE) ?: (a.flags shr 1 and 3)).let { H_RELATIVES.getOrNull(it) } ?: "column"
+        val vRelative = (node.shape.property(V_RELATIVE) ?: (a.flags shr 3 and 3)).let { V_RELATIVES.getOrNull(it) } ?: "paragraph"
+        val hAlign = node.shape.property(H_ALIGN)?.let { H_ALIGNS.getOrNull(it) }
+        val vAlign = node.shape.property(V_ALIGN)?.let { V_ALIGNS.getOrNull(it) }
+        val grouped = node.children.isNotEmpty()
+        val whole = if (grouped) aligned(box, hRelative, vRelative, hAlign, vAlign) else box
+        val behind = a.flags and 0x4000 != 0
+        val wrapped = a.flags shr 5 and 0xF != NO_WRAP
+        val found = ArrayList<Pair<Node, Box>>()
+        collect(node, whole, found)
+        return found.map { (n, b) ->
+            Placed(
+                n.shape, image(n.shape.picture), b.x, b.y, b.w, b.h, hRelative, vRelative,
+                hAlign.takeUnless { grouped }, vAlign.takeUnless { grouped }, behind, wrapped,
+            )
+        }
+    }
+
+    /** A group is aligned as a whole: where that puts it. */
+    private fun aligned(b: Box, hRelative: String, vRelative: String, hAlign: String?, vAlign: String?): Box {
+        val width = if (hRelative == "page") page.widthPt else page.contentWidthPt
+        val height = when (vRelative) {
+            "page" -> page.heightPt
+            "margin" -> page.contentHeightPt
+            else -> 0f
+        }
+        val x = when (hAlign) {
+            "left" -> 0f
+            "center" -> (width - b.w) / 2
+            "right" -> width - b.w
+            else -> b.x
+        }
+        val y = when (vAlign) {
+            "top" -> 0f
+            "center" -> (height - b.h) / 2
+            "bottom" -> height - b.h
+            else -> b.y
+        }
+        return Box(x, y, b.w, b.h)
+    }
+
+    private fun collect(n: Node, box: Box, out: MutableList<Pair<Node, Box>>) {
+        if (n.shape.hidden) return
+        val area = n.area
+        if (area == null) {
+            if (n.shape.picture > 0 && box.w > 0 && box.h > 0) out.add(n to box)
+            return
+        }
+        val w = area[2].toFloat() - area[0]
+        val h = area[3].toFloat() - area[1]
+        if (w <= 0 || h <= 0) return
+        for (c in n.children) {
+            val r = c.shape.groupAnchor ?: continue
+            val x = box.x + (r[0].toFloat() - area[0]) / w * box.w
+            val y = box.y + (r[1].toFloat() - area[1]) / h * box.h
+            collect(c, Box(x, y, (r[2].toFloat() - r[0]) / w * box.w, (r[3].toFloat() - r[1]) / h * box.h), out)
+        }
+    }
+
+    /** Picture [number]: in its entry, or in the main stream where that says. */
+    private fun image(number: Int): ImageData? = images.getOrPut(number) {
+        val p = store.getOrNull(number - 1) ?: return@getOrPut null
+        val header = 36 + LE.u8(table, p + 8 + 33)
+        if (LE.i32(table, p + 4) > header) return@getOrPut Blip.decode(table, p + 8 + header)
+        val at = LE.i32(table, p + 8 + 28)
+        if (at < 0) null else Blip.decode(wd, at)
+    }
+
+    private companion object {
+        const val ANCHOR = 26
+        const val ENTRY = 4 + ANCHOR
+        const val NO_WRAP = 3
+        const val MAX_DEPTH = 32
+
+        const val STORE = 0xF001
+        const val ENTRY_OF_STORE = 0xF007
+        const val GROUP = 0xF003
+
+        const val H_ALIGN = 0x038F
+        const val H_RELATIVE = 0x0390
+        const val V_ALIGN = 0x0391
+        const val V_RELATIVE = 0x0392
+
+        // Inside and outside are the left and the right of odd pages.
+        val H_ALIGNS = listOf(null, "left", "center", "right", "left", "right")
+        val V_ALIGNS = listOf(null, "top", "center", "bottom", "top", "bottom")
+        val H_RELATIVES = listOf("margin", "page", "column", "character")
+        val V_RELATIVES = listOf("margin", "page", "paragraph", "line")
+    }
+}

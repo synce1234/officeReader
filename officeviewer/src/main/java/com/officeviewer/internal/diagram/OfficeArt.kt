@@ -4,7 +4,10 @@ import com.officeviewer.internal.ole.LE
 
 /** What DOC, XLS and PPT files share in how they keep a shape: a container of records, some of them tables of properties. */
 internal object OfficeArt {
-    private const val SHAPE = 0xF004
+    const val SHAPE = 0xF004
+    private const val GROUP_AREA = 0xF009
+    private const val SHAPE_ID = 0xF00A
+    private const val GROUP_ANCHOR = 0xF00F
     private const val CLIENT_ANCHOR = 0xF010
 
     /** Tables of properties: the first, and those of later versions. */
@@ -14,27 +17,55 @@ internal object OfficeArt {
     private const val HIDDEN = 0x03BF
     private const val PACKAGE = 0x03A9
 
+    /** A record of [type] in [data], what it holds starting at [from] and ending before [end]. */
+    class Record(private val data: ByteArray, val type: Int, val from: Int, val end: Int) {
+        val start: Int get() = from - 8
+
+        fun children(): List<Record> = records(data, from, end)
+    }
+
+    /** The records of [data] from [from] on, up to the first that does not end before [to]. */
+    fun records(data: ByteArray, from: Int, to: Int): List<Record> {
+        val out = ArrayList<Record>()
+        var p = from
+        while (p + 8 <= to) {
+            val length = LE.i32(data, p + 4)
+            if (length < 0 || length > to - p - 8) break
+            out.add(Record(data, LE.u16(data, p + 2), p + 8, p + 8 + length))
+            p += 8 + length
+        }
+        return out
+    }
+
     /** A shape in [data], what it consists of starting at [from] and ending before [to]. */
     class Shape(val data: ByteArray, val from: Int, val to: Int) {
         /** The number of its picture among those of the file, from 1; 0 without one. */
         val picture: Int get() = property(PICTURE) ?: 0
 
+        /** What other parts of the file call it by; 0 when it does not say. */
+        val id: Int get() = record(SHAPE_ID, 4)?.let { LE.i32(data, it.from) } ?: 0
+
+        /** For a group: the left, top, right and bottom of the area its shapes are measured in. */
+        val groupArea: IntArray? get() = rectangle(GROUP_AREA)
+
+        /** For a shape in a group: its left, top, right and bottom there. */
+        val groupAnchor: IntArray? get() = rectangle(GROUP_ANCHOR)
+
         val hidden: Boolean get() = property(HIDDEN)?.let { it and 0x20000 != 0 && it and 0x2 != 0 } == true
 
         /** Where it is on a sheet; null for a shape in a group. */
-        val anchor: ByteArray? get() = records().firstOrNull { (p, length) -> type(p) == CLIENT_ANCHOR && length >= 18 }
-            ?.let { (p, _) -> data.copyOfRange(p + 8, p + 26) }
+        val anchor: ByteArray? get() = record(CLIENT_ANCHOR, 18)?.let { data.copyOfRange(it.from, it.from + 18) }
 
         /** The Office package kept with the shape by programs that know more than the file format can say. */
         val savedPackage: ByteArray? get() {
-            for ((p, length) in records()) {
-                if (type(p) !in TABLES) continue
-                val count = LE.u16(data, p) ushr 4
-                val end = p + 8 + length
+            for (r in records(data, from, to)) {
+                if (r.type !in TABLES) continue
+                val count = LE.u16(data, r.start) ushr 4
+                val end = r.end
                 // Values too long for the table follow it, in its order.
-                var at = p + 8 + count * 6
+                var at = r.from + count * 6
                 for (i in 0 until count) {
-                    val entry = p + 8 + i * 6
+                    val entry = r.from + i * 6
                     if (entry + 6 > end) break
                     val id = LE.u16(data, entry)
                     if (id and 0x8000 == 0) continue
@@ -47,30 +78,20 @@ internal object OfficeArt {
             return null
         }
 
-        private fun type(p: Int) = LE.u16(data, p + 2)
+        private fun record(type: Int, size: Int) = records(data, from, to).firstOrNull { it.type == type && it.end - it.from >= size }
 
-        private fun property(id: Int): Int? {
-            for ((p, length) in records()) {
-                if (type(p) !in TABLES) continue
-                for (i in 0 until minOf(LE.u16(data, p) ushr 4, length / 6)) {
-                    val entry = p + 8 + i * 6
+        private fun rectangle(type: Int) = record(type, 16)?.let { r -> IntArray(4) { LE.i32(data, r.from + it * 4) } }
+
+        /** The value of property [id]; null when the shape leaves it as usual. */
+        fun property(id: Int): Int? {
+            for (r in records(data, from, to)) {
+                if (r.type !in TABLES) continue
+                for (i in 0 until minOf(LE.u16(data, r.start) ushr 4, (r.end - r.from) / 6)) {
+                    val entry = r.from + i * 6
                     if (LE.u16(data, entry) and 0x3FFF == id) return LE.i32(data, entry + 2)
                 }
             }
             return null
-        }
-
-        /** Its records: where each starts, and the length of what it holds. */
-        private fun records(): List<Pair<Int, Int>> {
-            val out = ArrayList<Pair<Int, Int>>()
-            var p = from
-            while (p + 8 <= to) {
-                val length = LE.i32(data, p + 4)
-                if (length < 0 || length > to - p - 8) break
-                out.add(p to length)
-                p += 8 + length
-            }
-            return out
         }
     }
 

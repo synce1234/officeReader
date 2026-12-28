@@ -1,0 +1,160 @@
+package com.officeviewer
+
+import com.officeviewer.DocDrawing.Anchor
+import com.officeviewer.DocDrawing.Companion.PICTURE_FRAME
+import com.officeviewer.DocDrawing.Companion.RECTANGLE
+import com.officeviewer.DocDrawing.Companion.container
+import com.officeviewer.DocDrawing.Companion.flags
+import com.officeviewer.DocDrawing.Companion.group
+import com.officeviewer.DocDrawing.Companion.shape
+import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordDocument
+import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordParagraph
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.Base64
+import kotlin.random.Random
+
+/** Pictures floating over or under the text of DOC files. The files are put together by [DocDrawing], not by Word. */
+class DocFloatingTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val png = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+    private fun resource(name: String): File = File(javaClass.classLoader!!.getResource(name)!!.toURI())
+
+    // The text is "Nội dung chính.", with a space at 3 and at 8. Its header is "Đầu trang Báo cáo", with one at 3.
+    private fun drawing() = DocDrawing(resource("header_footer97.doc"))
+    private fun DocDrawing.read() = OfficeReader.read(write(tmp.root.resolve("floating.doc"))) as WordDocument
+
+    private fun objects(blocks: List<WordBlock>) = blocks.filterIsInstance<WordParagraph>().flatMap { it.inlines }
+        .filter { it !is WordInline.Text && it !is WordInline.Field }
+
+    private fun DocDrawing.floats() = objects(read().blocks).map { it as WordInline.Floating }
+
+    private fun box(f: WordInline.Floating) = listOf(f.xPt, f.yPt, f.widthPt, f.heightPt)
+
+    @Test
+    fun pictureIsWhereItsAnchorSays() {
+        for ((flags, relative) in listOf(
+            flags(h = 0, v = 0) to ("margin" to "margin"),
+            flags(h = 1, v = 1) to ("page" to "page"),
+            flags(h = 2, v = 2) to ("column" to "paragraph"),
+        )) {
+            val d = drawing()
+            val f = d.place(Anchor(3, 1026, 200, -400, 2200, 600, flags), shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png))).floats().single()
+            assertArrayEquals(png, f.image!!.bytes)
+            assertEquals(listOf(10f, -20f, 100f, 50f), box(f))
+            assertEquals(relative, f.hRelative to f.vRelative)
+            assertNull(f.hAlign)
+            assertNull(f.vAlign)
+            assertFalse(f.behindText)
+        }
+    }
+
+    @Test
+    fun whatTheShapeSaysOfItsPlaceWins() {
+        val d = drawing()
+        val n = d.picture(png)
+        d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, PICTURE_FRAME, 0x4104 to n, 0x038F to 2, 0x0390 to 0, 0x0391 to 3, 0x0392 to 1))
+        d.place(Anchor(8, 1027, 0, 0, 2000, 1000, flags(behind = true)), shape(1027, PICTURE_FRAME, 0x4104 to n, 0x038F to 3, 0x0390 to 1, 0x0391 to 2, 0x0392 to 0))
+        val (a, b) = d.floats()
+        assertEquals(listOf("center", "margin", "bottom", "page"), listOf(a.hAlign, a.hRelative, a.vAlign, a.vRelative))
+        assertEquals(listOf("right", "page", "center", "margin"), listOf(b.hAlign, b.hRelative, b.vAlign, b.vRelative))
+        assertEquals(listOf(false, true), listOf(a.behindText, b.behindText))
+    }
+
+    /** As in DOCX files: text is not laid out around pictures, which would cover it. */
+    @Test
+    fun pictureTextWrapsAroundIsInItsLine() {
+        val d = drawing()
+        d.place(Anchor(3, 1026, 200, 0, 2200, 1000, flags(wrap = 2)), shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png)))
+        val i = objects(d.read().blocks).single() as WordInline.Image
+        assertArrayEquals(png, i.image.bytes)
+        assertEquals(listOf(100f, 50f), listOf(i.widthPt, i.heightPt))
+    }
+
+    @Test
+    fun pictureOfTheHeaderIsShown() {
+        val d = drawing()
+        d.place(Anchor(3, 2050, 0, 0, 2000, 1000, flags(h = 1, v = 1, behind = true), header = true), shape(2050, PICTURE_FRAME, 0x4104 to d.picture(png)))
+        val doc = d.read()
+        assertTrue(objects(doc.blocks).isEmpty())
+        val f = objects(doc.header).single() as WordInline.Floating
+        assertEquals(listOf(0f, 0f, 100f, 50f), box(f))
+        assertTrue(f.behindText)
+    }
+
+    @Test
+    fun picturesOfAGroupAreWhereTheyAreInIt() {
+        val d = drawing()
+        val n = d.picture(png)
+        val inner = container(0xF003, group(1030, intArrayOf(0, 0, 10, 10), child = intArrayOf(500, 0, 1000, 500)) + shape(1031, PICTURE_FRAME, 0x4104 to n, child = intArrayOf(5, 5, 10, 10)))
+        val whole = container(
+            0xF003,
+            group(1026, intArrayOf(0, 0, 1000, 1000)) + shape(1027, PICTURE_FRAME, 0x4104 to n, child = intArrayOf(0, 500, 500, 1000)) +
+                shape(1028, RECTANGLE, 0x0181 to 0xFF, child = intArrayOf(0, 0, 1000, 1000)) + inner,
+        )
+        val floats = d.place(Anchor(3, 1026, 200, 400, 4200, 2400, flags(h = 1, v = 1)), whole).floats()
+        assertEquals(listOf(listOf(10f, 70f, 100f, 50f), listOf(160f, 45f, 50f, 25f)), floats.map { box(it) })
+    }
+
+    /** The page is 612 by 792 points; the group, of 200 by 100, is centered on it. */
+    @Test
+    fun picturesOfAnAlignedGroupStayTogether() {
+        val d = drawing()
+        val page = (OfficeReader.read(resource("header_footer97.doc")) as WordDocument).page
+        val whole = container(
+            0xF003,
+            group(1026, intArrayOf(0, 0, 200, 100), properties = arrayOf(0x038F to 2, 0x0390 to 1, 0x0391 to 3, 0x0392 to 1)) +
+                shape(1027, PICTURE_FRAME, 0x4104 to d.picture(png), child = intArrayOf(150, 50, 200, 100)),
+        )
+        val f = d.place(Anchor(3, 1026, 0, 0, 4000, 2000, flags()), whole).floats().single()
+        assertEquals(listOf(page.widthPt / 2 + 50, page.heightPt - 50, 50f, 50f), box(f))
+        assertEquals(listOf("page", "page", null, null), listOf(f.hRelative, f.vRelative, f.hAlign, f.vAlign))
+    }
+
+    @Test
+    fun otherAndHiddenShapesAreLeftOut() {
+        val d = drawing()
+        val n = d.picture(png)
+        d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, RECTANGLE, 0x0181 to 0xFF))
+        d.place(Anchor(8, 1027, 0, 0, 2000, 1000, flags()), shape(1027, PICTURE_FRAME, 0x4104 to n, 0x03BF to 0x20002))
+        val doc = d.read()
+        assertTrue(objects(doc.blocks).isEmpty())
+        assertEquals("Nộidungchính.", (doc.blocks.first() as WordParagraph).inlines.joinToString("") { (it as WordInline.Text).text })
+    }
+
+    @Test
+    fun damagedDrawingDoesNotKeepAFileFromOpening() {
+        val d = drawing()
+        val n = d.picture(png)
+        val whole = container(0xF003, group(1026, intArrayOf(0, 0, 0, 0)) + shape(1027, PICTURE_FRAME, 0x4104 to n, child = intArrayOf(0, 0, 5, 5)))
+        d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), whole)
+        d.place(Anchor(8, 1028, 0, 0, 2000, 1000, flags()), shape(1028, PICTURE_FRAME, 0x4104 to 99))
+        val f = d.write(tmp.root.resolve("floating.doc"))
+        assertNotNull(OfficeReader.read(f))
+        val bytes = f.readBytes()
+        val random = Random(1)
+        // From where the drawings are: the tables of the file end with them.
+        repeat(300) {
+            val b = bytes.copyOf()
+            repeat(20) { b[random.nextInt(b.size / 4, b.size)] = random.nextInt().toByte() }
+            f.writeBytes(b)
+            try {
+                assertNotNull(OfficeReader.read(f))
+            } catch (_: OfficeReadException) {
+            }
+        }
+    }
+}

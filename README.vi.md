@@ -422,7 +422,10 @@ và thanh sai số không được vẽ.
 
 ## Chưa hỗ trợ
 
-Biểu đồ bản đồ (hiện ảnh Office lưu sẵn trong DOCX/PPTX nếu có, không thì hiện khung
+Ảnh nổi trong tệp DOC hiện đúng chỗ, kể cả trong đầu trang, chân trang và nhóm hình. Ảnh có chữ chạy quanh thì nằm trong dòng chữ, như với tệp DOCX, vì chữ
+chưa được dàn quanh ảnh. Hộp chữ và hình vẽ nổi trong DOC chưa hiện; ảnh chưa được xoay, lật hay cắt. Ảnh nổi trong ô của bảng lấy vị trí theo lề trang, không theo ô.
+
+Còn thiếu: biểu đồ bản đồ (hiện ảnh Office lưu sẵn trong DOCX/PPTX nếu có, không thì hiện khung
 "Chưa hiển thị được biểu đồ"), biểu đồ trong khung nổi của tệp DOC, SmartArt không có sẵn bản vẽ dự phòng (`drawing*.xml`; trong tệp DOC/XLS/PPT cũ thì hiện ảnh Office lưu sẵn), SmartArt trong khung nổi của tệp DOC, lệnh đồ họa GDI+ (EMF+) và tô hoa văn/gradient trong EMF/WMF,
 hình vẽ trong XLS, tính lại công thức khi chỉ xem (dùng giá trị đã lưu trong tệp; xem mục "Tính công thức khi sửa XLSX"), liên kết trong tệp PPT cũ và liên kết gắn vào cả hình (không phải chữ) trên slide,
 chọn một vùng nhiều ô trong Excel, chọn chữ qua nhiều khung trên một slide, bộ biểu tượng (icon set) và

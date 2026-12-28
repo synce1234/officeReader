@@ -44,7 +44,7 @@ import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
 import java.nio.charset.Charset
 
-/** Parses the Word 97-2003 binary format (MS-DOC). Floating shapes are not read, nor are embedded objects other than charts. SmartArt is a picture in it, read when what it was made from is kept too. */
+/** Parses the Word 97-2003 binary format (MS-DOC). Of floating shapes only pictures are read, and of embedded objects only charts. SmartArt is a picture in it, read when what it was made from is kept too. */
 internal class DocParser(
     private val cf: CompoundFile,
     private val password: String? = null,
@@ -62,6 +62,8 @@ internal class DocParser(
     private var fonts: List<String> = emptyList()
     private lateinit var styles: StyleSheet
     private lateinit var lists: ListTables
+    private lateinit var page: PageSetup
+    private lateinit var drawings: DocDrawings
 
     fun parse(): WordDocument {
         if (LE.u16(wd, 0) != 0xA5EC) throw OfficeReadException("Not a Word document")
@@ -96,6 +98,8 @@ internal class DocParser(
         val (text, fcs) = readText(ccp.sum())
         this.text = text
         this.fcs = fcs
+        page = readPage()
+        drawings = DocDrawings(wd, table, fcLcb(50), listOf(fcLcb(40) to 0, fcLcb(41) to ccpText + ccp[1]), page)
         footnotes = Notes(fcLcb(2), fcLcb(3), base = ccpText, end = ccpText + ccp[1], endnote = false)
         val hddBase = ccpText + ccp[1]
         val (header, footer) = readHeadersAndFooters(hddBase, hddBase + ccp[2])
@@ -107,7 +111,7 @@ internal class DocParser(
         for (kind in listOf(footnotes, endnotes)) kind.refs.forEachIndexed { i, cp -> refs[cp] = kind to i }
         val blocks = Builder(0, ccpText, refs, comments = comments).build()
         return WordDocument(
-            OfficeFormat.DOC, readPage(), blocks,
+            OfficeFormat.DOC, page, blocks,
             header = header, footer = footer,
             footnotes = footnotes.notes, endnotes = endnotes.notes, comments = comments.list,
         ).also { it.lists = lists.all() }
@@ -838,6 +842,15 @@ internal class DocParser(
         return Picture(null, w, h, shape)
     }
 
+    /** Text is not laid out around pictures: one it goes around is put in its line, so that it does not cover any. */
+    private fun floating(p: DocDrawings.Placed): WordInline? {
+        val image = p.image ?: return null
+        if (p.wrapped) return WordInline.Image(image, p.widthPt, p.heightPt)
+        return WordInline.Floating(
+            image, p.widthPt, p.heightPt, p.xPt, p.yPt, p.hRelative, p.vRelative, p.hAlign, p.vAlign, p.behindText,
+        )
+    }
+
     // ---------------------------------------------------------------- blocks
 
     /**
@@ -1042,7 +1055,11 @@ internal class DocParser(
                         flush()
                         parts.last().add(WordInline.Text("\u00A0", rp.copy(comments = ids)))
                     }
-                    '\u0008', '\u0003', '\u0004' -> {}
+                    '\u0008' -> for (p in drawings.at(i)) floating(p)?.let {
+                        flush()
+                        parts.last().add(it)
+                    }
+                    '\u0003', '\u0004' -> {}
                     else -> {
                         if (rp != cur) { flush(); cur = rp }
                         sb.append(
