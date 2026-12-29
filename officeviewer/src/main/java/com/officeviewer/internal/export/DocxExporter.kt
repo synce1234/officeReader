@@ -15,10 +15,12 @@ import com.officeviewer.model.LineRule
 import com.officeviewer.model.LinkTarget
 import com.officeviewer.model.ParagraphProps
 import com.officeviewer.model.PictureElement
+import com.officeviewer.model.PictureLook
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.SlideElement
 import com.officeviewer.model.TabAlign
+import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
@@ -484,16 +486,22 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
 
     private fun pictureInGroup(e: PictureElement, part: String): String {
         val rel = pkg.image(part, "word/media", e.image) ?: return ""
-        val id = nextId++
-        return """<pic:pic><pic:nvPicPr><pic:cNvPr id="$id" name="Picture $id"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>${shown.blip(e, rel)}</pic:blipFill><pic:spPr>${shown.picture(e)}</pic:spPr></pic:pic>"""
+        return picture(e, nextId++, rel)
     }
+
+    private fun picture(e: PictureElement, id: Int, rel: String) =
+        """<pic:pic><pic:nvPicPr><pic:cNvPr id="$id" name="Picture $id"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>${shown.blip(e, rel)}</pic:blipFill><pic:spPr>${shown.picture(e)}</pic:spPr></pic:pic>"""
 
     private fun picture(i: WordInline.Image, part: String, place: WordPlacement?): String {
         val rel = pkg.image(part, "word/media", i.image) ?: return ""
         val cx = emu(i.widthPt * EMU_PER_PT)
         val cy = emu(i.heightPt * EMU_PER_PT)
         val id = nextId++
-        val graphic = """<a:graphic><a:graphicData uri="${OpcMedia.PIC_NS}">${OpcMedia.picture("pic", id.toLong(), rel, 0, 0, cx, cy)}</a:graphicData></a:graphic>"""
+        val look = i.look
+        val turned = Transform(0f, 0f, i.widthPt * EMU_PER_PT, i.heightPt * EMU_PER_PT, look.rotation, look.flipH, look.flipV)
+        val pic = if (look == PictureLook.PLAIN) OpcMedia.picture("pic", id.toLong(), rel, 0, 0, cx, cy)
+        else picture(PictureElement(turned, i.image, look.cropLeft, look.cropTop, look.cropRight, look.cropBottom), id, rel)
+        val graphic = """<a:graphic><a:graphicData uri="${OpcMedia.PIC_NS}">$pic</a:graphicData></a:graphic>"""
         return drawing("Picture", id, cx, cy, graphic, place)
     }
 

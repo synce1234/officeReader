@@ -108,8 +108,6 @@ import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -134,6 +132,7 @@ import com.officeviewer.model.VAlign
 import androidx.compose.runtime.snapshotFlow
 import com.officeviewer.ui.ImageCache
 import com.officeviewer.ui.ZoomableLazyColumn
+import com.officeviewer.ui.drawCropped
 import com.officeviewer.ui.drawImageRect
 import com.officeviewer.ui.drawMissingImage
 import com.officeviewer.ui.rememberImages
@@ -1145,20 +1144,8 @@ private class SlidePainter(
             val bmp = images[el.image]
             val clip = scene.picClips[el]
             if (bmp != null) {
-                val l = el.cropLeft.coerceIn(0f, 0.99f)
-                val t = el.cropTop.coerceIn(0f, 0.99f)
-                val r = el.cropRight.coerceIn(0f, 0.99f - l)
-                val b = el.cropBottom.coerceIn(0f, 0.99f - t)
-                val src = IntOffset((bmp.width * l).toInt(), (bmp.height * t).toInt())
-                val srcSize = IntSize(
-                    (bmp.width * (1 - l - r)).toInt().coerceIn(1, max(1, bmp.width - src.x)),
-                    (bmp.height * (1 - t - b)).toInt().coerceIn(1, max(1, bmp.height - src.y)),
-                )
-                if (clip != null) {
-                    clipPath(clip) { drawImageRect(bmp, 0f, 0f, w, h, src, srcSize) }
-                } else {
-                    drawImageRect(bmp, 0f, 0f, w, h, src, srcSize)
-                }
+                fun DrawScope.draw() = drawCropped(bmp, 0f, 0f, w, h, el.cropLeft, el.cropTop, el.cropRight, el.cropBottom)
+                if (clip != null) clipPath(clip) { draw() } else draw()
             } else {
                 drawMissingImage(0f, 0f, w, h, px)
             }

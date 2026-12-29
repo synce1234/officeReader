@@ -36,6 +36,7 @@ import com.officeviewer.model.LineRule
 import com.officeviewer.model.ParagraphProps
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.TabAlign
+import com.officeviewer.model.PictureLook
 import com.officeviewer.model.TabStop
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
@@ -126,7 +127,10 @@ internal data class LineOp(
     override fun with(stance: Stance) = copy(stance = stance)
 }
 
-/** A picture, or a [chart] / [diagram] when [image] is null. */
+/** A picture in a line of text: its room there, in the units of the layout, and how it is shown. */
+internal class InlinePicture(val room: Rect, val image: ImageData, val look: PictureLook)
+
+/** A picture in the room it has, or a [chart] / [diagram] when [image] is null. */
 internal data class ImageOp(
     val x: Float,
     val y: Float,
@@ -138,6 +142,8 @@ internal data class ImageOp(
     /** Shapes and text boxes, which are taken apart when they are placed: no page has them. */
     val drawing: WordDrawing? = null,
     override val stance: Stance = Stance.PLAIN,
+    /** How [image] is shown. */
+    val look: PictureLook = PictureLook.PLAIN,
 ) : PageOp {
     override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy, stance = stance.moved(dx, dy))
     override fun with(stance: Stance) = copy(stance = stance)
@@ -156,7 +162,7 @@ internal data class TextOp(
     val y: Float,
     val clipTop: Float,
     val clipBottom: Float,
-    val images: List<Pair<Rect, ImageData>>,
+    val images: List<InlinePicture>,
     val leaders: List<Leader>,
     /** Charts in the text flow, placed like [images]. */
     val charts: List<Pair<Rect, Chart>> = emptyList(),
@@ -199,7 +205,7 @@ internal class Page(
     val images: List<ImageData> = (behind + ops).flatMap { op ->
         when (op) {
             is ImageOp -> listOfNotNull(op.image) + op.diagram?.images().orEmpty()
-            is TextOp -> op.images.map { it.second } + op.diagrams.flatMap { it.second.images() }
+            is TextOp -> op.images.map { it.image } + op.diagrams.flatMap { it.second.images() }
             else -> emptyList()
         }
     }.distinct()
@@ -891,11 +897,11 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             "center" -> baseY + (areaH - f.heightPt) / 2
             "bottom" -> baseY + areaH - f.heightPt
             else -> baseY + f.yPt
-        }.let {
+        }.let { it - f.look.roomTopPt }.let {
             // What text goes around is kept on the page, as Word does.
-            if (f.wrap == null) it else it.coerceIn(0f, max(0f, pg.heightPt - f.heightPt))
+            if (f.wrap == null) it else it.coerceIn(0f, max(0f, pg.heightPt - f.look.roomHeight(f.heightPt)))
         }
-        return ImageOp(x, yy, f.widthPt, f.heightPt, f.image, f.chart, f.diagram, f.drawing, Stance(f.order))
+        return f.op(x - f.look.roomLeftPt, yy)
     }
 
     /** Draws floating object [op] on the page being filled. Text is over that of the page even when its box is under it. */
@@ -953,16 +959,20 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
     }
 
     private fun inColumn(f: WordInline.Floating, paraTop: Float, width: Float): ImageOp {
-        val room = max(0f, width - f.widthPt)
+        val room = max(0f, width - f.look.roomWidth(f.widthPt))
         val x = when (f.hAlign) {
             "left" -> 0f
             "center" -> room / 2
             "right" -> room
-            else -> f.xPt.coerceIn(0f, room)
+            else -> (f.xPt - f.look.roomLeftPt).coerceIn(0f, room)
         }
         val top = if (f.vRelative == "paragraph" || f.vRelative == "line") paraTop else 0f
-        return ImageOp(x, max(0f, top + if (f.vAlign == null) f.yPt else 0f), f.widthPt, f.heightPt, f.image, f.chart, f.diagram, f.drawing, Stance(f.order))
+        return f.op(x, max(0f, top + if (f.vAlign == null) f.yPt - f.look.roomTopPt else 0f))
     }
+
+    /** What draws this, with its room at ([x], [y]). */
+    private fun WordInline.Floating.op(x: Float, y: Float) =
+        ImageOp(x, y, look.roomWidth(widthPt), look.roomHeight(heightPt), image, chart, diagram, drawing, Stance(order), look)
 
     /** As [stack], but null when an object was found, and added to [known], that text above it goes around. */
     private fun stackOnce(blocks: List<WordBlock>, width: Float, place: (WordInline.Floating, Float) -> ImageOp, grow: Boolean, known: MutableMap<Int, ImageOp>): Stack? {
@@ -1186,7 +1196,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
     private class TextPara(
         val layout: TextLayoutResult,
         val boxLeft: Float,
-        val images: List<Pair<Int, ImageData>>,
+        val images: List<Pair<Int, ImageSlot>>,
         val leaders: List<Pair<Int, Char>>,
         floats: List<WordInline.Floating>,
         props: ParagraphProps,
@@ -1224,7 +1234,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
                 y = y - lineTop(fromLine),
                 clipTop = lineTop(fromLine),
                 clipBottom = lineBottom(toLine - 1),
-                images = images.mapNotNull { (i, img) -> rects.getOrNull(i)?.let { it to img } },
+                images = images.mapNotNull { (i, s) -> rects.getOrNull(i)?.let { InlinePicture(it, s.image!!, s.look) } },
                 leaders = leaders.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { Leader(it, c) } },
                 charts = charts.mapNotNull { (i, c) -> rects.getOrNull(i)?.let { it to c } },
                 diagrams = diagrams.mapNotNull { (i, d) -> rects.getOrNull(i)?.let { it to d } },
@@ -1254,6 +1264,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         val chart: Chart? = null,
         val diagram: Diagram? = null,
         val drawing: WordDrawing? = null,
+        val look: PictureLook = PictureLook.PLAIN,
     ) : Slot
 
     /** A paragraph ready to be broken into lines. */
@@ -1385,7 +1396,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
                 )
                 is WordInline.Image -> {
                     hasImage = true
-                    slots.add(ImageSlot(b.length, inl.image, inl.widthPt.coerceAtLeast(1f), inl.heightPt.coerceAtLeast(1f)))
+                    slots.add(ImageSlot(b.length, inl.image, inl.look.roomWidth(inl.widthPt).coerceAtLeast(1f), inl.look.roomHeight(inl.heightPt).coerceAtLeast(1f), look = inl.look))
                     b.append(WordLayoutEngine.OBJ)
                 }
                 is WordInline.ChartObject -> {
@@ -1451,7 +1462,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         }
         val shown = around?.second
 
-        val images = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.image?.let { i to it } }
+        val images = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.takeIf { it.image != null }?.let { i to it } }
         val charts = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.chart?.let { i to it } }
         val diagrams = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.diagram?.let { i to it } }
         val drawings = slots.mapIndexedNotNull { i, s -> (s as? ImageSlot)?.drawing?.let { i to it } }

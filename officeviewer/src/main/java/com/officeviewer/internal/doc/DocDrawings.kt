@@ -112,7 +112,7 @@ internal class DocDrawings(
         val hAlign = node.shape.property(H_ALIGN)?.let { H_ALIGNS.getOrNull(it) }
         val vAlign = node.shape.property(V_ALIGN)?.let { V_ALIGNS.getOrNull(it) }
         val grouped = node.children.isNotEmpty()
-        if (!node.shape.hidden && hasShapes(node, 0)) {
+        if (!node.shape.hidden && (hasShapes(node, 0) || grouped && isTurned(node))) {
             val texts = ArrayList<Int>()
             val drawn = ArrayList<DrawnShape>()
             val frame = OfficeArt.upright(turned(node.shape, box))
@@ -122,7 +122,9 @@ internal class DocDrawings(
         val whole = if (grouped) aligned(box, hRelative, vRelative, hAlign, vAlign) else box
         val found = ArrayList<Pair<Node, Box>>()
         collect(node, whole, found)
-        return found.map { (n, b) ->
+        return found.map { (n, anchored) ->
+            // Its anchor is where it is once turned.
+            val b = if (n.shape.picture == 0) anchored else OfficeArt.upright(turned(n.shape, anchored)).let { Box(it.x / EMU, it.y / EMU, it.w / EMU, it.h / EMU) }
             Placed(
                 n.shape, image(n.shape.picture), b.w, b.h,
                 placement(n, a, b, hRelative, vRelative, hAlign.takeUnless { grouped }, vAlign.takeUnless { grouped }, node),
@@ -146,6 +148,10 @@ internal class DocDrawings(
     /** Whether there is more to show of [n] than pictures. */
     private fun hasShapes(n: Node, depth: Int): Boolean =
         if (n.area != null) depth <= MAX_DEPTH && n.children.any { hasShapes(it, depth + 1) } else !n.shape.hidden && n.shape.picture == 0 && !isLeftOut(n.shape.type)
+
+    /** Whether [n] or a group in it is turned or mirrored with all that is in it. */
+    private fun isTurned(n: Node): Boolean =
+        n.area != null && (n.shape.rotation != 0f || n.shape.flips.first || n.shape.flips.second || n.children.any { isTurned(it) })
 
     private fun isLeftOut(type: Int) = type == PICTURE_FRAME || OfficeArt.isWordArt(type)
 
@@ -177,7 +183,10 @@ internal class DocDrawings(
     }
 
     private fun shape(s: OfficeArt.Shape, at: Transform, texts: MutableList<Int>): DrawnShape? {
-        if (s.picture > 0) return image(s.picture)?.let { DrawnShape(PictureElement(at, it)) }
+        if (s.picture > 0) {
+            val (left, top, right, bottom) = s.crops
+            return image(s.picture)?.let { DrawnShape(PictureElement(at, it, left, top, right, bottom)) }
+        }
         if (isLeftOut(s.type)) return null
         val own = s.properties()
         val all = usual + own

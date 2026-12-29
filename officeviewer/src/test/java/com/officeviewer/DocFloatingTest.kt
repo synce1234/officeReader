@@ -338,4 +338,36 @@ class DocFloatingTest {
             }
         }
     }
+
+    /** 100 by 50 points once turned a quarter: before that it is 50 wide and 100 high, about the same middle. */
+    @Test
+    fun turnedMirroredAndCutPicturesStaySoInTheCopy() {
+        val d = drawing()
+        val s = shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png), 0x0004 to (90 shl 16), 0x0100 to 6554, 0x0102 to 16384, 0x0103 to 32768, flags = 0xA40)
+        d.place(Anchor(3, 1026, 200, 0, 2200, 1000, flags(wrap = 2)), s)
+        for (f in d.floats() + objects((OfficeReader.read(d.converted()) as WordDocument).blocks).map { it as WordInline.Floating }) {
+            assertEquals(listOf(35f, -25f, 50f, 100f), box(f))
+            with(f.look) {
+                assertEquals(listOf(0.25f, 0.1f, 0.5f, 0f), listOf(cropLeft, cropTop, cropRight, cropBottom).map { Math.round(it * 1000) / 1000f })
+                assertEquals(listOf(90f, true, false), listOf(rotation, flipH, flipV))
+                assertEquals("text goes around it as it lies", listOf(100f, 50f), listOf(roomWidth(f.widthPt), roomHeight(f.heightPt)))
+            }
+            assertArrayEquals("all of the picture is kept", png, f.image!!.bytes)
+        }
+    }
+
+    @Test
+    fun picturesOfATurnedGroupTurnWithIt() {
+        val d = drawing()
+        val whole = container(
+            0xF003,
+            group(1026, intArrayOf(0, 0, 100, 100), properties = arrayOf(0x0004 to (180 shl 16))) +
+                shape(1027, PICTURE_FRAME, 0x4104 to d.picture(png), child = intArrayOf(0, 0, 50, 50)),
+        )
+        val f = d.place(Anchor(3, 1026, 0, 0, 2000, 2000, flags()), whole).floats().single()
+        val layer = f.drawing!!.layers.single()
+        val e = layer.shapes.elements.single()
+        assertEquals(180f, e.xf.rotation)
+        assertEquals("at the other end of the group", listOf(75, 75), listOf(layer.xPt + (e.xf.x + e.xf.w / 2) / 12700, layer.yPt + (e.xf.y + e.xf.h / 2) / 12700).map { Math.round(it) })
+    }
 }

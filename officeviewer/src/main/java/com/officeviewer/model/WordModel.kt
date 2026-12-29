@@ -174,7 +174,7 @@ class WordTableCell(
 
 sealed interface WordInline {
     class Text(val text: String, val props: RunProps) : WordInline
-    class Image(val image: ImageData, val widthPt: Float, val heightPt: Float) : WordInline {
+    class Image(val image: ImageData, val widthPt: Float, val heightPt: Float, val look: PictureLook = PictureLook.PLAIN) : WordInline {
         internal var placement: WordPlacement? = null
     }
     /** A chart in the text flow, sized like a picture. */
@@ -231,6 +231,8 @@ sealed interface WordInline {
         val drawing: WordDrawing? = null,
         /** What has a higher one is drawn over what has a lower one. */
         val order: Long = 0,
+        /** How [image] is shown. The size and the place are those before it is turned. */
+        val look: PictureLook = PictureLook.PLAIN,
     ) : WordInline {
         /** What floats, as it would be in the text flow, with its placement; only there when read from an old file. */
         internal var content: WordInline? = null

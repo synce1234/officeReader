@@ -7,6 +7,7 @@ import com.officeviewer.model.GeomPath
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.LineStyle
 import com.officeviewer.model.PathCommand
+import com.officeviewer.model.PictureLook
 import com.officeviewer.model.Transform
 import com.officeviewer.model.WrapPoint
 
@@ -24,6 +25,9 @@ internal object OfficeArt {
     private const val PICTURE = 0x0104
     private const val HIDDEN = 0x03BF
     private const val ROTATION = 0x0004
+
+    /** Properties for what is cut off the left, top, right and bottom of a picture. */
+    private val CROPS = listOf(0x0102, 0x0100, 0x0103, 0x0101)
     private const val PACKAGE = 0x03A9
     private const val OUTLINE = 0x0383
     private const val VERTICES = 0x0145
@@ -120,6 +124,9 @@ internal object OfficeArt {
 
         /** Degrees it is turned clockwise. */
         val rotation: Float get() = (property(ROTATION) ?: 0) / 65536f
+
+        /** The parts of its picture cut off at the left, top, right and bottom. */
+        val crops: List<Float> get() = CROPS.map { (property(it) ?: 0) / 65536f }
 
         /** Which text of the document it has, from 1, in the high half, and which of the boxes that text runs through it is in the low one. */
         val text: Int get() = record(CLIENT_TEXT, 4)?.let { LE.i32(data, it.from) } ?: property(TEXT) ?: 0
@@ -421,8 +428,14 @@ internal object OfficeArt {
     /** Where a shape at [at] is before it is turned: when it is more or less on its side, that is not what its file says. */
     fun upright(at: Transform): Transform {
         val turn = (at.rotation % 360 + 360) % 360
-        if (turn !in 45f..135f && turn !in 225f..315f) return at.copy(rotation = turn)
+        if (!PictureLook.isOnItsSide(turn)) return at.copy(rotation = turn)
         return Transform(at.x + (at.w - at.h) / 2, at.y + (at.h - at.w) / 2, at.h, at.w, turn, at.flipH, at.flipV)
+    }
+
+    /** How the picture of [shape], of [widthPt] by [heightPt] before it is turned, is shown. */
+    fun look(shape: Shape, widthPt: Float, heightPt: Float): PictureLook {
+        val (left, top, right, bottom) = shape.crops
+        return PictureLook(left, top, right, bottom, shape.rotation, shape.flips.first, shape.flips.second).withRoom(widthPt, heightPt)
     }
 
     /** The last shape in [d], which may be cut short after it: the containers around it go on in later records. */

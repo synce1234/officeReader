@@ -25,6 +25,7 @@ import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.PageSetup
 import com.officeviewer.model.ParagraphProps
 import com.officeviewer.model.PictureElement
+import com.officeviewer.model.PictureLook
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.TabAlign
 import com.officeviewer.model.TabStop
@@ -1035,16 +1036,39 @@ internal class DocxParser(
                 blip?.let { image(it.relAttr("embed")) } ?: saved ?: return
             }
             if (w <= 0f || h <= 0f) return
+            val look = if (img == null || img === saved) PictureLook.PLAIN else look(container, w, h)
 
             if (container.name == "anchor") {
-                out.add(floating(container, w, h, img, chart, diagram))
+                out.add(floating(container, w, h, img, chart, diagram, look = look))
             } else if (img != null) {
-                out.add(WordInline.Image(img, w, h))
+                out.add(WordInline.Image(img, w, h, look))
             } else if (chart != null) {
                 out.add(WordInline.ChartObject(chart, w, h))
             } else if (diagram != null) {
                 out.add(WordInline.DiagramObject(diagram, w, h))
             }
+        }
+
+        /** How the picture in [container], of [w] by [h] points, is shown. */
+        private fun look(container: XElement, w: Float, h: Float): PictureLook {
+            val pic = container.descendants("pic").firstOrNull() ?: return PictureLook.PLAIN
+            val crop = pic.child("blipFill")?.child("srcRect")
+            val xfrm = pic.path("spPr", "xfrm")
+            fun side(name: String) = (crop?.floatAttr(name) ?: 0f) / 100000f
+            val look = PictureLook(
+                side("l"), side("t"), side("r"), side("b"),
+                (xfrm?.floatAttr("rot") ?: 0f) / 60000f, xfrm?.attr("flipH").isTrue(), xfrm?.attr("flipV").isTrue(),
+            )
+            if (look.rotation % 360f == 0f) return look
+            // Files say how much more room a turned picture takes; those for Word 2007 count from the picture before it is turned.
+            val room = if (compatibilityMode < 14) look else look.withRoom(w, h)
+            val more = container.children.firstOrNull { it.name.startsWith("wrap") }?.child("effectExtent") ?: container.child("effectExtent")
+            fun extra(side: String) = ((more?.floatAttr(side) ?: 0f) / EMU_PER_PT).coerceIn(-MAX_EXTENT_PT, MAX_EXTENT_PT)
+            val whole = room.copy(
+                roomLeftPt = room.roomLeftPt + extra("l"), roomTopPt = room.roomTopPt + extra("t"),
+                roomRightPt = room.roomRightPt + extra("r"), roomBottomPt = room.roomBottomPt + extra("b"),
+            )
+            return if (whole.roomWidth(w) > 0f && whole.roomHeight(h) > 0f) whole else room
         }
 
         private fun outline(polygon: XElement): List<WrapPoint>? {
@@ -1077,6 +1101,7 @@ internal class DocxParser(
             chart: Chart? = null,
             diagram: Diagram? = null,
             drawing: WordDrawing? = null,
+            look: PictureLook = PictureLook.PLAIN,
         ): WordInline.Floating {
             val ph = anchor.child("positionH")
             val pv = anchor.child("positionV")
@@ -1093,9 +1118,10 @@ internal class DocxParser(
                 behindText = anchor.attr("behindDoc") == "1",
                 chart = chart,
                 diagram = diagram,
-                wrap = textWrap(anchor),
+                wrap = look.turn(textWrap(anchor), w, h),
                 drawing = drawing,
                 order = anchor.attr("relativeHeight")?.trim()?.toLongOrNull() ?: 0,
+                look = look,
             )
         }
 
@@ -1152,9 +1178,11 @@ internal class DocxParser(
                 val drawing = shapes(shape, "", extra) { drawn?.shapes.orEmpty() }
                 if (drawing == null || drawn == null) continue
                 // A picture alone stays one.
-                val picture = (drawn.shapes.singleOrNull()?.takeIf { it.text == null }?.element as? PictureElement)?.image?.let { image(shape.child("imagedata")?.let { i -> i.relAttr("id") ?: i.attr("id") }) }
+                val alone = drawn.shapes.singleOrNull()?.takeIf { it.text == null }?.element as? PictureElement
+                val look = alone?.let { PictureLook.of(it).withRoom(drawn.w, drawn.h) } ?: PictureLook.PLAIN
+                val picture = alone?.image?.let { image(shape.child("imagedata")?.let { i -> i.relAttr("id") ?: i.attr("id") }) }
                 if (style["position"] != "absolute") {
-                    out.add(if (picture != null) WordInline.Image(picture, drawn.w, drawn.h) else WordInline.DrawingObject(drawing, drawn.w, drawn.h))
+                    out.add(if (picture != null) WordInline.Image(picture, drawn.w, drawn.h, look) else WordInline.DrawingObject(drawing, drawn.w, drawn.h))
                     continue
                 }
                 fun relative(axis: String, line: String) = when (val r = style["mso-position-$axis-relative"]) {
@@ -1171,9 +1199,10 @@ internal class DocxParser(
                         hAlign = align("horizontal", setOf("left", "center", "right")),
                         vAlign = align("vertical", setOf("top", "center", "bottom")),
                         behindText = order < 0,
-                        wrap = vmlWrap(shape, style),
+                        wrap = look.turn(vmlWrap(shape, style), drawn.w, drawn.h),
                         drawing = drawing.takeIf { picture == null },
                         order = order,
+                        look = look,
                     ),
                 )
             }
@@ -1490,6 +1519,8 @@ internal class DocxParser(
 
         /** The most Word allows between an object and the text around it. */
         const val MAX_DISTANCE_PT = 22 * 72f
+        /** Farthest that the room of a picture goes beyond it. */
+        private const val MAX_EXTENT_PT = 1584f
         const val LIST_PARAGRAPH = "list paragraph"
         private val HEADING = Regex("heading ([1-9])")
 

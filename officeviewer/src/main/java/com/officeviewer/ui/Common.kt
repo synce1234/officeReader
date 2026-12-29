@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.officeviewer.model.ImageData
+import com.officeviewer.model.PictureLook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Collections
@@ -130,6 +131,45 @@ internal fun DrawScope.drawImageRect(
         scale(w / srcSize.width, h / srcSize.height, Offset.Zero)
     }) {
         drawImage(bmp, srcOffset, srcSize, IntOffset.Zero, srcSize, filterQuality = FilterQuality.Medium)
+    }
+}
+
+/**
+ * Draws [bmp] stretched into x, y, w, h without what is cut off its sides, [left] to [bottom] in parts of it. Where less than
+ * nothing is cut off, there is room without picture.
+ */
+internal fun DrawScope.drawCropped(bmp: ImageBitmap, x: Float, y: Float, w: Float, h: Float, left: Float, top: Float, right: Float, bottom: Float) {
+    /** Where the picture starts and ends in its box, and in itself, each in parts of the whole. */
+    fun along(from: Float, to: Float): FloatArray {
+        val a = from.coerceAtMost(0.99f)
+        val b = 1f - to.coerceAtMost(0.99f - a)
+        val first = a.coerceAtLeast(0f)
+        val last = b.coerceAtMost(1f)
+        return floatArrayOf((first - a) / (b - a), (last - a) / (b - a), first, last)
+    }
+    val (x0, x1, fromX, toX) = along(left, right)
+    val (y0, y1, fromY, toY) = along(top, bottom)
+    val src = IntOffset((bmp.width * fromX).toInt(), (bmp.height * fromY).toInt())
+    val size = IntSize(
+        (bmp.width * (toX - fromX)).toInt().coerceIn(1, max(1, bmp.width - src.x)),
+        (bmp.height * (toY - fromY)).toInt().coerceIn(1, max(1, bmp.height - src.y)),
+    )
+    drawImageRect(bmp, x + x0 * w, y + y0 * h, (x1 - x0) * w, (y1 - y0) * h, src, size)
+}
+
+/** Draws [bmp], or what stands for one that cannot be shown, as [look] says in the room x, y, w, h, with [unit] to a point. */
+internal fun DrawScope.drawPicture(bmp: ImageBitmap?, look: PictureLook, x: Float, y: Float, w: Float, h: Float, unit: Float, strokeWidth: Float) {
+    val left = x + look.roomLeftPt * unit
+    val top = y + look.roomTopPt * unit
+    val width = w - (look.roomLeftPt + look.roomRightPt) * unit
+    val height = h - (look.roomTopPt + look.roomBottomPt) * unit
+    val middle = Offset(left + width / 2, top + height / 2)
+    withTransform({
+        if (look.rotation != 0f) rotate(look.rotation, middle)
+        if (look.flipH || look.flipV) scale(if (look.flipH) -1f else 1f, if (look.flipV) -1f else 1f, middle)
+    }) {
+        if (bmp != null) drawCropped(bmp, left, top, width, height, look.cropLeft, look.cropTop, look.cropRight, look.cropBottom)
+        else drawMissingImage(left, top, width, height, strokeWidth)
     }
 }
 

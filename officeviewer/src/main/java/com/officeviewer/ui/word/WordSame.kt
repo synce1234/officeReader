@@ -45,13 +45,13 @@ private fun WordInline.sameAs(o: WordInline): Boolean = this === o || when (this
     is WordInline.Text -> o is WordInline.Text && text == o.text && props == o.props
     is WordInline.Field -> o is WordInline.Field && type == o.type && props == o.props
     is WordInline.NoteRef -> o is WordInline.NoteRef && text == o.text && props == o.props && footnote == o.footnote
-    is WordInline.Image -> o is WordInline.Image && image === o.image && widthPt == o.widthPt && heightPt == o.heightPt
+    is WordInline.Image -> o is WordInline.Image && image === o.image && widthPt == o.widthPt && heightPt == o.heightPt && look == o.look
     is WordInline.ChartObject -> o is WordInline.ChartObject && chart === o.chart && widthPt == o.widthPt && heightPt == o.heightPt
     is WordInline.DiagramObject -> o is WordInline.DiagramObject && diagram === o.diagram && widthPt == o.widthPt && heightPt == o.heightPt
     is WordInline.Floating -> o is WordInline.Floating && image === o.image && chart === o.chart && diagram === o.diagram &&
         widthPt == o.widthPt && heightPt == o.heightPt && xPt == o.xPt && yPt == o.yPt &&
         hRelative == o.hRelative && vRelative == o.vRelative && hAlign == o.hAlign && vAlign == o.vAlign && behindText == o.behindText && wrap == o.wrap &&
-        order == o.order && (if (drawing == null || o.drawing == null) drawing === o.drawing else drawing.sameAs(o.drawing))
+        order == o.order && look == o.look && (if (drawing == null || o.drawing == null) drawing === o.drawing else drawing.sameAs(o.drawing))
     is WordInline.DrawingObject -> o is WordInline.DrawingObject && widthPt == o.widthPt && heightPt == o.heightPt && drawing.sameAs(o.drawing)
 }
 

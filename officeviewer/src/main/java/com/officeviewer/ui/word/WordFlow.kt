@@ -1,5 +1,6 @@
 package com.officeviewer.ui.word
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -42,6 +43,7 @@ import com.officeviewer.model.FieldType
 import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.PictureElement
+import com.officeviewer.model.PictureLook
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.WordBlock
@@ -54,6 +56,7 @@ import com.officeviewer.model.drawings
 import com.officeviewer.model.withTextBoxes
 import com.officeviewer.ui.OfficeStrings
 import com.officeviewer.ui.officeStrings
+import com.officeviewer.ui.drawPicture
 import com.officeviewer.ui.rememberImages
 
 /** A point of the page as sp on the phone: 11pt body text reads like the system's own. */
@@ -233,19 +236,24 @@ private fun FlowObjects(p: WordParagraph) {
     val pictures = remember(p) {
         p.inlines.flatMap { i ->
             when (i) {
-                is WordInline.Image -> listOf(Triple(i.image, i.widthPt, i.heightPt))
-                is WordInline.Floating -> i.image?.let { listOf(Triple(it, i.widthPt, i.heightPt)) } ?: i.drawing?.pictures().orEmpty()
+                is WordInline.Image -> listOf(FlowPicture(i.image, i.widthPt, i.heightPt, i.look))
+                is WordInline.Floating -> i.image?.let { listOf(FlowPicture(it, i.widthPt, i.heightPt, i.look)) } ?: i.drawing?.pictures().orEmpty()
                 is WordInline.DrawingObject -> i.drawing.pictures()
                 else -> emptyList()
             }
         }
     }
     if (pictures.isNotEmpty()) {
-        val images = rememberImages(pictures.map { it.first }.distinct<ImageData>())
-        for ((data, w, h) in pictures) {
+        val images = rememberImages(pictures.map { it.image }.distinct<ImageData>())
+        for (p in pictures) {
+            val look = p.look.withAllRoom(p.widthPt, p.heightPt)
+            val w = look.roomWidth(p.widthPt)
+            val h = look.roomHeight(p.heightPt)
             val shape = Modifier.widthIn(max = (w * SP_PER_PT).dp).fillMaxWidth().aspectRatio(w.coerceAtLeast(1f) / h.coerceAtLeast(1f))
-            val bitmap = images[data]
-            if (bitmap != null) {
+            val bitmap = images[p.image]
+            if (bitmap != null && look != PictureLook.PLAIN) {
+                Canvas(shape) { drawPicture(bitmap, look, 0f, 0f, size.width, size.height, size.width / w.coerceAtLeast(1f), 1f) }
+            } else if (bitmap != null) {
                 androidx.compose.foundation.Image(bitmap, null, shape, contentScale = ContentScale.Fit)
             } else {
                 Box(shape.background(Color(0xFFF0F0F0)))
@@ -260,9 +268,11 @@ private fun FlowObjects(p: WordParagraph) {
     if (drawings > 0) Text(officeStrings().drawingInPages, fontSize = 13.sp, color = Color(0xFF707070))
 }
 
-/** The pictures among the shapes, with their width and height in points. */
-private fun WordDrawing.pictures(): List<Triple<ImageData, Float, Float>> =
-    layers.flatMap { it.shapes.elements }.filterIsInstance<PictureElement>().map { Triple(it.image, it.xf.w / EMU_PT, it.xf.h / EMU_PT) }
+private class FlowPicture(val image: ImageData, val widthPt: Float, val heightPt: Float, val look: PictureLook)
+
+/** The pictures among the shapes, as they are before they are turned or cut. */
+private fun WordDrawing.pictures(): List<FlowPicture> =
+    layers.flatMap { it.shapes.elements }.filterIsInstance<PictureElement>().map { FlowPicture(it.image, it.xf.w / EMU_PT, it.xf.h / EMU_PT, PictureLook.PLAIN) }
 
 private fun RunProps.onScreen(): RunProps = copy(sizePt = sizePt.coerceAtMost(MAX_PT) * SP_PER_PT)
 

@@ -270,7 +270,7 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
             tailArrow = e.child("stroke")?.attr("endarrow").let { it != null && it != "none" },
         )
         val fill = if (plain || geometry.preset == "line" || isOff(e.attr("filled")) || isOff(e.child("fill")?.attr("on"))) null else Fill.Solid(color(e.attr("fillcolor")) ?: Colors.WHITE)
-        val element = if (picture != null) PictureElement(t, picture) else ShapeElement(t, geometry, fill, line, null)
+        val element = if (picture != null) picture(e, t, picture) else ShapeElement(t, geometry, fill, line, null)
         val box = e.child("textbox")
         val text = box?.child(DocxShapes.TEXT)?.let { x -> texts.indexOfFirst { it === x } }
         if (text == null) {
@@ -285,6 +285,14 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
             if (it.startsWith("middle")) VAlign.CENTER else if (it.startsWith("bottom")) VAlign.BOTTOM else VAlign.TOP
         }
         out.add(DrawnShape(element, DocxShapes.box(t, geometry, listOf(inset(0, 7.2f), inset(1, 3.6f), inset(2, 7.2f), inset(3, 3.6f)), anchor, turned), text))
+    }
+
+    /** The picture [image] of [e] at [t], without what is cut off it. */
+    private fun picture(e: XElement, t: Transform, image: ImageData): PictureElement {
+        // In parts of the picture, or in 65536ths of it.
+        fun crop(side: String) = e.child("imagedata")?.attr("crop$side")?.trim().orEmpty()
+            .let { if (it.endsWith("f")) (it.dropLast(1).toFloatOrNull() ?: 0f) / 65536f else it.toFloatOrNull() ?: 0f }
+        return PictureElement(t, image, crop("left"), crop("top"), crop("right"), crop("bottom"))
     }
 
     private fun numbers(s: String?, usual: Float): Pair<Float, Float> {

@@ -28,6 +28,7 @@ import com.officeviewer.model.LineRule
 import com.officeviewer.model.OfficeFormat
 import com.officeviewer.model.PageSetup
 import com.officeviewer.model.ParagraphProps
+import com.officeviewer.model.PictureLook
 import com.officeviewer.model.RunProps
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
@@ -821,7 +822,10 @@ internal class DocParser(
 
     /** A picture in the text; [image] is null when only its size can be read. */
     private class Picture(val image: ImageData?, val widthPt: Float, val heightPt: Float, val shape: OfficeArt.Shape?) {
-        fun inline() = image?.let { WordInline.Image(it, widthPt, heightPt) }
+        /** How it is shown. */
+        val look = shape?.let { OfficeArt.look(it, widthPt, heightPt) } ?: PictureLook.PLAIN
+
+        fun inline() = image?.let { WordInline.Image(it, widthPt, heightPt, look) }
     }
 
     /** The theme Word 2007 and later keep in the file for themselves. */
@@ -916,7 +920,9 @@ internal class DocParser(
         return WordInline.Floating(
             (content as? WordInline.Image)?.image, p.widthPt, p.heightPt,
             place.xPt, place.yPt, place.hRelative, place.vRelative, place.hAlign, place.vAlign, place.behindText,
-            (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram, place.textWrap(), order = place.order.toLong(),
+            (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram,
+            (content as? WordInline.Image)?.look?.turn(place.textWrap(), p.widthPt, p.heightPt) ?: place.textWrap(), order = place.order.toLong(),
+            look = (content as? WordInline.Image)?.look ?: PictureLook.PLAIN,
         ).also { it.content = content }
     }
 

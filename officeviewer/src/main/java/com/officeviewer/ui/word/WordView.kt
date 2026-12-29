@@ -90,8 +90,7 @@ import com.officeviewer.ui.ZoomableLazyColumn
 import com.officeviewer.ui.chart.ChartPainter
 import com.officeviewer.ui.slide.DiagramPainter
 import com.officeviewer.ui.ImageCache
-import com.officeviewer.ui.drawImageRect
-import com.officeviewer.ui.drawMissingImage
+import com.officeviewer.ui.drawPicture
 import com.officeviewer.ui.rememberImages
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
@@ -605,7 +604,7 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
                 return
             }
             val bmp = op.image?.let { images[it] }
-            if (bmp != null) drawImageRect(bmp, op.x, op.y, op.w, op.h) else drawMissingImage(op.x, op.y, op.w, op.h, 1f / scale)
+            drawPicture(bmp, op.look, op.x, op.y, op.w, op.h, 1f, 1f / scale)
         }
         is TextOp -> {
             // Clip only where a paragraph was split across pages, so tall accents are never cut.
@@ -616,10 +615,9 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
                 translate(op.x, op.y) {
                     scale(1f / U, 1f / U, pivot = Offset.Zero) {
                         drawText(op.layout)
-                        for ((r, img) in op.images) {
-                            val bmp = images[img]
-                            if (bmp != null) drawImageRect(bmp, r.left, r.top, r.width, r.height)
-                            else drawMissingImage(r.left, r.top, r.width, r.height, U / scale)
+                        for (p in op.images) {
+                            val r = p.room
+                            drawPicture(images[p.image], p.look, r.left, r.top, r.width, r.height, U, U / scale)
                         }
                         for (l in op.leaders) drawLeader(l)
                     }
