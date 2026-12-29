@@ -795,6 +795,43 @@ class FormulaTest {
     }
 
     @Test
+    fun functionsOfTextDatesAndInterest() {
+        // Mostly the examples on Microsoft's pages
+        val state = open(book(TestSheet("S", false, "A1" to "Marcus Aurelius", "A2" to "Little Red Riding Hood's red hood", "A3" to "38733", "A4" to "38719", "B1" to "a-b", "B2" to "c-d")))
+        fun all(formula: String): String {
+            state.set("A20", "=$formula")
+            return state.all("A20").also { state.set("A20", "") }
+        }
+        val wrong = listOf(
+            "NUMBERVALUE(\"2.500,27\",\",\",\".\")" to "2500.27", "NUMBERVALUE(\"3.5%\")" to "0.035", "NUMBERVALUE(\"9%%\")" to "0.0009", "NUMBERVALUE(\"\")" to "0", "NUMBERVALUE(\"1.2.3\")" to "#VALUE!", "NUMBERVALUE(\"1.2,3\")" to "#VALUE!", "NUMBERVALUE(\" 1 234 \")" to "1234",
+            "FIXED(1234.567,1)" to "1,234.6", "FIXED(1234.567,-1)" to "1,230", "FIXED(-1234.567,-1,TRUE)" to "-1230", "FIXED(44.332)" to "44.33",
+            "DOLLAR(1234.567,2)" to "$1,234.57", "DOLLAR(1234.567,-2)" to "$1,200", "DOLLAR(-1234.567,-2)" to "($1,200)", "DOLLAR(-0.123,4)" to "($0.1230)", "DOLLAR(99.888)" to "$99.89",
+            "UNICHAR(66)" to "B", "UNICHAR(32)&\"x\"" to " x", "UNICHAR(0)" to "#VALUE!", "UNICODE(UNICHAR(128512))" to "128512", "UNICODE(\"B\")" to "66", "UNICODE(\"\")" to "#VALUE!",
+            "DATEVALUE(\"8/22/2011\")" to "40777", "DATEVALUE(\"22-MAY-2011\")" to "40685", "DATEVALUE(\"2011/02/23\")" to "40597", "DATEVALUE(\"May 22, 2011\")" to "40685", "DATEVALUE(\"2011-02-30\")" to "#VALUE!", "DATEVALUE(\"abc\")" to "#VALUE!", "DATEVALUE(5)" to "#VALUE!",
+            "ROUND(TIMEVALUE(\"2:24 AM\"),4)" to "0.1", "ROUND(TIMEVALUE(\"22-Aug-2011 6:35 AM\"),4)" to "0.2743", "TIMEVALUE(\"18:00\")" to "0.75", "TIMEVALUE(\"12:00 am\")" to "0", "TIMEVALUE(\"9:75\")" to "#VALUE!",
+            "WEEKNUM(DATE(2012,3,9))" to "10", "WEEKNUM(DATE(2012,3,9),2)" to "11", "ISOWEEKNUM(DATE(2012,3,9))" to "10", "WEEKNUM(DATE(2021,1,1),21)" to "53", "WEEKNUM(DATE(2024,12,30),21)" to "1", "WEEKNUM(1,5)" to "#NUM!",
+            "NETWORKDAYS.INTL(DATE(2006,1,1),DATE(2006,1,31))" to "22", "NETWORKDAYS.INTL(DATE(2006,2,28),DATE(2006,1,31))" to "-21", "NETWORKDAYS.INTL(DATE(2006,1,1),DATE(2006,2,1),7,{\"2006/1/2\",\"2006/1/16\"})" to "22",
+            "NETWORKDAYS.INTL(DATE(2006,1,1),DATE(2006,2,1),\"0010001\",{\"2006/1/2\",\"2006/1/16\"})" to "20", "NETWORKDAYS.INTL(DATE(2006,1,1),DATE(2006,1,31),1,A3:A4)" to "20", "NETWORKDAYS.INTL(1,9,\"1111111\")" to "0",
+            "WORKDAY.INTL(DATE(2012,1,1),30,0)" to "#NUM!", "WORKDAY.INTL(DATE(2012,1,1),90,11)" to "41013", "TEXT(WORKDAY.INTL(DATE(2012,1,1),30,17),\"m/dd/yyyy\")" to "2/05/2012", "WORKDAY.INTL(1,1,\"1111111\")" to "#VALUE!", "WORKDAY.INTL(1,1,\"x\")" to "#VALUE!",
+            "TEXTBEFORE(A2,\"Red\")" to "Little ", "TEXTBEFORE(A2,\"red\",2)" to "#N/A", "TEXTBEFORE(A2,\"red\",-2,1)" to "Little ", "TEXTBEFORE(A2,\"hood\",,1)" to "Little Red Riding ", "TEXTBEFORE(A1,\" \",,,1)" to "Marcus", "TEXTBEFORE(\"Socrates\",\" \",,,0)" to "#N/A", "TEXTBEFORE(\"Socrates\",\" \",,,1)" to "Socrates",
+            "TEXTAFTER(A2,\"Red\")" to " Riding Hood's red hood", "TEXTAFTER(A2,\"red\",-2,1)" to " Riding Hood's red hood", "TEXTAFTER(\"Socrates\",\" \",,,1)" to "", "TEXTAFTER(A1,{\"x\",\" \"})" to "Aurelius", "TEXTAFTER(\"a\",\"b\",,,,\"none\")" to "none", "TEXTAFTER(\"a\",\"a\",0)" to "#VALUE!", "TEXTAFTER(\"abc\",\"\")" to "abc", "TEXTBEFORE(\"abc\",\"\")" to "",
+            "TEXTBEFORE(B1:B2,\"-\")" to "a;c",
+            "TEXTSPLIT(\"Dakota Lennon Sanchez\",\" \")" to "Dakota,Lennon,Sanchez", "TEXTSPLIT(\"1=a;2=b\",\"=\",\";\")" to "1,a;2,b", "TEXTSPLIT(\"Do. Or do not. There is no try. -Anonymous\",\".\")" to "Do, Or do not, There is no try, -Anonymous",
+            "TEXTSPLIT(\"a.b-c\",{\".\",\"-\"})" to "a,b,c", "TEXTSPLIT(\"a;b\",,\";\")" to "a;b", "TEXTSPLIT(\"a,b;c\",\",\",\";\")" to "a,b;c,#N/A", "TEXTSPLIT(\"a,b;c\",\",\",\";\",,,\"-\")" to "a,b;c,-", "TEXTSPLIT(\"a,,b\",\",\",,TRUE)" to "a,b", "TEXTSPLIT(\"aXbxc\",\"x\",,,1)" to "a,b,c", "TEXTSPLIT(\"a\",\"\")" to "#VALUE!",
+            "ROUND(ACCRINT(39508,39691,39569,0.1,1000,2,0),6)" to "16.666667", "ROUND(ACCRINT(DATE(2008,3,5),39691,39569,0.1,1000,2,0,FALSE),6)" to "15.555556", "ROUND(ACCRINT(DATE(2008,4,5),39691,39569,0.1,1000,2,0,TRUE),6)" to "7.222222",
+            // Three whole half years and two months of 30 days
+            "ROUND(ACCRINT(DATE(2006,1,15),DATE(2008,1,15),DATE(2007,9,15),0.1,1000,2,0),6)" to "166.666667", "ACCRINT(39508,39691,39508,0.1,1000,2)" to "#NUM!",
+            "ROUND(PDURATION(2.5%,2000,2200),2)" to "3.86", "ROUND(PDURATION(0.025/12,1000,1200),1)" to "87.6", "PDURATION(0,1,2)" to "#NUM!", "ROUND(RRI(96,10000,11000),7)" to "0.0009933", "RRI(0,1,2)" to "#NUM!",
+        ).mapNotNull { (formula, text) -> all(formula).let { if (it == text) null else "$formula: $it, not $text" } }
+        assertEquals("", wrong.joinToString("\n"))
+        // In March or in April: that is up to the computer.
+        assertEquals("=DATEVALUE(\"3/4/2024\")", all("DATEVALUE(\"3/4/2024\")"))
+        state.set("C1", "=TEXTSPLIT(A1,\" \")&UNICHAR(66)")
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "C1"), ">_xlfn.TEXTSPLIT(A1,\" \")&amp;_xlfn.UNICHAR(66)<" in cellXml(saved, 0, "C1"))
+    }
+
+    @Test
     fun arraysArePutTogetherAndCut() {
         // As on Microsoft's pages of these functions
         val state = open(

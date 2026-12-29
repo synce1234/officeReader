@@ -16,7 +16,7 @@ internal object FormulaArrays {
     const val MAX_CELLS = 200_000
 
     /** Formulas with one of these take whole ranges wherever they are. */
-    val NAMES = setOf("FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE", "RANDARRAY", "TRANSPOSE", "MAP", "SCAN", "BYROW", "BYCOL", "MAKEARRAY", "REDUCE") + FormulaShapes.ARGUMENTS.keys
+    val NAMES = setOf("FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE", "RANDARRAY", "TRANSPOSE", "MAP", "SCAN", "BYROW", "BYCOL", "MAKEARRAY", "REDUCE", "TEXTSPLIT") + FormulaShapes.ARGUMENTS.keys
 
     inline fun build(rows: Int, cols: Int, usedRows: Int = rows, usedCols: Int = cols, value: (Int, Int) -> Any?): Grid {
         if (usedRows.toLong() * usedCols > MAX_CELLS) throw NoValue()
@@ -200,7 +200,7 @@ internal object FormulaArrays {
         "COUNTIFS" -> (1 until count step 2).toList()
         "SUMIFS", "AVERAGEIFS", "MAXIFS", "MINIFS" -> (2 until count step 2).toList()
         "VLOOKUP", "HLOOKUP" -> listOf(0, 2, 3).filter { it < count }
-        "XMATCH" -> listOf(0)
+        "XMATCH", "TEXTBEFORE", "TEXTAFTER", "NETWORKDAYS.INTL", "WORKDAY.INTL" -> listOf(0)
         "MATCH" -> listOf(0, 2).filter { it < count }
         "XLOOKUP" -> listOf(0, 4, 5).filter { it < count }
         "INDEX" -> (1 until count).toList()
@@ -294,6 +294,8 @@ internal class ArrayShape {
 
     private fun native(name: String, i: Int) = when (name) {
         "SUMPRODUCT" -> true
+        "TEXTBEFORE", "TEXTAFTER" -> i == 1
+        "NETWORKDAYS.INTL", "WORKDAY.INTL" -> i == 3
         "INDEX" -> i == 0
         "MATCH", "XMATCH" -> i == 1
         "LOOKUP", "XLOOKUP", "XNPV" -> i == 1 || i == 2

@@ -41,7 +41,9 @@ internal object FormulaFunctions {
         "PMT" to 3..5, "PV" to 3..5, "FV" to 3..5, "NPER" to 3..5, "RATE" to 3..6, "IPMT" to 4..6, "PPMT" to 4..6, "CUMIPMT" to 6..6, "CUMPRINC" to 6..6,
         "SLN" to 3..3, "SYD" to 4..4, "DB" to 4..5, "DDB" to 4..5, "EFFECT" to 2..2, "NOMINAL" to 2..2,
         "DAYS360" to 2..3, "YEARFRAC" to 2..3, "VDB" to 5..7, "PRICE" to 6..7, "YIELD" to 6..7, "DURATION" to 5..6, "MDURATION" to 5..6,
-        "DISC" to 4..5, "TBILLPRICE" to 3..3, "TBILLYIELD" to 3..3,
+        "DISC" to 4..5, "TBILLPRICE" to 3..3, "TBILLYIELD" to 3..3, "ACCRINT" to 6..8, "PDURATION" to 3..3, "RRI" to 3..3,
+        "NUMBERVALUE" to 1..3, "FIXED" to 1..3, "DOLLAR" to 1..2, "UNICHAR" to 1..1, "UNICODE" to 1..1,
+        "DATEVALUE" to 1..1, "TIMEVALUE" to 1..1, "WEEKNUM" to 1..2, "ISOWEEKNUM" to 1..1,
     )
 
     /** Of [SINGLE]'s kind, but told of errors too. */
@@ -62,6 +64,7 @@ internal object FormulaFunctions {
         "VLOOKUP" to 3..4, "HLOOKUP" to 3..4, "LOOKUP" to 2..3, "XLOOKUP" to 3..6, "INDEX" to 2..3, "MATCH" to 2..3, "XMATCH" to 2..4,
         "OFFSET" to 3..5, "INDIRECT" to 1..2, "ROW" to 0..1, "COLUMN" to 0..1, "ROWS" to 1..1, "COLUMNS" to 1..1,
         "CONCAT" to 1..MANY, "CONCATENATE" to 1..MANY, "TEXTJOIN" to 3..MANY, "NETWORKDAYS" to 2..3, "WORKDAY" to 2..3,
+        "NETWORKDAYS.INTL" to 2..4, "WORKDAY.INTL" to 2..4, "TEXTBEFORE" to 2..6, "TEXTAFTER" to 2..6, "TEXTSPLIT" to 2..6,
         "FILTER" to 2..3, "SORT" to 1..4, "SORTBY" to 2..MANY, "UNIQUE" to 1..3, "SEQUENCE" to 1..4, "RANDARRAY" to 0..5, "TRANSPOSE" to 1..1,
         "NPV" to 2..MANY, "IRR" to 1..2, "MIRR" to 3..3, "XNPV" to 3..3, "XIRR" to 2..3,
     )
@@ -82,9 +85,8 @@ internal object FormulaFunctions {
             "STANDARDIZE TDIST TINV TTEST T.DIST T.INV T.TEST CHIDIST CHIINV CHITEST CHISQ.TEST FDIST FINV FTEST F.TEST ZTEST Z.TEST BINOMDIST " +
             "BINOM.DIST POISSON POISSON.DIST EXPONDIST EXPON.DIST CONFIDENCE CONFIDENCE.NORM CONFIDENCE.T PROB PERMUT PERMUTATIONA COMBIN COMBINA " +
             "GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM " +
-            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH PDURATION RRI ACCRINT DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
-            "NETWORKDAYS.INTL WORKDAY.INTL NUMBERVALUE DOLLAR FIXED UNICHAR UNICODE ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
-            "MIDB FINDB SEARCHB TEXTBEFORE TEXTAFTER TEXTSPLIT " +
+            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
+            "MIDB FINDB SEARCHB " +
             "DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML " +
             "ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR " +
             "BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN"
@@ -93,10 +95,10 @@ internal object FormulaFunctions {
     /** These are no functions here but a part of how formulas are written. */
     private val WRITTEN = setOf("LET", "LAMBDA", "ISOMITTED")
 
-    /** Whether Excel has a function of that name. */
     /** Whether the word [name] may stand for a function: TRUE and FALSE do not. */
     fun isValue(name: String) = knows(name) && name != "TRUE" && name != "FALSE"
 
+    /** Whether Excel has a function of that name. */
     fun knows(name: String) = name in ARGUMENTS || name in NOT_SUPPORTED || name in WRITTEN
 
     /** Whether a function works with single values only, and so with each of an array's. */
@@ -147,6 +149,7 @@ internal object FormulaFunctions {
         private fun n(i: Int, default: Double) = if (i < v.size) n(i) else default
         private fun s(i: Int) = Values.text(v[i])
         private fun whole(i: Int) = truncate(n(i))
+        private fun whole(i: Int, default: Double) = truncate(n(i, default))
         private fun count(i: Int, default: Double = 1.0): Int = truncate(n(i, default)).also { if (it < 0) throw Fail(VALUE) }.coerceAtMost(40_000.0).toInt()
         private val dates = FormulaDates(at.run.date1904)
 
@@ -242,6 +245,16 @@ internal object FormulaFunctions {
             "T" -> v[0] as? String ?: ""
             "N" -> if (v[0] is String) 0.0 else n(0)
 
+            "NUMBERVALUE" -> FormulaStrings.number(s(0), if (v.size > 1) s(1) else ".", if (v.size > 2) s(2) else ",")
+            "FIXED" -> fixed(if (v.size > 2 && Values.truth(v[2])) "0" else "#,##0") { it }
+            "DOLLAR" -> fixed("#,##0") { "\\$$it" }
+            "UNICHAR" -> whole(0).let { c -> if (c < 1 || c > 0x10FFFF) throw Fail(VALUE) else if (c in 55296.0..57343.0) throw Fail(NA) else String(Character.toChars(c.toInt())) }
+            "UNICODE" -> if (s(0).isEmpty()) throw Fail(VALUE) else s(0).codePointAt(0).toDouble()
+
+            "DATEVALUE" -> FormulaStrings.dateValue(v[0] as? String ?: throw Fail(VALUE), dates)
+            "TIMEVALUE" -> FormulaStrings.timeValue(v[0] as? String ?: throw Fail(VALUE), dates)
+            "WEEKNUM" -> dates.week(n(0), whole(1, 1.0).toInt())
+            "ISOWEEKNUM" -> dates.week(n(0), 21)
             "TODAY" -> floor(at.run.now)
             "NOW" -> at.run.now
             "DATE" -> dates.serial(whole(0).let { if (it in 0.0..1899.0) it + 1900 else it }, whole(1), whole(2))
@@ -302,6 +315,9 @@ internal object FormulaFunctions {
             "DURATION" -> bond(4).duration(n(3))
             "MDURATION" -> bond(4).modifiedDuration(n(3))
             "DISC" -> FormulaFinance.disc(dates, floor(n(0)), floor(n(1)), n(2), n(3), truncate(n(4, 0.0)))
+            "ACCRINT" -> FormulaFinance.accrued(dates, floor(n(0)), floor(n(1)), floor(n(2)), n(3), n(4), whole(5), whole(6, 0.0), v.size < 8 || Values.truth(v[7]))
+            "PDURATION" -> if (n(0) <= 0 || n(1) <= 0 || n(2) <= 0) throw Fail(NUM) else (Math.log(n(2)) - Math.log(n(1))) / Math.log1p(n(0))
+            "RRI" -> if (n(0) <= 0 || n(1) == 0.0) throw Fail(NUM) else Values.power(n(2) / n(1), 1 / n(0)) - 1
             "TBILLPRICE" -> FormulaFinance.billPrice(dates, floor(n(0)), floor(n(1)), n(2))
             "TBILLYIELD" -> FormulaFinance.billYield(dates, floor(n(0)), floor(n(1)), n(2))
             else -> throw NoValue()
@@ -325,6 +341,15 @@ internal object FormulaFunctions {
             if (x == 0.0 || x.isNaN() || x.isInfinite()) return x
             val d = truncate(digits).coerceIn(-400.0, 400.0).toInt()
             return BigDecimal(x).round(MathContext(15)).setScale(d, mode).toDouble()
+        }
+
+        /** A number as text with the decimals that the second argument asks for, two unless it is there. */
+        private inline fun fixed(whole: String, change: (String) -> String): String {
+            val digits = whole(1, 2.0)
+            if (digits > 127) throw Fail(VALUE)
+            val x = round(n(0), digits, RoundingMode.HALF_UP)
+            val code = change(whole + if (digits > 0) "." + "0".repeat(digits.toInt()) else "")
+            return NumberFormatter.format(x, if (code.startsWith("\\")) "$code;($code)" else code).text
         }
 
         private fun substitute(): String {
@@ -370,6 +395,31 @@ internal object FormulaFunctions {
         /** The numbers of rows or columns that the arguments after the first have, each of which may be several. */
         private fun chosenLines(): List<Double> = (1 until args.size).flatMap { i ->
             grid(i).let { g -> List(g.rows * g.cols) { truncate(Values.number(Values.checked(g.get(it / g.cols, it % g.cols)))) } }
+        }
+
+        private fun texts(i: Int): List<String> = arrays { grid(i) }.let { g -> List(g.rows * g.cols) { Values.text(g.get(it / g.cols, it % g.cols)) } }
+
+        /** Whether a choice that is off unless it is given is on. */
+        private fun choice(i: Int) = !omitted(i) && Values.truth(v(i))
+
+        /** The days off, 0 for Sunday, by the numbers NETWORKDAYS.INTL has for them or a text such as "0000011" from Monday on. */
+        private fun weekend(x: Any?): Set<Int> {
+            if (x is String) {
+                if (x.length != 7 || x.any { it != '0' && it != '1' }) throw Fail(VALUE)
+                return x.indices.filter { x[it] == '1' }.map { (it + 1) % 7 }.toSet()
+            }
+            return when (val type = truncate(Values.number(x)).toInt()) {
+                in 1..7 -> setOf((type + 5) % 7, (type + 6) % 7)
+                in 11..17 -> setOf(type - 11)
+                else -> throw Fail(NUM)
+            }
+        }
+
+        /** The days in an argument, where text is read as a date. */
+        private fun holidays(i: Int, dates: FormulaDates): List<Double> {
+            val out = ArrayList<Double>()
+            visit(arrays { grid(i) }) { if (it is String) out.add(FormulaStrings.dateValue(it, dates)) else if (it != null) out.add(floor(Values.number(it))) }
+            return out
         }
 
         private fun cells(i: Int): AreaGrid = Values.checked(raw(i)) as? AreaGrid ?: throw Fail(VALUE)
@@ -531,14 +581,25 @@ internal object FormulaFunctions {
                 values(2) { x, _ -> Values.text(x).let { if (!skip || it.isNotEmpty()) parts.add(it) } }
                 parts.joinToString(by).also { if (it.length > Formula.MAX_TEXT) throw Fail(VALUE) }
             }
-            "NETWORKDAYS", "WORKDAY" -> {
+            "TEXTBEFORE", "TEXTAFTER" -> {
+                val found = FormulaStrings.beside(Values.text(v(0)), texts(1), truncate(n(2, 1.0)).coerceIn(-40_000.0, 40_000.0).toInt(), choice(3), choice(4), after = name == "TEXTAFTER")
+                found ?: if (args.size > 5) raw(5) else NA
+            }
+            "TEXTSPLIT" -> arrays {
+                FormulaStrings.split(Values.text(one(0)), if (omitted(1)) null else texts(1), if (omitted(2)) null else texts(2), choice(4), choice(3), if (omitted(5)) NA else one(5))
+            }
+            "NETWORKDAYS", "WORKDAY", "NETWORKDAYS.INTL", "WORKDAY.INTL" -> {
                 val dates = FormulaDates(at.run.date1904)
-                val off = if (args.size > 2) numbers(2..2).map { floor(it) }.toHashSet() else emptySet()
-                fun works(day: Double) = dates.weekday(day) in 1..5 && day !in off
+                val chosen = name.endsWith(".INTL")
+                val week = if (chosen && !omitted(2)) weekend(v(2)) else setOf(0, 6)
+                val off = if (args.size > (if (chosen) 3 else 2)) (if (chosen) holidays(3, dates) else numbers(2..2).map { floor(it) }).toHashSet() else emptySet()
+                fun works(day: Double) = dates.weekday(day) !in week && day !in off
                 val from = floor(n(0))
                 val to = truncate(n(1))
-                if (from < 0 || abs(if (name == "WORKDAY") to else to - from) > 200_000) throw Fail(NUM)
-                if (name == "NETWORKDAYS") {
+                val counts = name.startsWith("NETWORKDAYS")
+                if (from < 0 || abs(if (counts) to - from else to) > 200_000) throw Fail(NUM)
+                if (!counts && week.size == 7) throw Fail(VALUE)
+                if (counts) {
                     var k = 0
                     var d = min(from, to)
                     while (d <= max(from, to)) if (works(d++)) k++
@@ -923,6 +984,24 @@ internal class FormulaDates(private val date1904: Boolean) {
 
     /** 0 for Sunday. */
     fun weekday(serial: Double): Int = ((checked(serial).toLong() + (if (date1904) 1462 else 0) + 6) % 7).toInt()
+
+    /** The week of the year by one of WEEKNUM's ways of counting: 21 is that of ISO, the others begin a new week 1 on 1 January. */
+    fun week(serial: Double, type: Int): Double {
+        val day = checked(serial)
+        if (type == 21) {
+            // The week belongs to the year that has its Thursday.
+            val thursday = day - (weekday(day) + 6) % 7 + 3
+            return floor((thursday - serial(civil(thursday)[0].toDouble(), 1.0, 1.0)) / 7) + 1
+        }
+        val first = when (type) {
+            1, 17 -> 0
+            2 -> 1
+            in 11..16 -> type - 10
+            else -> throw Fail(NUM)
+        }
+        val start = serial(civil(day)[0].toDouble(), 1.0, 1.0)
+        return floor((day - start + (weekday(start) - first + 7) % 7) / 7) + 1
+    }
 
     private fun lastOfMonth(d: IntArray) = d[2] == lengthOf(d[0], d[1])
 

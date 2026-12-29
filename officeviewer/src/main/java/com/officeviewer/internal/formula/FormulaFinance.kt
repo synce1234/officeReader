@@ -159,6 +159,29 @@ internal object FormulaFinance {
         return sum
     }
 
+    /** ACCRINT: the interest that a bond bought between payments has run up since its [issue]. */
+    fun accrued(dates: FormulaDates, issue: Double, first: Double, settlement: Double, rate: Double, par: Double, times: Double, basis: Double, fromIssue: Boolean): Double {
+        if (rate <= 0 || par <= 0 || issue >= settlement || times !in setOf(1.0, 2.0, 4.0) || basis !in setOf(0.0, 1.0, 2.0, 3.0, 4.0)) throw Fail(NUM)
+        val months = 12 / times
+        // How Excel counts on from the first payment, or over several periods without the issue, is not documented.
+        if (settlement > first || !fromIssue && dates.monthsBefore(first, months) > issue) throw NoValue()
+        var periods = 0.0
+        var n = 0
+        do {
+            val end = dates.monthsBefore(first, n * months)
+            val start = dates.monthsBefore(first, ++n * months)
+            if (start < settlement) {
+                val whole = when (basis) {
+                    1.0 -> end - start
+                    3.0 -> 365 / times
+                    else -> 360 / times
+                }
+                periods += if (issue <= start && end <= settlement) 1.0 else dates.days(maxOf(start, issue), minOf(end, settlement), basis) / whole
+            }
+        } while (start > issue)
+        return par * rate / times * periods
+    }
+
     /**
      * A bond with [times] payments a year of [rate] on 100, seen from the day [settlement]; [basis] is how days count.
      * What is owed at the end is not part of it.
