@@ -968,7 +968,8 @@ internal fun textAt(page: Page, x: Float, y: Float, slop: Float): TextOp? {
         val b = flatBox(op)
         val p = op.local(Offset(x, y))
         if (p.x < b.left - slop || p.x > b.right + slop) continue
-        val d = maxOf(b.top - p.y, p.y - b.bottom, 0f)
+        // WordArt may be all over the page, as a watermark is, and leaves what is near other text to that.
+        val d = maxOf(b.top - p.y, p.y - b.bottom, 0f) + if (op.stretch != null) slop else 0f
         // Of texts one over the other, the one on top.
         if (d < bestD || d == 0f && p.x in b.left..b.right) {
             best = op

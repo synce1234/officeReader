@@ -3,6 +3,7 @@ package com.officeviewer.internal.export
 import com.officeviewer.internal.diagram.DiagramMargins
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.DocxShapes
+import com.officeviewer.internal.docx.TextEffects
 import com.officeviewer.internal.edit.NewImage.Companion.EMU_PER_PT
 import com.officeviewer.internal.edit.OpcMedia
 import com.officeviewer.internal.export.PackageWriter.Companion.esc
@@ -24,6 +25,7 @@ import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
+import com.officeviewer.model.WordArt
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
@@ -306,6 +308,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         if (r.underline != base.underline) append("""<w:u w:val="${if (r.underline) "single" else "none"}"/>""")
         if (r.highlight != null && highlight == null) append(shading(r.highlight))
         if (sayPosition || r.vertAlign != base.vertAlign) append("""<w:vertAlign w:val="${r.vertAlign.name.lowercase()}"/>""")
+        if (r.effect != base.effect || r.color != base.color) append(TextEffects.write(r))
     }
 
     private fun flag(name: String, on: Boolean) = if (on) "<w:$name/>" else """<w:$name w:val="0"/>"""
@@ -481,7 +484,12 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
             val sides = listOf("lIns", "tIns", "rIns", "bIns").zip(insets).joinToString("") { (name, v) -> """ $name="${(v * EMU_PER_PT).roundToInt().coerceAtLeast(0)}"""" }
             """ rot="0"$vert wrap="square"$sides anchor="$anchor""""
         }
-        return """<wps:wsp><wps:cNvPr id="$id" name="Shape $id"/><wps:cNvSpPr/><wps:spPr>${shown.shape(e, part)}</wps:spPr>$text<wps:bodyPr$how><a:noAutofit/></wps:bodyPr></wps:wsp>"""
+        return """<wps:wsp><wps:cNvPr id="$id" name="Shape $id"/><wps:cNvSpPr/><wps:spPr>${shown.shape(e, part)}</wps:spPr>$text<wps:bodyPr$how>${box?.art?.let(::warp).orEmpty()}<a:noAutofit/></wps:bodyPr></wps:wsp>"""
+    }
+
+    private fun warp(art: WordArt): String {
+        val values = art.adjust.entries.joinToString("") { (name, v) -> """<a:gd name="${esc(name)}" fmla="val ${v.roundToInt()}"/>""" }
+        return """<a:prstTxWarp prst="${esc(art.warp)}"><a:avLst>$values</a:avLst></a:prstTxWarp>"""
     }
 
     private fun pictureInGroup(e: PictureElement, part: String): String {
@@ -634,10 +642,11 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
         private const val NOTE_BOOKMARK = "_Note"
         private const val CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
         private const val WPS_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+        private const val W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
         private const val WPG_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
         private const val NS = """xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${PackageWriter.REL}" """ +
             """xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="${OpcMedia.A_NS}" xmlns:pic="${OpcMedia.PIC_NS}" """ +
-            """xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="$WPS_NS" xmlns:wpg="$WPG_NS""""
+            """xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="$WPS_NS" xmlns:wpg="$WPG_NS" xmlns:w14="$W14_NS" mc:Ignorable="w14""""
         private val DATE = Regex("""\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?""")
         private val HIGHLIGHTS: Map<Int, String> = DocxParser.HIGHLIGHT.entries.associate { (name, color) -> color to name!! }
 

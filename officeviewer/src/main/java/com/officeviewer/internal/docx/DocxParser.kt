@@ -277,6 +277,8 @@ internal class DocxParser(
                 "vanish" -> r.copy(hidden = e.boolVal())
                 "sz" -> e.intAttr("val")?.let { r.copy(sizePt = it / 2f) } ?: r
                 "color" -> r.copy(color = wordColor(e))
+                "textFill" -> TextEffects.filled(r, e, theme)
+                "textOutline" -> TextEffects.outlined(r, e, theme)
                 "highlight" -> r.copy(highlight = HIGHLIGHT[e.attr("val")])
                 "shd" -> shading(e)?.let { r.copy(highlight = it) } ?: r
                 "vertAlign" -> r.copy(

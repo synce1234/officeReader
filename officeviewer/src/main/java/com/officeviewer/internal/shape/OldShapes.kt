@@ -3,6 +3,7 @@ package com.officeviewer.internal.shape
 import com.officeviewer.model.GeomPath
 import com.officeviewer.model.Geometry
 import com.officeviewer.model.PathCommand
+import com.officeviewer.model.WordArt
 import kotlin.math.min
 
 /**
@@ -12,11 +13,37 @@ import kotlin.math.min
 internal object OldShapes {
     private const val SPACE = 21600f
 
-    /** Whether shapes of type [spt] are letters bent along lines, which are not drawn. */
+    /** The warps of the types from [FIRST_WARP] on. */
+    private const val FIRST_WARP = 136
+    private val WARPS = listOf(
+        "Plain", "Stop", "Triangle", "TriangleInverted", "Chevron", "ChevronInverted", "RingInside", "RingOutside",
+        "ArchUp", "ArchDown", "Circle", "Button", "ArchUpPour", "ArchDownPour", "CirclePour", "ButtonPour",
+        "CurveUp", "CurveDown", "CascadeUp", "CascadeDown", "Wave1", "Wave2", "DoubleWave1", "Wave4",
+        "Inflate", "Deflate", "InflateBottom", "DeflateBottom", "InflateTop", "DeflateTop", "DeflateInflate", "DeflateInflateDeflate",
+        "FadeRight", "FadeLeft", "FadeUp", "FadeDown", "SlantUp", "SlantDown", "CanUp", "CanDown",
+    ).map { "text$it" }
+
+    /** Whether shapes of type [spt] are letters bent along lines. */
     fun isWordArt(spt: Int) = spt in 24..31 || spt in 136..175
 
     /** Whether [spt] is the number of a shape that is always the same. */
     fun isUsual(spt: Int) = spt in 1..202 && !isWordArt(spt)
+
+    /** How the letters of a shape of type [spt] are bent, with the adjust values it has of its own; those of the oldest types are not. */
+    fun wordArt(spt: Int, own: List<Int?>): WordArt {
+        val warp = WARPS.getOrNull(spt - FIRST_WARP) ?: return WordArt("textPlain")
+        val first = own.getOrNull(0)
+        val second = own.getOrNull(1)
+        fun angle(v: Int) = ((v / 65536f % 360 + 360) % 360) * 60000f
+        fun part(v: Int) = v / SPACE * 100000f
+        fun of(vararg values: Pair<String, Float?>) = WordArt(warp, values.mapNotNull { (name, v) -> v?.let { name to it } }.toMap())
+        return when (spt) {
+            in 144..147 -> of("adj" to first?.let(::angle))
+            in 148..151 -> of("adj1" to first?.let(::angle), "adj2" to second?.let { part(it) * 2 })
+            in 156..159 -> of("adj1" to first?.let(::part), "adj2" to second?.let { part(it - 10800) })
+            else -> of("adj" to first?.let(::part))
+        }
+    }
 
     /** The name DrawingML has for a shape of type [spt]; "rect" for those that are not told apart. */
     fun preset(spt: Int): String = PRESETS[spt] ?: "rect"

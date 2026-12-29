@@ -988,7 +988,7 @@ private class SlidePainter(
     fun draw(scope: DrawScope, slide: Slide, wPt: Float, hPt: Float) {
         slide.background?.let { bg ->
             if (bg is Fill.Solid) scope.drawRect(Color(bg.color), Offset.Zero, androidx.compose.ui.geometry.Size(wPt, hPt))
-            else scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt)
+            else scope.drawFill(bg, rectPath(wPt, hPt), wPt, hPt, images)
         }
         for (el in slide.elements) {
             val m = move?.takeIf { el.source?.item == it.item }
@@ -1015,36 +1015,6 @@ private class SlidePainter(
         lineTo(w, h)
         lineTo(0f, h)
         close()
-    }
-
-    private fun DrawScope.drawFill(fill: Fill, path: Path, w: Float, h: Float) {
-        when (fill) {
-            is Fill.Solid -> drawPath(path, Color(fill.color))
-            is Fill.Gradient -> {
-                val stops = fill.stops.sortedBy { it.first }.map { it.first.coerceIn(0f, 1f) to Color(it.second) }.toTypedArray()
-                when {
-                    stops.isEmpty() -> return
-                    stops.size == 1 -> drawPath(path, stops[0].second)
-                    fill.radial -> drawPath(
-                        path,
-                        Brush.radialGradient(*stops, center = Offset(w / 2, h / 2), radius = max(hypot(w, h) / 2, 1f)),
-                    )
-                    else -> {
-                        val a = Math.toRadians(fill.angle.toDouble())
-                        val dx = cos(a).toFloat()
-                        val dy = sin(a).toFloat()
-                        val half = (abs(w * dx) + abs(h * dy)) / 2
-                        val c = Offset(w / 2, h / 2)
-                        val d = Offset(dx * half, dy * half)
-                        drawPath(path, Brush.linearGradient(*stops, start = c - d, end = c + d))
-                    }
-                }
-            }
-            is Fill.Picture -> {
-                val bmp = images[fill.image] ?: return
-                clipPath(path) { drawImageRect(bmp, 0f, 0f, w, h) }
-            }
-        }
     }
 
     /** Runs [block] in the element's box (points), rotated; [mirror] also applies the flips. */
@@ -1076,7 +1046,7 @@ private class SlidePainter(
             val opacity = if (fill is Fill.Solid) Color(fill.color).alpha else 1f
             for (p in sp.parts) {
                 if (fill != null && p.filled) {
-                    drawFill(fill, p.path, w, h)
+                    drawFill(fill, p.path, w, h, images)
                     if (p.shade != 0f) drawPath(p.path, (if (p.shade > 0f) Color.White else Color.Black).copy(alpha = abs(p.shade) * opacity))
                 }
                 if (line != null && p.stroked) drawPath(p.path, Color(line.color), style = stroke)
@@ -1172,7 +1142,7 @@ private class SlidePainter(
                     translate(x, y) {
                         cell.fill?.let { f ->
                             if (f is Fill.Solid) drawRect(Color(f.color), Offset.Zero, androidx.compose.ui.geometry.Size(w, h))
-                            else drawFill(f, rectPath(w, h), w, h)
+                            else drawFill(f, rectPath(w, h), w, h, images)
                         }
                         scene.texts[cell.text]?.let { drawTextBody(cell.text, it, w, h) }
                     }
@@ -1206,4 +1176,35 @@ private val slideDashCache = HashMap<Int, PathEffect>()
 private fun slideDash(on: Float, off: Float): PathEffect {
     val k = ((on * 100f).roundToInt() shl 16) xor (off * 100f).roundToInt()
     return slideDashCache.getOrPut(k) { PathEffect.dashPathEffect(floatArrayOf(on, off)) }
+}
+
+/** Fills [path], in a box of [w] by [h] from the top left. A picture that is not in [images] is left out. */
+internal fun DrawScope.drawFill(fill: Fill, path: Path, w: Float, h: Float, images: Map<ImageData, ImageBitmap> = emptyMap()) {
+    when (fill) {
+        is Fill.Solid -> drawPath(path, Color(fill.color))
+        is Fill.Gradient -> {
+            val stops = fill.stops.sortedBy { it.first }.map { it.first.coerceIn(0f, 1f) to Color(it.second) }.toTypedArray()
+            when {
+                stops.isEmpty() -> return
+                stops.size == 1 -> drawPath(path, stops[0].second)
+                fill.radial -> drawPath(
+                    path,
+                    Brush.radialGradient(*stops, center = Offset(w / 2, h / 2), radius = max(hypot(w, h) / 2, 1f)),
+                )
+                else -> {
+                    val a = Math.toRadians(fill.angle.toDouble())
+                    val dx = cos(a).toFloat()
+                    val dy = sin(a).toFloat()
+                    val half = (abs(w * dx) + abs(h * dy)) / 2
+                    val c = Offset(w / 2, h / 2)
+                    val d = Offset(dx * half, dy * half)
+                    drawPath(path, Brush.linearGradient(*stops, start = c - d, end = c + d))
+                }
+            }
+        }
+        is Fill.Picture -> {
+            val bmp = images[fill.image] ?: return
+            clipPath(path) { drawImageRect(bmp, 0f, 0f, w, h) }
+        }
+    }
 }

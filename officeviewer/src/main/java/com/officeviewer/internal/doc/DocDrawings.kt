@@ -12,6 +12,7 @@ import com.officeviewer.model.PageSetup
 import com.officeviewer.model.PictureElement
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.Transform
+import com.officeviewer.model.HAlign
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.WordPlacement
 import com.officeviewer.model.WordPlacement.Wrap
@@ -150,13 +151,13 @@ internal class DocDrawings(
 
     /** Whether there is more to show of [n] than pictures. */
     private fun hasShapes(n: Node, depth: Int): Boolean =
-        if (n.area != null) depth <= MAX_DEPTH && n.children.any { hasShapes(it, depth + 1) } else !n.shape.hidden && n.shape.picture == 0 && !isLeftOut(n.shape.type)
+        if (n.area != null) depth <= MAX_DEPTH && n.children.any { hasShapes(it, depth + 1) } else !n.shape.hidden && n.shape.picture == 0 && !isLeftOut(n.shape)
 
     /** Whether [n] or a group in it is turned or mirrored with all that is in it. */
     private fun isTurned(n: Node): Boolean =
         n.area != null && (n.shape.rotation != 0f || n.shape.flips.first || n.shape.flips.second || n.children.any { isTurned(it) })
 
-    private fun isLeftOut(type: Int) = type == PICTURE_FRAME || OldShapes.isWordArt(type)
+    private fun isLeftOut(s: OfficeArt.Shape) = s.type == PICTURE_FRAME || OldShapes.isWordArt(s.type) && s.letters == null
 
     /** [shape] at [box] in EMU, as its file says. */
     private fun turned(shape: OfficeArt.Shape, box: Box) = Transform(box.x * EMU, box.y * EMU, box.w * EMU, box.h * EMU, shape.rotation, shape.flips.first, shape.flips.second)
@@ -190,9 +191,16 @@ internal class DocDrawings(
             val (left, top, right, bottom) = s.crops
             return image(s.picture)?.let { DrawnShape(PictureElement(at, it, left, top, right, bottom)) }
         }
-        if (isLeftOut(s.type)) return null
+        if (isLeftOut(s)) return null
         val own = s.properties()
         val all = usual + own
+        s.letters?.let { text ->
+            val look = DocxShapes.Letters(
+                text, s.lettersFont, s.lettersBold, s.lettersItalic, LETTERS_ALIGNS[all[0x00C2] ?: 1] ?: HAlign.CENTER,
+                OfficeArt.fill(own, all, usual[0x01BF], SCHEME, true, ::image), OfficeArt.line(own, all, usual[0x01FF], SCHEME, true),
+            )
+            return DocxShapes.wordArt(at, OldShapes.wordArt(s.type, s.adjust), look)
+        }
         val paths = s.paths(at.w, at.h)
         val geometry = if (paths.isNotEmpty()) Geometry("custom", paths = paths) else OldShapes.geometry(s.type, s.adjust, at.w, at.h)
         val preset = geometry.preset
@@ -279,6 +287,9 @@ internal class DocDrawings(
         const val ANCHOR = 26
         const val ENTRY = 4 + ANCHOR
         const val MAX_DEPTH = 32
+
+        /** How WordArt is aligned when it is not in the middle, by number. */
+        val LETTERS_ALIGNS = mapOf(2 to HAlign.LEFT, 3 to HAlign.RIGHT)
 
         const val STORE = 0xF001
         const val ENTRY_OF_STORE = 0xF007

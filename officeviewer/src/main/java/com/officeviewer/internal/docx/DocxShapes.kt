@@ -14,16 +14,23 @@ import com.officeviewer.model.Diagram
 import com.officeviewer.model.Fill
 import com.officeviewer.model.GeomPath
 import com.officeviewer.model.Geometry
+import com.officeviewer.model.HAlign
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.LineStyle
+import com.officeviewer.model.ParagraphProps
 import com.officeviewer.model.PathCommand
 import com.officeviewer.model.PictureElement
+import com.officeviewer.model.RunProps
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.SlideElement
+import com.officeviewer.model.TextEffect
 import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
+import com.officeviewer.model.WordArt
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDrawing
+import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordShapes
 import com.officeviewer.model.WordTextBox
 import com.officeviewer.model.at
@@ -36,7 +43,14 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** A shape read, before what is in its text box: [text] is its number among the text boxes of the drawing. */
-internal class DrawnShape(val element: SlideElement, val box: WordTextBox? = null, val text: Int? = null, val textColor: Int? = null) {
+internal class DrawnShape(
+    val element: SlideElement,
+    val box: WordTextBox? = null,
+    val text: Int? = null,
+    val textColor: Int? = null,
+    /** What is in [box] when that is not the text of a text box but said by the shape itself. */
+    val own: List<WordBlock>? = null,
+) {
     /** This shape in a group that is itself turned or mirrored, as [group] says. */
     fun turnedWith(group: Transform): DrawnShape {
         val now = element.turnedWith(group)
@@ -46,7 +60,7 @@ internal class DrawnShape(val element: SlideElement, val box: WordTextBox? = nul
         val turn = b.rotation - was.rotation - (if (was.flipV) 180f else 0f) + now.xf.rotation + (if (now.xf.flipV) 180f else 0f)
         val dx = (now.xf.x + now.xf.w / 2 - was.x - was.w / 2) / DocxShapes.EMU
         val dy = (now.xf.y + now.xf.h / 2 - was.y - was.h / 2) / DocxShapes.EMU
-        return DrawnShape(now, b.copy(xPt = b.xPt + dx, yPt = b.yPt + dy, rotation = turn), text, textColor)
+        return DrawnShape(now, b.copy(xPt = b.xPt + dx, yPt = b.yPt + dy, rotation = turn), text, textColor, own)
     }
 }
 
@@ -55,7 +69,7 @@ internal object DocxShapes {
     const val EMU = 12700f
 
     /** What is drawn without text between two text boxes, or up to one, with where that is among those of the drawing. */
-    class Layer(val shapes: WordShapes, val text: Int?, val textColor: Int?)
+    class Layer(val shapes: WordShapes, val text: Int?, val textColor: Int?, val own: List<WordBlock>? = null)
 
     /** Puts shapes with no text between them together. */
     fun layers(shapes: List<DrawnShape>): List<Layer> {
@@ -63,12 +77,12 @@ internal object DocxShapes {
         val group = ArrayList<SlideElement>()
         fun end(last: DrawnShape?) {
             if (group.isEmpty()) return
-            out.add(Layer(together(group.toList(), last?.box), last?.text, last?.textColor))
+            out.add(Layer(together(group.toList(), last?.box), last?.text, last?.textColor, last?.own))
             group.clear()
         }
         for (s in shapes) {
             group.add(s.element)
-            if (s.text != null) end(s)
+            if (s.text != null || s.own != null) end(s)
         }
         end(null)
         return out
@@ -76,8 +90,37 @@ internal object DocxShapes {
 
     /** [layers] with the text that [blocks] gives for the number of a text box and the color its text usually has. */
     fun drawing(layers: List<Layer>, blocks: (Int, Int?) -> List<WordBlock>) = WordDrawing(
-        layers.map { l -> if (l.text == null) l.shapes else with(l.shapes) { WordShapes(xPt, yPt, this.shapes, box, blocks(l.text, l.textColor)) } },
+        layers.map { l ->
+            val inside = l.own ?: l.text?.let { blocks(it, l.textColor) }
+            if (inside == null) l.shapes else with(l.shapes) { WordShapes(xPt, yPt, this.shapes, box, inside) }
+        },
     )
+
+    /** What shapes of old files that are letters themselves say. */
+    @Suppress("LongParameterList")
+    class Letters(val text: String, val font: String?, val bold: Boolean, val italic: Boolean, val align: HAlign, val fill: Fill?, val line: LineStyle?)
+
+    /** The shape at [t] that is [letters], bent as [art] says. */
+    fun wordArt(t: Transform, art: WordArt, letters: Letters): DrawnShape {
+        val lines = letters.text.trimEnd('\r', '\n').split("\r\n", "\r", "\n", "\u000B").take(MAX_LINES)
+        // They fill their frame whatever size is said, which is often 1 point.
+        val size = (t.h / EMU / lines.size * LETTER_PART).coerceIn(1f, 400f)
+        val plain = RunProps(letters.font, size, letters.bold, letters.italic, effect = TextEffect(outline = letters.line, hollow = letters.fill == null).orNull())
+        val run = when (val f = letters.fill) {
+            is Fill.Solid -> plain.copy(color = f.color)
+            is Fill.Gradient -> TextEffects.gradient(plain, f)
+            is Fill.Picture, null -> plain
+        }
+        val props = ParagraphProps(alignment = letters.align, markRun = run)
+        val blocks = lines.map { WordParagraph(listOf(WordInline.Text(it, run)), props) }
+        val box = box(t, Geometry(), List(4) { 0f }, VAlign.CENTER).copy(art = art)
+        return DrawnShape(ShapeElement(t, Geometry(), null, null, null), box, own = blocks)
+    }
+
+    private const val MAX_LINES = 100
+
+    /** How much of the height of a line letters take. */
+    private const val LETTER_PART = 0.8f
 
     /** One picture of [elements], with room around them for lines, arrowheads and what turning them moves out of their boxes. */
     private fun together(elements: List<SlideElement>, box: WordTextBox?): WordShapes {
@@ -182,9 +225,17 @@ internal object DocxShapes {
                 else -> 0
             }
             val geometry = (s.element as? ShapeElement)?.geometry ?: Geometry()
-            val box = box(s.element.xf, geometry, listOf(inset("lIns", 91440f), inset("tIns", 45720f), inset("rIns", 91440f), inset("bIns", 45720f)), anchor, turned)
+            val box = box(s.element.xf, geometry, listOf(inset("lIns", 91440f), inset("tIns", 45720f), inset("rIns", 91440f), inset("bIns", 45720f)), anchor, turned).copy(art = art(body?.child("prstTxWarp")))
             DrawnShape(s.element, box, text, PptxParser.textColor(s.source, theme))
         }
+    }
+
+    private fun art(warp: XElement?): WordArt? {
+        val name = warp?.attr("prst")?.takeIf { it != "textNoShape" } ?: return null
+        val adjust = warp.child("avLst")?.children("gd").orEmpty().mapNotNull { gd ->
+            gd.attr("fmla")?.trim()?.takeIf { it.startsWith("val ") }?.substring(4)?.trim()?.toFloatOrNull()?.let { gd.attr("name").orEmpty() to it }
+        }
+        return WordArt(name, adjust.toMap())
     }
 }
 
@@ -361,17 +412,16 @@ internal class VmlShapes(private val kind: (String) -> XElement?, private val im
             return
         }
         val type = e.attr("type")?.substringAfter("_t", "")?.toIntOrNull()
+        letters(e, type)?.let {
+            out.add(DocxShapes.wordArt(t, OldShapes.wordArt(type ?: 0, adjust(e)), it))
+            return
+        }
         val outline = geometry(e, type, t, points)
         val geometry = outline ?: Geometry()
         val picture = e.child("imagedata")?.let { image(it.relAttr("id") ?: it.attr("id")) }
         // Of a shape without an outline only the text is shown.
         val plain = type == PICTURE || outline == null
-        val line = if (plain || isOff(e.attr("stroked")) || isOff(e.child("stroke")?.attr("on"))) null else LineStyle(
-            (e.attr("strokeweight")?.let { DocxParser.cssLength(it) } ?: 0.75f) * EMU, color(e.attr("strokecolor")) ?: Colors.BLACK,
-            dashed = e.child("stroke")?.attr("dashstyle").let { it != null && it != "solid" },
-            headArrow = e.child("stroke")?.attr("startarrow").let { it != null && it != "none" },
-            tailArrow = e.child("stroke")?.attr("endarrow").let { it != null && it != "none" },
-        )
+        val line = if (plain) null else line(e)
         val fill = if (plain || OfficeArt.isLine(geometry.preset) || isOff(e.attr("filled")) || isOff(e.child("fill")?.attr("on"))) null else Fill.Solid(color(e.attr("fillcolor")) ?: Colors.WHITE)
         val element = if (picture != null) picture(e, t, picture) else ShapeElement(t, geometry, fill, line, null)
         val box = e.child("textbox")
@@ -388,6 +438,43 @@ internal class VmlShapes(private val kind: (String) -> XElement?, private val im
             if (it.startsWith("middle")) VAlign.CENTER else if (it.startsWith("bottom")) VAlign.BOTTOM else VAlign.TOP
         }
         out.add(DrawnShape(element, DocxShapes.box(t, geometry, listOf(inset(0, 7.2f), inset(1, 3.6f), inset(2, 7.2f), inset(3, 3.6f)), anchor, turned), text))
+    }
+
+    private fun line(e: XElement): LineStyle? = if (isOff(e.attr("stroked")) || isOff(e.child("stroke")?.attr("on"))) null else LineStyle(
+        (e.attr("strokeweight")?.let { DocxParser.cssLength(it) } ?: 0.75f) * EMU, color(e.attr("strokecolor")) ?: Colors.BLACK,
+        dashed = e.child("stroke")?.attr("dashstyle").let { it != null && it != "solid" },
+        headArrow = e.child("stroke")?.attr("startarrow").let { it != null && it != "none" },
+        tailArrow = e.child("stroke")?.attr("endarrow").let { it != null && it != "none" },
+    )
+
+    /** What [e] says when it is letters itself, as WordArt and watermarks are. */
+    private fun letters(e: XElement, type: Int?): DocxShapes.Letters? {
+        val path = e.child("textpath") ?: return null
+        val on = path.attr("on") ?: e.attr("type")?.removePrefix("#")?.let(kind)?.child("textpath")?.attr("on")
+        if (isOff(on) || on == null && (type == null || !OldShapes.isWordArt(type))) return null
+        val text = path.attr("string")?.takeIf { it.isNotBlank() } ?: return null
+        val style = DocxParser.parseCssStyle(path.attr("style"))
+        val font = style["font-family"]?.substringBefore(',')?.trim(' ', '"', '\'')?.takeIf { it.isNotEmpty() }
+        val bold = style["font-weight"].let { it == "bold" || it == "bolder" || (it?.toIntOrNull() ?: 0) >= 600 }
+        val align = when (style["v-text-align"]) {
+            "left" -> HAlign.LEFT
+            "right" -> HAlign.RIGHT
+            else -> HAlign.CENTER
+        }
+        return DocxShapes.Letters(text, font, bold, style["font-style"] == "italic" || style["font-style"] == "oblique", align, lettersFill(e), line(e))
+    }
+
+    private fun lettersFill(e: XElement): Fill? {
+        val fill = e.child("fill")
+        if (isOff(e.attr("filled")) || isOff(fill?.attr("on"))) return null
+        fun seen(c: Int, name: String) = fill?.attr(name)?.let { Colors.withAlpha(c, fraction(it)) } ?: c
+        val c = seen(color(e.attr("fillcolor")) ?: Colors.WHITE, "opacity")
+        val back = color(fill?.attr("color2"))
+        val kind = fill?.attr("type").orEmpty()
+        if (back == null || !kind.startsWith("gradient")) return Fill.Solid(c)
+        val focus = fill?.attr("focus")?.let { (fraction(it) * 100).roundToInt() } ?: 0
+        val angle = fill?.attr("angle")?.toFloatOrNull() ?: 0f
+        return Fill.Gradient(OfficeArt.stops(focus, c, seen(back, "opacity2")), 90f - angle, radial = kind == "gradientRadial")
     }
 
     /** The picture [image] of [e] at [t], without what is cut off it. */

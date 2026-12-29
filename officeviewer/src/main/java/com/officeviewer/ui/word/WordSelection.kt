@@ -28,6 +28,8 @@ internal fun shownRange(op: TextOp): IntRange {
     return l.getLineStart(first) until l.getLineEnd(last)
 }
 
+private const val WORD_ART_AWAY = 40f
+
 private fun Page.textOp(i: Int) = ops.getOrNull(i) as? TextOp
 
 /**
@@ -45,7 +47,8 @@ internal fun wordPosAt(pages: List<Page>, pi: Int, x: Float, y: Float, slop: Flo
         val dy = max(max(op.y + op.clipTop - p.y, p.y - (op.y + op.clipBottom)), 0f)
         if (slop != null && (dx > slop || dy > slop)) return@forEachIndexed
         // Being beside a line matters more than being above or below the text.
-        val score = dy * 4f + dx
+        // WordArt may be all over the page, as a watermark is, and leaves what is near other text to that.
+        val score = dy * 4f + dx + if (op.stretch != null) WORD_ART_AWAY else 0f
         // Of texts one over the other, the one on top.
         if (score < bestScore || score == 0f) {
             bestScore = score
@@ -185,7 +188,7 @@ internal fun handleLine(pages: List<Page>, sel: WordSelection, h: Handle): Handl
     val shown = shownRange(op)
     val line = if (h == Handle.END && off > 0 && off > shown.first) l.getLineForOffset(off - 1) else l.getLineForOffset(off)
     val x = if (h == Handle.END && l.getLineForOffset(off) != line) l.getLineRight(line) else l.getHorizontalPosition(off, true)
-    val at = Rect(op.x + x / U, op.y + l.getLineTop(line) / U, op.x + x / U, op.y + l.getLineBottom(line) / U)
+    val at = op.stretched(Rect(op.x + x / U, op.y + l.getLineTop(line) / U, op.x + x / U, op.y + l.getLineBottom(line) / U))
     val turn = op.stance.turn ?: return HandleLine(pos.page, at.left, at.top, at.bottom, at.center)
     val foot = turn.apply(at.bottomLeft)
     val head = turn.apply(at.topLeft)

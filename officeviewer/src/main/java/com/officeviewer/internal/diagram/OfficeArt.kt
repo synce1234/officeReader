@@ -4,6 +4,7 @@ import com.officeviewer.internal.Colors
 import com.officeviewer.internal.ole.LE
 import com.officeviewer.internal.shape.OldFormula
 import com.officeviewer.internal.shape.OldPath
+import com.officeviewer.internal.shape.OldShapes
 import com.officeviewer.internal.shape.OldSpace
 import com.officeviewer.model.Fill
 import com.officeviewer.model.GeomPath
@@ -27,6 +28,12 @@ internal object OfficeArt {
     private const val PICTURE = 0x0104
     private const val HIDDEN = 0x03BF
     private const val ROTATION = 0x0004
+    private const val LETTERS = 0x00C0
+    private const val LETTERS_FONT = 0x00C5
+    private const val LETTERS_BOOLS = 0x00FF
+    private const val ITALIC = 0x0010
+    private const val BOLD = 0x0020
+    private const val IS_LETTERS = 0x4000
 
     /** Properties for what is cut off the left, top, right and bottom of a picture. */
     private val CROPS = listOf(0x0102, 0x0100, 0x0103, 0x0101)
@@ -91,6 +98,17 @@ internal object OfficeArt {
 
         /** For a group: the left, top, right and bottom of the area its shapes are measured in. */
         val groupArea: IntArray? get() = rectangle(GROUP_AREA)
+
+        /** The text of a shape that is drawn as letters itself; null for any other. */
+        val letters: String? get() = string(LETTERS)?.takeIf { it.isNotBlank() && (OldShapes.isWordArt(type) || isSet(LETTERS_BOOLS, IS_LETTERS)) }
+        val lettersFont: String? get() = string(LETTERS_FONT)?.takeIf { it.isNotBlank() }
+        val lettersBold: Boolean get() = isSet(LETTERS_BOOLS, BOLD)
+        val lettersItalic: Boolean get() = isSet(LETTERS_BOOLS, ITALIC)
+
+        private fun string(id: Int): String? = longValue(id)?.toString(Charsets.UTF_16LE)?.substringBefore('\u0000')
+
+        /** Whether [bit] of property [id] is given and set; the high half says which bits of the low one count. */
+        private fun isSet(id: Int, bit: Int) = property(id)?.let { it and (bit shl 16) != 0 && it and bit != 0 } == true
 
         /** For a shape in a group: its left, top, right and bottom there. */
         val groupAnchor: IntArray? get() = rectangle(GROUP_ANCHOR)
@@ -307,16 +325,18 @@ internal object OfficeArt {
             4, 5, 6, 7, 8 -> {
                 val back = color(all[0x0183], scheme) ?: Colors.WHITE
                 val angle = (all[0x018B] ?: 0) / 65536f
-                val stops = when (all[0x018C] ?: 0) {
-                    50, -50 -> listOf(0f to back, 0.5f to c, 1f to back)
-                    100, -100 -> listOf(0f to back, 1f to c)
-                    else -> listOf(0f to c, 1f to back)
-                }
-                Fill.Gradient(stops, 90f - angle, radial = (all[0x0180] ?: 0) in 5..6)
+                Fill.Gradient(stops(all[0x018C] ?: 0, c, back), 90f - angle, radial = (all[0x0180] ?: 0) in 5..6)
             }
             9 -> Fill.Solid(scheme[0])
             else -> Fill.Solid(c)
         }
+    }
+
+    /** The stops of a gradient from [c] to [back] with its [focus], in percent. */
+    fun stops(focus: Int, c: Int, back: Int): List<Pair<Float, Int>> = when (focus) {
+        50, -50 -> listOf(0f to back, 0.5f to c, 1f to back)
+        100, -100 -> listOf(0f to back, 1f to c)
+        else -> listOf(0f to c, 1f to back)
     }
 
     /** The line around a shape; see [fill]. */

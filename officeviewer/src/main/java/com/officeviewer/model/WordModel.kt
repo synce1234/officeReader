@@ -262,7 +262,12 @@ data class WordTextBox(
     val insetRightPt: Float = 7.2f,
     val insetBottomPt: Float = 3.6f,
     val anchor: VAlign = VAlign.TOP,
+    /** How the text is stretched to fill the room; null for text that keeps its form. */
+    val art: WordArt? = null,
 )
+
+/** Text drawn as WordArt: [warp] is the DrawingML name of how it is bent, such as "textArchUp", with the values that adjust it. */
+data class WordArt(val warp: String, val adjust: Map<String, Float> = emptyMap())
 
 /** The drawings in the paragraph's text and tied to it. */
 internal fun WordParagraph.drawings(): List<WordDrawing> =
@@ -412,4 +417,11 @@ data class RunProps(
     val change: WordChange? = null,
     /** The tracked changes that gave this text its look: that of its paragraph, and its own. */
     val formatChanges: List<WordChange> = emptyList(),
+    /** What more there is to the look of the letters than a color. */
+    val effect: TextEffect? = null,
 )
+
+/** Letters filled with [fill], or with nothing when they are [hollow], and with a line around them. */
+data class TextEffect(val fill: Fill.Gradient? = null, val outline: LineStyle? = null, val hollow: Boolean = false) {
+    internal fun orNull(): TextEffect? = takeIf { fill != null || outline != null || hollow }
+}

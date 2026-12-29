@@ -10,6 +10,7 @@ import com.officeviewer.DocDrawing.Companion.ints
 import com.officeviewer.DocDrawing.Companion.shape
 import com.officeviewer.DocDrawing.Companion.shorts
 import com.officeviewer.model.Fill
+import com.officeviewer.model.LineStyle
 import com.officeviewer.model.PathCommand
 import com.officeviewer.model.PictureElement
 import com.officeviewer.model.ShapeElement
@@ -251,6 +252,32 @@ class DocShapeTest {
         // A third of the way down, though the numbers of the file are whole ones.
         assertEquals(1f / 3, to.y / path.h, 0.001f)
         assertEquals(1f, to.x / path.w, 0.001f)
+    }
+
+    @Test
+    fun wordArtIsReadAndConverted() {
+        fun utf16(s: String) = (s + "\u0000").toByteArray(Charsets.UTF_16LE)
+        val text = utf16("Xin chào\r\nbạn")
+        val font = utf16("Impact")
+        val d = drawing()
+        d.place(
+            Anchor(3, 1026, 0, 0, 4000, 1600, flags()),
+            shape(
+                1026, 156, 0xC0C0 to text.size, 0xC0C5 to font.size, 0x00FF to 0x00200020, 0x0147 to 2000, 0x0180 to 7, FILL to 0x0000FF, 0x0183 to 0xFF0000,
+                LINE to 0x00FF00, 0x01CB to 19050, complex = text + font,
+            ),
+        )
+        for (doc in listOf(d.read(), OfficeReader.read(d.converted()) as WordDocument)) {
+            val layer = floats(doc.blocks).single().drawing!!.layers.single()
+            assertEquals("textWave1", layer.box!!.art!!.warp)
+            assertEquals(2000 / 21600f * 100000, layer.box!!.art!!.adjust.getValue("adj1"), 1f)
+            assertEquals(listOf(200f, 80f), listOf(layer.box!!.widthPt, layer.box!!.heightPt))
+            assertEquals(listOf("Xin chào", "bạn"), layer.blocks.map(::plain))
+            val look = ((layer.blocks[0] as WordParagraph).inlines.single() as WordInline.Text).props
+            assertEquals(listOf("Impact", true, false), listOf(look.fontFamily, look.bold, look.italic))
+            assertEquals(LineStyle(19050f, 0xFF00FF00.toInt()), look.effect!!.outline)
+            assertEquals(listOf(0f to 0xFFFF0000.toInt(), 1f to 0xFF0000FF.toInt()), look.effect!!.fill!!.stops)
+        }
     }
 
     private fun DocDrawing.converted(): File =

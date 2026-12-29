@@ -501,16 +501,7 @@ internal class PptxParser(
             when (c.name) {
                 "noFill" -> return null
                 "solidFill" -> return colors.resolve(c)?.let { Fill.Solid(it) }
-                "gradFill" -> {
-                    val stops = c.child("gsLst")?.children("gs")?.mapNotNull { gs ->
-                        val col = colors.resolve(gs) ?: return@mapNotNull null
-                        ((gs.floatAttr("pos") ?: 0f) / 100000f) to col
-                    }?.sortedBy { it.first } ?: emptyList()
-                    if (stops.isEmpty()) return null
-                    if (stops.size == 1) return Fill.Solid(stops[0].second)
-                    val angle = (c.child("lin")?.floatAttr("ang") ?: 5400000f) / 60000f
-                    return Fill.Gradient(stops, angle, c.child("path") != null)
-                }
+                "gradFill" -> return gradient(c) { colors.resolve(it) }
                 "blipFill" -> return image(part, c.child("blip")?.relAttr("embed"))?.let { Fill.Picture(it) }
                 "pattFill" -> return colors.resolve(c.child("fgClr"))?.let { Fill.Solid(it) }
             }
@@ -874,6 +865,18 @@ internal class PptxParser(
         private val FILL_NAMES = setOf("noFill", "solidFill", "gradFill", "blipFill", "pattFill")
         private const val NO_STYLE_GRID = "{5940675A-B579-460E-94D1-54222C63F5DA}"
         private const val NO_STYLE_NO_GRID = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"
+
+        /** The gradient [e], with the color [color] finds in each stop; one color alone is no gradient. */
+        fun gradient(e: XElement, color: (XElement) -> Int?): Fill? {
+            val stops = e.child("gsLst")?.children("gs")?.mapNotNull { gs ->
+                val c = color(gs) ?: return@mapNotNull null
+                ((gs.floatAttr("pos") ?: 0f) / 100000f) to c
+            }?.sortedBy { it.first } ?: emptyList()
+            if (stops.isEmpty()) return null
+            if (stops.size == 1) return Fill.Solid(stops[0].second)
+            val angle = (e.child("lin")?.floatAttr("ang") ?: 5400000f) / 60000f
+            return Fill.Gradient(stops, angle, e.child("path") != null)
+        }
 
         /** The color text in shape [e] has where it says none; null when the shape does not say either. */
         fun textColor(e: XElement, theme: Theme): Int? = e.child("style")?.child("fontRef")?.let { ColorResolver(theme).resolve(it) }

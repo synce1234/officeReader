@@ -6,16 +6,22 @@ import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.model.Fill
 import com.officeviewer.model.GeomPath
 import com.officeviewer.model.HAlign
+import com.officeviewer.model.LineStyle
 import com.officeviewer.model.PathCommand
+import com.officeviewer.model.RunProps
 import com.officeviewer.model.ShapeElement
+import com.officeviewer.model.TextEffect
 import com.officeviewer.model.TextWrap
 import com.officeviewer.model.VAlign
+import com.officeviewer.model.WordArt
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
+import com.officeviewer.model.WordTextBox
+import com.officeviewer.model.drawings
 import com.officeviewer.model.withTextBoxes
 import com.officeviewer.ui.OfficeEditState
 import com.officeviewer.ui.SaveResult
@@ -55,7 +61,7 @@ class DocxShapeTest {
             )
             put(
                 "word/document.xml",
-                """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word"><w:body>$body</w:body></w:document>""",
+                """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>$body</w:body></w:document>""",
             )
         }
         return out
@@ -284,6 +290,73 @@ class DocxShapeTest {
         assertEquals(listOf(0 to 0, 50 to 100, 100 to 0), ends(shapes[0].geometry.paths.single()))
         assertEquals(listOf(0 to 0, 100 to 100), ends(shapes[1].geometry.paths.single()))
         assertEquals(listOf(50 to 0, 100 to 50), ends(shapes[2].geometry.paths.single()))
+    }
+
+    /** The first WordArt of [doc]: its box and what it says, in what look. */
+    private fun art(doc: WordDocument): Triple<WordTextBox, List<String>, RunProps> {
+        val layer = (doc.blocks[0] as WordParagraph).drawings().single().layers.single { it.box?.art != null }
+        val lines = layer.blocks.map { it as WordParagraph }
+        return Triple(layer.box!!, lines.map { it.plain() }, (lines[0].inlines[0] as WordInline.Text).props)
+    }
+
+    @Test
+    fun readsWordArt() {
+        fun of(rPr: String, warp: String) = open(
+            docx(
+                holding(
+                    "Trước", 200, 80,
+                    shape(0, 0, 200, 80, "rect", text = """<wps:txbx><w:txbxContent><w:p><w:r><w:rPr><w:color w:val="112233"/>$rPr</w:rPr><w:t>Nghệ thuật</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr>$warp</wps:bodyPr>"""),
+                ),
+            ),
+        )
+        val outline = """<w14:textOutline w14:w="19050"><w14:solidFill><w14:srgbClr w14:val="C00000"/></w14:solidFill></w14:textOutline>"""
+        val doc = of(
+            """$outline<w14:textFill><w14:solidFill><w14:srgbClr w14:val="FFC000"><w14:alpha w14:val="40000"/></w14:srgbClr></w14:solidFill></w14:textFill>""",
+            """<a:prstTxWarp prst="textArchUp"><a:avLst><a:gd name="adj" fmla="val 12000000"/></a:avLst></a:prstTxWarp>""",
+        )
+        val (box, lines, look) = art(doc)
+        assertEquals(WordArt("textArchUp", mapOf("adj" to 12000000f)), box.art)
+        assertEquals(listOf("Nghệ thuật"), lines)
+        assertEquals("the number says how much is seen through", 0x99FFC000.toInt(), look.color)
+        assertEquals(TextEffect(outline = LineStyle(19050f, 0xFFC00000.toInt())), look.effect)
+
+        fun effect(rPr: String) = art(of(rPr, """<a:prstTxWarp prst="textWave1"/>""")).third.effect
+        assertEquals(TextEffect(hollow = true), effect("<w14:textFill><w14:noFill/></w14:textFill>"))
+        assertNull("a line that is not drawn", effect("""<w14:textOutline w14:w="9525"><w14:noFill/></w14:textOutline>"""))
+        val stops = """<w14:gs w14:pos="0"><w14:srgbClr w14:val="FF0000"/></w14:gs><w14:gs w14:pos="100000"><w14:srgbClr w14:val="0000FF"/></w14:gs>"""
+        assertEquals(
+            Fill.Gradient(listOf(0f to 0xFFFF0000.toInt(), 1f to 0xFF0000FF.toInt()), 90f, false),
+            effect("""<w14:textFill><w14:gradFill><w14:gsLst>$stops</w14:gsLst><w14:lin w14:ang="5400000" w14:scaled="0"/></w14:gradFill></w14:textFill>""")!!.fill,
+        )
+        // Text that keeps its form is that of any box.
+        assertTrue((of(outline, """<a:prstTxWarp prst="textNoShape"/>""").blocks[0] as WordParagraph).drawings().single().layers.none { it.box?.art != null })
+    }
+
+    @Test
+    fun readsVmlWordArt() {
+        fun of(attributes: String, inner: String) =
+            open(docx("""<w:p><w:r><w:pict><v:shape style="width:200pt;height:80pt;rotation:-45" $attributes>$inner</v:shape></w:pict></w:r></w:p>"""))
+        val (box, lines, look) = art(
+            of(
+                """type="#_x0000_t144" adj="-11796480" fillcolor="#369" strokecolor="red" strokeweight="2pt"""",
+                """<v:textpath style="font-family:&quot;Arial Black&quot;;font-size:1pt;font-weight:bold;font-style:italic" string="Dòng một&#xA;Dòng hai"/>""",
+            ),
+        )
+        assertEquals(WordArt("textArchUp", mapOf("adj" to 10800000f)), box.art)
+        assertEquals(listOf(200f, 80f, -45f), listOf(box.widthPt, box.heightPt, box.rotation))
+        assertEquals(listOf("Dòng một", "Dòng hai"), lines)
+        assertEquals(listOf("Arial Black", true, true, 0xFF336699.toInt()), listOf(look.fontFamily, look.bold, look.italic, look.color))
+        assertEquals(TextEffect(outline = LineStyle(2 * 12700f, 0xFFFF0000.toInt())), look.effect)
+
+        // A watermark: half seen through and without a line. Its size is that of its frame.
+        val mark = art(of("""type="#_x0000_t136" fillcolor="silver" stroked="f"""", """<v:fill opacity=".5"/><v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt" string="MẬT"/>"""))
+        assertEquals("textPlain", mark.first.art!!.warp)
+        assertEquals(0x7FC0C0C0, mark.third.color)
+        assertNull(mark.third.effect)
+        assertTrue("${mark.third.sizePt}", mark.third.sizePt in 40f..80f)
+
+        val doc = of("""type="#_x0000_t136"""", """<v:textpath on="f" string="không"/>""")
+        assertTrue(texts(doc.blocks).none { "không" in it })
     }
 
     @Test

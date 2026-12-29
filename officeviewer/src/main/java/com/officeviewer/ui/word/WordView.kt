@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -554,7 +555,7 @@ private fun PageView(
                             for (r in marks) drawRect(MARK, r.topLeft, r.size)
                             for (r in currentMarks) drawRect(CURRENT_MARK, r.topLeft, r.size)
                             for ((op, path) in selected) {
-                                turned(op) {
+                                asShown(op) {
                                     clipRect(-page.widthPt, op.y + op.clipTop, page.widthPt * 2, op.y + op.clipBottom) {
                                         translate(op.x, op.y) { scale(1f / U, 1f / U, pivot = Offset.Zero) { drawPath(path, SELECTION) } }
                                     }
@@ -584,6 +585,16 @@ private inline fun DrawScope.turned(op: PageOp, draw: DrawScope.() -> Unit) {
     if (turn == null) draw() else rotate(turn.degrees, Offset(turn.x, turn.y), draw)
 }
 
+/** The same for what is drawn over the text of [op], which may be stretched too. */
+private inline fun DrawScope.asShown(op: TextOp, draw: DrawScope.() -> Unit) = turned(op) {
+    val s = op.stretch
+    if (s == null) draw() else withTransform({
+        translate(s.to.left, s.to.top)
+        scale(s.scaleX, s.scaleY, Offset.Zero)
+        translate(-s.from.left, -s.from.top)
+    }, draw)
+}
+
 private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, page: Page, scale: Float, charts: ChartPainter, diagrams: DiagramPainter) {
     when (op) {
         is RectOp -> drawRect(Color(op.color), Offset(op.x, op.y), Size(op.w, op.h))
@@ -594,6 +605,7 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
             strokeWidth = op.width,
             pathEffect = if (op.dashed) cachedDash(op.width * 3, op.width * 2) else null,
         )
+        is ArtOp -> drawWordArt(op)
         is ImageOp -> {
             if (op.chart != null) {
                 charts.draw(this, op.chart, op.x, op.y, op.w, op.h, 1f / scale)
@@ -607,6 +619,7 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
             drawPicture(bmp, op.look, op.x, op.y, op.w, op.h, 1f, 1f / scale)
         }
         is TextOp -> {
+            if (op.stretch != null) return
             // Clip only where a paragraph was split across pages, so tall accents are never cut.
             val full = op.layout.size.height / U
             val top = if (op.clipTop > 0.01f) op.y + op.clipTop - op.spareAbove else -page.heightPt
@@ -615,6 +628,7 @@ private fun DrawScope.drawOp(op: PageOp, images: Map<ImageData, ImageBitmap>, pa
                 translate(op.x, op.y) {
                     scale(1f / U, 1f / U, pivot = Offset.Zero) {
                         drawText(op.layout)
+                        if (op.effects.isNotEmpty()) drawEffects(op)
                         for (p in op.images) {
                             val r = p.room
                             drawPicture(images[p.image], p.look, r.left, r.top, r.width, r.height, U, U / scale)

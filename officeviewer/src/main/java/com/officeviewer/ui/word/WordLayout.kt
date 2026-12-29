@@ -2,6 +2,7 @@ package com.officeviewer.ui.word
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.AnnotatedString
@@ -38,9 +39,11 @@ import com.officeviewer.model.RunProps
 import com.officeviewer.model.TabAlign
 import com.officeviewer.model.PictureLook
 import com.officeviewer.model.TabStop
+import com.officeviewer.model.TextEffect
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.VMerge
 import com.officeviewer.model.VertAlign
+import com.officeviewer.model.WordArt
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordDocument
@@ -185,13 +188,44 @@ internal data class TextOp(
     val spareAbove: Float = 0f,
     val spareBelow: Float = 0f,
     override val stance: Stance = Stance.PLAIN,
+    /** Letters with more to their look than a color: character ranges of [layout] and what that is. */
+    val effects: List<Pair<IntRange, TextEffect>> = emptyList(),
+    /** For text of WordArt, which an [ArtOp] draws: how that stretches it. */
+    val stretch: Stretch? = null,
 ) : PageOp {
-    /** Where [p] on the page is in the text as it is laid out, that is, before it is turned. */
-    fun local(p: Offset): Offset = stance.turn?.undo(p) ?: p
+    /** Where [p] on the page is in the text as it is laid out, that is, before it is stretched and turned. */
+    fun local(p: Offset): Offset = (stance.turn?.undo(p) ?: p).let { stretch?.undo(it) ?: it }
 
-    /** The box on the page of [r], a box before the text is turned. */
-    fun onPage(r: Rect): Rect = stance.turn?.apply(r) ?: r
+    /** The box on the page of [r], a box before the text is stretched and turned. */
+    fun onPage(r: Rect): Rect = stretched(r).let { stance.turn?.apply(it) ?: it }
 
+    /** The box of [r] before the text is turned. */
+    fun stretched(r: Rect): Rect = stretch?.apply(r) ?: r
+
+    override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy, stance = stance.moved(dx, dy), stretch = stretch?.moved(dx, dy))
+    override fun with(stance: Stance) = copy(stance = stance)
+}
+
+/** Text within [from] shown in [to] instead, both on the page. How WordArt is bent besides is left out. */
+internal data class Stretch(val from: Rect, val to: Rect) {
+    val scaleX = to.width / from.width
+    val scaleY = to.height / from.height
+
+    fun undo(p: Offset) = Offset(from.left + (p.x - to.left) / scaleX, from.top + (p.y - to.top) / scaleY)
+    fun apply(r: Rect) = Rect(to.left + (r.left - from.left) * scaleX, to.top + (r.top - from.top) * scaleY, to.left + (r.right - from.left) * scaleX, to.top + (r.bottom - from.top) * scaleY)
+    fun moved(dx: Float, dy: Float) = Offset(dx, dy).let { Stretch(from.translate(it), to.translate(it)) }
+}
+
+/** WordArt: [texts] as they are laid out, drawn to fill a frame. The same texts are on the page too, to be found and selected, but not drawn. */
+internal data class ArtOp(
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float,
+    val texts: List<TextOp>,
+    val art: WordArt,
+    override val stance: Stance = Stance.PLAIN,
+) : PageOp {
     override fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy, stance = stance.moved(dx, dy))
     override fun with(stance: Stance) = copy(stance = stance)
 }
@@ -963,6 +997,12 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             add(ImageOp(op.x + l.xPt, op.y + l.yPt, l.shapes.widthEmu / EMU_PT, l.shapes.heightEmu / EMU_PT, null, diagram = l.shapes, stance = op.stance))
             val box = l.box ?: continue
             val width = (box.widthPt - box.insetLeftPt - box.insetRightPt).coerceAtLeast(12f)
+            val turn = if (box.rotation % 360f == 0f) null else Turn(box.rotation, op.x + box.xPt + box.widthPt / 2, op.y + box.yPt + box.heightPt / 2)
+            if (box.art != null) {
+                val height = (box.heightPt - box.insetTopPt - box.insetBottomPt).coerceAtLeast(1f)
+                art(box.art, l.blocks, Rect(Offset(op.x + box.xPt + box.insetLeftPt, op.y + box.yPt + box.insetTopPt), Size(width, height)), Stance(op.stance.order, turn), add)
+                continue
+            }
             val text = stack(l.blocks, width)
             val spare = max(0f, box.heightPt - box.insetTopPt - box.insetBottomPt - text.height)
             val left = op.x + box.xPt
@@ -973,7 +1013,6 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                 VAlign.BOTTOM -> spare
                 else -> 0f
             }
-            val turn = if (box.rotation % 360f == 0f) null else Turn(box.rotation, left + box.widthPt / 2, top + box.heightPt / 2)
             fun place(o: PageOp) {
                 val moved = o.moved(dx, dy)
                 add(moved.with(Stance(op.stance.order, moved.stance.turn ?: turn)))
@@ -981,6 +1020,20 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             text.ops.forEach(::place)
             for (f in text.floats) apart(f.placed ?: inColumn(f.f, f.paraTop, width), ::place)
         }
+    }
+
+    /** Gives [add] what draws [blocks] as [art] in [frame], and their text. */
+    private fun art(art: WordArt, blocks: List<WordBlock>, frame: Rect, stance: Stance, add: (PageOp) -> Unit) {
+        fun texts(width: Float) = stack(blocks, width).let { s -> s to s.ops.filterIsInstance<TextOp>() }
+        // Its lines end only where paragraphs do, so it is as wide as the longest of them.
+        val wide = texts(WIDEST).second.maxOfOrNull { t -> (0 until t.layout.lineCount).maxOf { t.layout.getLineRight(it) - t.layout.getLineLeft(it) } / U } ?: return
+        val width = ceil(wide) + 1f
+        val (whole, texts) = texts(width)
+        if (whole.height <= 0f) return
+        val from = Rect(frame.topLeft, Size(width, whole.height))
+        val placed = texts.map { (it.moved(frame.left, frame.top) as TextOp).copy(stance = stance, stretch = Stretch(from, frame)) }
+        add(ArtOp(frame.left, frame.top, frame.width, frame.height, placed, art, stance))
+        placed.forEach(add)
     }
 
     // ------------------------------------------------------------------ unpaginated stacks (cells, headers)
@@ -1208,6 +1261,8 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
         const val BLACK = 0xFF000000.toInt()
         /** Word's hyperlink color, for links whose text has no color of its own. */
         const val LINK_BLUE = 0xFF0563C1.toInt()
+        /** Room for text that is not to be broken into lines, in points. */
+        private const val WIDEST = 4000f
         const val OBJ = '￼'
         /** Height of the band holding the rule above footnotes and endnotes: one line of 11pt text. */
         const val SEPARATOR_H = 13f
@@ -1274,6 +1329,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         /** Empty room at the top of lines, by number, which is not part of them. */
         val raised: Map<Int, Float> = emptyMap(),
         slotDrawings: List<Pair<Int, WordDrawing>> = emptyList(),
+        val effects: List<Pair<IntRange, TextEffect>> = emptyList(),
     ) : Para(props, floats, notes) {
         override val drawings = slotDrawings.mapNotNull { (i, d) ->
             layout.placeholderRects.getOrNull(i)?.let { r ->
@@ -1306,6 +1362,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
                 source = source,
                 spareAbove = spare(fromLine),
                 spareBelow = spare(toLine),
+                effects = effects,
             )
         }
     }
@@ -1408,6 +1465,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         val links = ArrayList<Pair<IntRange, LinkTarget>>()
         val comments = ArrayList<Pair<IntRange, List<Int>>>()
         val notes = ArrayList<Pair<Int, Int>>()
+        val effects = ArrayList<Pair<IntRange, TextEffect>>()
 
         fun append(text: String, rp: RunProps) {
             if (rp.hidden || text.isEmpty()) return
@@ -1416,7 +1474,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
             maxSize = max(maxSize, rp.sizePt)
             minSize = min(minSize, rp.sizePt)
             if (mainFont == null && t.isNotBlank()) mainFont = rp.fontFamily
-            b.pushStyle(spanStyle(rp))
+            b.pushStyle(if (rp.effect?.hollow == true) spanStyle(rp).copy(color = Color.Transparent) else spanStyle(rp))
             var start = 0
             for (i in t.indices) {
                 if (t[i] != '\t') continue
@@ -1427,6 +1485,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
             }
             if (start < t.length) b.append(t, start, t.length)
             b.pop()
+            rp.effect?.let { effects.add(begin until b.length to it) }
             for (c in rp.formatChanges) b.markChange(begin, c)
             rp.change?.let { b.markChange(begin, it) }
             rp.link?.let { link ->
@@ -1530,7 +1589,7 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
         val leaders = slots.indices.mapNotNull { i -> if (content.tabWidths[i] < 2f) null else content.leaders[i]?.let { i to it } }
         val tabs = slots.filterIsInstance<TabSlot>().mapTo(HashSet()) { it.offset }
         val noteLines = notes.map { (off, i) -> layout.getLineForOffset(off.coerceAtMost(text.length)).let { shown?.indexOf(it)?.coerceAtLeast(0) ?: it } to i }
-        return TextPara(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source, shown, wrapped?.raised.orEmpty(), drawings)
+        return TextPara(layout, boxLeft, images, leaders, floats, props, charts, diagrams, links, comments, p.bookmarks, tabs, noteLines, p.source, shown, wrapped?.raised.orEmpty(), drawings, effects)
     }
 
     /**
