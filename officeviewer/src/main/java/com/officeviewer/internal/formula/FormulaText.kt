@@ -274,7 +274,7 @@ internal object FormulaText {
             mapTables(formula) { name, inner -> TablePart.parse(inner)?.takeIf { row in it.items }?.let { "${name.orEmpty()}[${it.write(file = false)}]" } }
         }
         if (!text.contains(PREFIX, ignoreCase = true)) return text
-        val plain = mapFunctions(unfold(text)) {
+        val plain = mapFunctions(mapNames(unfold(text)) { functionValue(it) }) {
             if (it.startsWith(SHEET_PREFIX, ignoreCase = true) && it.substring(SHEET_PREFIX.length).uppercase() in SHEET_ONLY) it.substring(SHEET_PREFIX.length)
             else if (it.startsWith(PREFIX, ignoreCase = true) && it.substring(PREFIX.length).uppercase() in NEWER) it.substring(PREFIX.length) else it
         }
@@ -287,6 +287,11 @@ internal object FormulaText {
         // Two names with a colon between that look like columns would not be known again.
         return out.toString().takeIf { variables(it).equals(plain, ignoreCase = true) } ?: plain
     }
+
+    /** Files have this before the name of a function that stands for the function itself, as in BYROW(A1:C2,_xleta.SUM). */
+    private const val VALUE = "_xleta."
+
+    fun functionValue(word: String) = if (word.startsWith(VALUE, ignoreCase = true)) word.substring(VALUE.length) else word
 
     // ------------------------------------------------------------------ the names of LET and LAMBDA
 
@@ -584,9 +589,21 @@ internal object FormulaText {
     }
 
     /** The opposite of [shown]: without the prefix, Excel would not know the function. */
-    fun stored(formula: String): String = mapFunctions(
-        mapTables(variables(formula) ?: formula) { name, inner -> TablePart.parse(inner)?.takeIf { TablePart.Item.THIS_ROW in it.items }?.let { "${name.orEmpty()}[${it.write(file = true)}]" } },
+    fun stored(formula: String, named: (String) -> Boolean): String = mapFunctions(
+        mapTables(mapNames(variables(formula) ?: formula) { if (FormulaFunctions.isValue(it.uppercase()) && !named(it)) VALUE + it.uppercase() else it }) { name, inner -> TablePart.parse(inner)?.takeIf { TablePart.Item.THIS_ROW in it.items }?.let { "${name.orEmpty()}[${it.write(file = true)}]" } },
     ) { word -> word.uppercase().let { if (it in SHEET_ONLY) SHEET_PREFIX + it else if (it in NEWER) PREFIX + it else word } }.let { fold(it) ?: it }
+
+    /** Changes words that are neither functions called nor references, unless they are of another sheet or a table's. */
+    private inline fun mapNames(formula: String, change: (String) -> String): String {
+        val out = StringBuilder(formula.length + 8)
+        var onSheet = false
+        walk(formula, { from, to -> out.append(formula, from, to) }) { from, to, kind ->
+            val word = formula.substring(from, to)
+            out.append(if (kind == Kind.OTHER && !onSheet && formula.getOrNull(to) != '[') change(word) else word)
+            onSheet = kind == Kind.SHEET
+        }
+        return out.toString()
+    }
 
     private inline fun mapFunctions(formula: String, change: (String) -> String): String {
         val out = StringBuilder(formula.length + 8)

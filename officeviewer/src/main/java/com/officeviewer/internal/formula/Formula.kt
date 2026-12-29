@@ -304,14 +304,37 @@ internal class Formula(
 
     /** LAMBDA(x,y,x+y), of whose parameters the first [required] have to be given. */
     class Lambda(val parameters: List<Variable>, val required: Int, val body: Node) : Node() {
-        override fun eval(at: FormulaPlace): Any = Function(this, at.frame)
+        override fun eval(at: FormulaPlace): Any = Closure(this, at.frame)
+    }
+
+    /** The name of one of Excel's functions in place of a LAMBDA that calls it: SUM for LAMBDA(x,SUM(x)). */
+    class Named(private val name: String) : Node() {
+        private val function = object : Function() {
+            private val lambdas = HashMap<Int, Lambda>()
+
+            override fun takes(count: Int) = count in FormulaFunctions.ARGUMENTS.getValue(name)
+
+            override fun call(args: List<Slot>, at: FormulaPlace): Any? {
+                if (!takes(args.size)) throw Fail(FormulaError.VALUE)
+                val lambda = lambdas.getOrPut(args.size) { args.map { Variable(null) }.let { Lambda(it, it.size, Call(name, it)) } }
+                return Closure(lambda, null).call(args, at)
+            }
+        }
+
+        override fun eval(at: FormulaPlace): Any = function
+    }
+
+    /** What can be called with values. */
+    abstract class Function {
+        abstract fun takes(count: Int): Boolean
+        abstract fun call(args: List<Slot>, at: FormulaPlace): Any?
     }
 
     /** The value of a LAMBDA, which knows the names there were around it. */
-    class Function(private val lambda: Lambda, private val frame: FormulaPlace.Frame?) {
-        fun takes(count: Int) = count in lambda.required..lambda.parameters.size
+    private class Closure(private val lambda: Lambda, private val frame: FormulaPlace.Frame?) : Function() {
+        override fun takes(count: Int) = count in lambda.required..lambda.parameters.size
 
-        fun call(args: List<Slot>, at: FormulaPlace): Any? {
+        override fun call(args: List<Slot>, at: FormulaPlace): Any? {
             if (!takes(args.size)) throw Fail(FormulaError.VALUE)
             if (++at.calls > MAX_CALLS) throw NoValue()
             if (at.depth >= MAX_CALLS_DEEP) throw TooDeep()
@@ -908,7 +931,7 @@ internal class FormulaParser private constructor(
             "FALSE" -> return Formula.Constant(false)
         }
         found.names = true
-        val text = scope.name(word, on) ?: return scope.table(word)?.let { part(it, TablePart(emptySet(), null, null)) } ?: if (typed && !FormulaFunctions.knows(word.uppercase())) Formula.Constant(FormulaError.NAME) else Formula.Unknown
+        val text = scope.name(word, on) ?: return scope.table(word)?.let { part(it, TablePart(emptySet(), null, null)) } ?: function(FormulaText.functionValue(word).uppercase())
         val at = if (on >= 0) on else sheet
         val same = found.reading.lastOrNull { it.sheet == at && it.name.equals(word, ignoreCase = true) }
         if (same != null) return if (found.lambdas > same.lambdas) same.itself else throw Unreadable()
@@ -971,6 +994,20 @@ internal class FormulaParser private constructor(
         return args
     }
 
+    /** The function [name] itself, as something that can be called. */
+    private fun function(name: String): Formula.Node {
+        if (name in FormulaFunctions.ARGUMENTS) return Formula.Named(name).also { calls(name) }
+        return if (typed && !FormulaFunctions.knows(name)) Formula.Constant(FormulaError.NAME) else Formula.Unknown
+    }
+
+    /** Notes what matters of [name] for when the formula is worked out again. */
+    private fun calls(name: String) {
+        if (name in VOLATILE) found.volatile = true
+        if (name == "OFFSET" || name == "INDIRECT") found.finds = true
+        if (name in FormulaArrays.NAMES) found.array = true
+        if (name == "SUBTOTAL") found.subtotal = true
+    }
+
     private fun functionName(word: String) = word.uppercase().removePrefix("_XLFN.").removePrefix("_XLWS.")
 
     private fun call(word: String): Formula.Node {
@@ -979,9 +1016,7 @@ internal class FormulaParser private constructor(
         if (name == "LAMBDA") return lambda()
         val args = arguments()
         if (name == "ISOMITTED") return if (args.size == 1) Formula.IsOmitted(args[0]) else throw Unreadable()
-        if (name in VOLATILE) found.volatile = true
-        if (name == "OFFSET" || name == "INDIRECT") found.finds = true
-        if (name in FormulaArrays.NAMES) found.array = true
+        calls(name)
         // As the operators # and @ are written in files.
         if (name == "ANCHORARRAY" && args.size == 1) {
             val a = args[0]
@@ -992,7 +1027,6 @@ internal class FormulaParser private constructor(
             return Formula.Single(args[0])
         }
         if (name in PLACED && args.isEmpty()) found.usesPlace = true
-        if (name == "SUBTOTAL") found.subtotal = true
         val counts = FormulaFunctions.ARGUMENTS[name]
             ?: return if (typed && name !in FormulaFunctions.NOT_SUPPORTED && !word.contains("_xl", ignoreCase = true)) Formula.Constant(FormulaError.NAME) else Formula.Unknown
         if (args.size !in counts) throw Unreadable()

@@ -94,6 +94,9 @@ internal object FormulaFunctions {
     private val WRITTEN = setOf("LET", "LAMBDA", "ISOMITTED")
 
     /** Whether Excel has a function of that name. */
+    /** Whether the word [name] may stand for a function: TRUE and FALSE do not. */
+    fun isValue(name: String) = knows(name) && name != "TRUE" && name != "FALSE"
+
     fun knows(name: String) = name in ARGUMENTS || name in NOT_SUPPORTED || name in WRITTEN
 
     /** Whether a function works with single values only, and so with each of an array's. */

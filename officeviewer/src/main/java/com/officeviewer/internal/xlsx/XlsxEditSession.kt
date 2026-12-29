@@ -1673,7 +1673,7 @@ internal class XlsxEditSession(
                 if (new.totals > 0) for (c in new.columns.indices) {
                     val k = idKey(old.range.lastRow, colOrders[old.sheet][new.range.firstCol + c])
                     val raw = edits[old.sheet][k] ?: continue
-                    totals[c] = input(old.sheet, k, raw).let { if (it is XlsxCellValue.Formula) XlsxCellValue.Formula(FormulaText.stored(it.expr), null) else it }
+                    totals[c] = input(old.sheet, k, raw).let { if (it is XlsxCellValue.Formula) XlsxCellValue.Formula(stored(old.sheet, it.expr), null) else it }
                 }
                 if (new != old || totals.isNotEmpty()) pkg.bytes(old.part)?.let { extraModified[old.part] = XlsxTables.patch(it, old, new, totals) }
             }
@@ -1701,7 +1701,7 @@ internal class XlsxEditSession(
                 val vk = place(k) ?: continue
                 val classified = input(i, k, raw)
                 cellValues[vk] = if (classified is XlsxCellValue.Formula) {
-                    XlsxCellValue.Formula(FormulaText.stored(classified.expr), computed[i][k]?.let { cachedValue(it) }, arrayRef(i, k, vk))
+                    XlsxCellValue.Formula(stored(i, classified.expr), computed[i][k]?.let { cachedValue(it) }, arrayRef(i, k, vk))
                 } else {
                     classified
                 }
@@ -1711,7 +1711,7 @@ internal class XlsxEditSession(
                 if (a.fixed || k in edits[i]) continue
                 val value = computed[i][k]?.takeIf { it !== STALE } ?: continue
                 val vk = place(k) ?: continue
-                cellValues[vk] = XlsxCellValue.Formula(FormulaText.stored(baseRawById(i, keyRowId(k), keyCol(k))), cachedValue(value), arrayRef(i, k, vk))
+                cellValues[vk] = XlsxCellValue.Formula(stored(i, baseRawById(i, keyRowId(k), keyCol(k))), cachedValue(value), arrayRef(i, k, vk))
             }
             for (k in filledInFile[i].keys) {
                 val vk = place(k) ?: continue
@@ -1730,7 +1730,7 @@ internal class XlsxEditSession(
             }
             val formulaTexts = HashMap<Long, String>()
             for ((k, text) in movedFormulas[i]) {
-                if (k !in edits[i]) place(k)?.let { formulaTexts[it] = FormulaText.stored(text).substring(1) }
+                if (k !in edits[i]) place(k)?.let { formulaTexts[it] = stored(i, text).substring(1) }
             }
             val resolvedStyles = HashMap<Long, Int>(stylePatches[i].size * 2)
             for ((k, patch) in stylePatches[i]) {
@@ -1757,6 +1757,9 @@ internal class XlsxEditSession(
         }
         XlsxSheetPatcher.save(workingFile, target, parsed.mainPart, patches, streamThresholdBytes, extraModified)
     }
+
+    /** A formula of [sheet] as files have it. */
+    private fun stored(sheet: Int, formula: String) = FormulaText.stored(formula) { scope.name(it, sheet) != null || scope.table(it) != null }
 
     private fun arrayRef(sheet: Int, k: Long, place: Long): ArrayRef? {
         val row = XlsxSheetPatcher.keyRow(place)

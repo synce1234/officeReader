@@ -280,7 +280,7 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
   Nếu có ô nó dùng đã đổi thì lưới vẫn hiện giá trị cũ, còn giá trị lưu trong tệp bị bỏ để Excel tính lại.
 - LET: tên biến dùng được trong các biến sau và trong LET lồng nhau, giữ được số, chữ, lỗi, vùng ô và mảng.
 - LAMBDA: gọi tại chỗ, qua tên trong LET hoặc qua tên đã đặt của tệp, kể cả tự gọi lại chính nó và tham số bỏ trống `[y]` với ISOMITTED. Không gọi thì ra #CALC!, sai số tham số ra #VALUE!, lồng quá 5.000 lần ra #NUM!. Ô cần hơn 500.000 lần gọi thì không được tính. Ứng dụng chưa có chỗ đặt tên mới.
-- MAP, REDUCE, SCAN, BYROW, BYCOL, MAKEARRAY: kết quả tràn ra các ô; quá 200.000 giá trị thì không tính. Chưa nhận tên hàm trần thay cho LAMBDA, như `BYROW(A1:C2,SUM)`.
+- MAP, REDUCE, SCAN, BYROW, BYCOL, MAKEARRAY: kết quả tràn ra các ô; quá 200.000 giá trị thì không tính. Nhận cả tên hàm thay cho LAMBDA, như `BYROW(A1:C2,SUM)` hay `LET(f,SUM,f(A1:A3))`.
 - Công thức gõ dở (thiếu ngoặc, thiếu vế) và LET mà Excel không nhận (thiếu phần, tên biến giống ô như `A1`, `c`) được lưu thành chữ.
 
 ### Tệp DOC, XLS, PPT cũ

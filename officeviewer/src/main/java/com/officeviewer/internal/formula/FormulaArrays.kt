@@ -265,7 +265,7 @@ internal class ArrayShape {
         is Formula.Unary -> spread(many(n.x))
         is Formula.Binary -> spread(many(n.a) or many(n.b))
         is Formula.Call -> call(n.name, n.args)
-        is Formula.Invoke, is Formula.Lambda, is Formula.Itself -> true.also { calls = true }
+        is Formula.Invoke, is Formula.Lambda, is Formula.Named, is Formula.Itself -> true.also { calls = true }
         is Formula.Let -> {
             for (v in n.variables) variables[v] = many(v.value!!)
             many(n.body)

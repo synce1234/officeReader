@@ -795,6 +795,48 @@ class FormulaTest {
     }
 
     @Test
+    fun namesOfFunctionsStandForLambdas() {
+        val file = book(
+            TestSheet("S", false, "A1" to "1", "B1" to "2", "C1" to "3", "A2" to "4", "B2" to "5", "C2" to "6", "A5" to "=_xlfn.BYROW(A1:C2,_xleta.SUM)|9", "F1" to "x"),
+            names = """<definedName name="MAX">S!${'$'}A${'$'}1</definedName>""",
+        )
+        val state = open(file)
+        fun all(formula: String): String {
+            state.set("A20", "=$formula")
+            return state.all("A20").also { state.set("A20", "") }
+        }
+        val wrong = listOf(
+            // Exceljet and Microsoft: BYROW(A1:C2,SUM) is BYROW(A1:C2,LAMBDA(x,SUM(x)))
+            "BYROW(A1:C2,SUM)" to "6;15", "BYCOL(A1:C2,average)" to "2.5,3.5,4.5", "SCAN(0,A1:C1,SUM)" to "1,3,6", "REDUCE(1,A1:C1,PRODUCT)" to "6", "MAP(A1:C1,A2:C2,POWER)" to "1,32,729",
+            "LET(f,SUM,f(A1:C2))" to "21", "LET(f,IF(A1=1,MIN,SUM),f(A2:C2))" to "4", "LAMBDA(f,f(A1:C2))(COUNT)" to "6", "SUM(BYROW(A1:C2,SUM))" to "21", "MAP(F1,UPPER)" to "X",
+            // As many values as the function does not take, none at all, and a function that is not called
+            "BYROW(A1:C2,LARGE)" to "#VALUE!", "SUM" to "#CALC!", "BYROW(A1:C2,SUMX)" to "#NAME?",
+            // MAX is a name here, for a cell.
+            "BYROW(A1:C2,MAX)" to "#VALUE!",
+        ).mapNotNull { (formula, text) -> all(formula).let { if (it == text) null else "$formula: $it, not $text" } }
+        assertEquals("", wrong.joinToString("\n"))
+
+        assertEquals("=BYROW(A1:C2,SUM)", state.raw("A5"))
+        state.set("A1", "11")
+        assertEquals("16", state.show("A5"))
+        state.set("D1", "=LET(sum,B1,g,CONCAT,g(sum,C1))&\"SUM\"")
+        state.set("D2", "=BYROW(A1:C2,MAX)")
+        state.set("D3", "=BYROW(A1:C2,min)")
+        state.insertRow(0, 0)
+        val saved = save(state)
+        fun has(ref: String, text: String) = assertTrue(cellXml(saved, 0, ref), ">$text<" in cellXml(saved, 0, ref))
+        has("A6", "_xlfn.BYROW(A2:C3,_xleta.SUM)")
+        has("D2", "_xlfn.LET(_xlpm.sum,B2,_xlpm.g,_xleta.CONCAT,_xlpm.g(_xlpm.sum,C2))&amp;\"SUM\"")
+        has("D3", "_xlfn.BYROW(A2:C3,MAX)")
+        has("D4", "_xlfn.BYROW(A2:C3,_xleta.MIN)")
+        val again = open(saved)
+        assertEquals("=LET(sum,B2,g,CONCAT,g(sum,C2))&\"SUM\"", again.raw("D2"))
+        assertEquals("23SUM", again.show("D2"))
+        again.set("A2", "1")
+        assertEquals("6", again.show("A6"))
+    }
+
+    @Test
     fun lambdaIsCalledForEachValue() {
         // The sample data of Microsoft's pages is 1 to 6 in A1:C2.
         val state = open(
