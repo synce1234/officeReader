@@ -106,6 +106,10 @@ internal class XlsxEditSession(
     /** For inserted columns, by ID, the column of the file whose width they have. */
     private val widthLike = Array(totalSheets) { HashMap<Int, Int>() }
 
+    /** For inserted rows and columns, by ID, the one whose formatting their cells have; it may be an inserted one too. */
+    private val rowLike = Array(totalSheets) { HashMap<Int, Int>() }
+    private val colLike = Array(totalSheets) { HashMap<Int, Int>() }
+
     private fun keyAt(sheet: Int, row: Int, col: Int) = idKey(rowOrders[sheet][row], colOrders[sheet][col])
 
     /** The column a cell is now in; -1 when that has been deleted. */
@@ -336,8 +340,16 @@ internal class XlsxEditSession(
     override fun hasArrays(sheetIndex: Int, range: CellRange): Boolean = sheetIndex in 0 until sheetCount && allArrayCells(sheetIndex).any { it.range.touches(range) }
 
     private fun baseStyleIdxById(sheetIndex: Int, rowId: Int, colId: Int): Int {
-        if (rowId < 0 || colId < 0) return 0
-        return parsed.cellStyles[sheetIndex][XlsxSheetPatcher.cellKey(rowId, colId)] ?: 0
+        val row = inFile(rowLike[sheetIndex], rowId) ?: return 0
+        val col = inFile(colLike[sheetIndex], colId) ?: return 0
+        return parsed.cellStyles[sheetIndex][XlsxSheetPatcher.cellKey(row, col)] ?: 0
+    }
+
+    /** The row or column of the file that one has its formatting from; null when it has none. */
+    private fun inFile(like: Map<Int, Int>, id: Int): Int? {
+        var at = id
+        while (at < 0) at = like[at] ?: return null
+        return at
     }
 
     private fun baseStyleById(sheetIndex: Int, rowId: Int, colId: Int): CellStyle =
@@ -653,13 +665,25 @@ internal class XlsxEditSession(
     /** Whether the last column a sheet can have is in use, so that none can be inserted. */
     private fun isFull(sheet: Int) = document.sheets[sheet].colCount >= SheetBuilder.MAX_COLS
 
-    private fun insert(sheet: Int, op: SheetOp): EditCommand? {
-        val at = op.at
+    private fun insert(sheet: Int, plain: SheetOp): EditCommand? {
+        val at = plain.at
+        // As in Excel, the format is that of the row above or the column on the left, but not a table's header for its first row.
+        val underHeader = plain.isRow && tables.any { it.sheet == sheet && it.headers > 0 && it.firstData == at && it.lastData >= at }
+        val op = plain.copy(like = (if (underHeader) at else at - 1).takeIf { it >= 0 && (!plain.isRow || it < rowOrders[sheet].size) })
         if (allArrayCells(sheet).any { it.fixed && if (op.isRow) at > it.row && at < it.row + it.rows else at > it.col && at < it.col + it.cols }) return null
         val newId = if (op.isRow) nextRowIds[sheet]-- else nextColIds[sheet]--
         val mergesBefore = merges[sheet]
         val mergesAfter = mergesBefore.mapNotNull { op.merge(it) }
         val shifted = shifts(sheet, op) ?: return null
+        val likeId = op.like?.let { if (op.isRow) rowOrders[sheet][it] else colOrders[sheet][it] }
+        val formats = HashMap<Long, CellStylePatch>()
+        if (likeId != null) {
+            (if (op.isRow) rowLike else colLike)[sheet][newId] = likeId
+            for ((k, patch) in stylePatches[sheet]) {
+                if (op.isRow && keyRowId(k) == likeId) formats[idKey(newId, keyCol(k))] = patch
+                if (!op.isRow && keyCol(k) == likeId) formats[idKey(keyRowId(k), newId)] = patch
+            }
+        }
         val filled = HashMap<Long, String>()
         var width: Float? = null
         if (op.isRow) {
@@ -694,6 +718,7 @@ internal class XlsxEditSession(
         val cmd = object : EditCommand {
             override fun undo() {
                 edits[sheet].keys.removeAll(filled.keys)
+                stylePatches[sheet].keys.removeAll(formats.keys)
                 if (op.isRow) rowOrders[sheet].removeAt(at) else {
                     colOrders[sheet].removeAt(at)
                     colWidthEdits[sheet].remove(newId)
@@ -712,6 +737,7 @@ internal class XlsxEditSession(
                     usedCols[sheet]++
                 }
                 edits[sheet].putAll(filled)
+                stylePatches[sheet].putAll(formats)
                 ops[sheet].add(op)
                 merges[sheet] = mergesAfter
                 shifted.redo()
@@ -1312,13 +1338,42 @@ internal class XlsxEditSession(
         movedRows?.let { (s, version, all) -> if (s == sheet && version == order.version) return all }
         val places = IntArray(baseSheets[sheet].colCount) { order.indexOf(it) }
         val lost = places.any { it < 0 }
+        // The inserted columns that have the format of one of the file.
+        val alike = colLike[sheet].keys.mapNotNull { id -> order.indexOf(id).takeIf { it >= 0 }?.let { at -> inFile(colLike[sheet], id)?.let { at to it } } }.sortedBy { it.first }
+        fun formats(r: Int) = alike.mapNotNull { (at, like) -> formatOnly(sheet, r, like)?.let { at to it } }
         return Array(rows.size) { r ->
             val row = rows[r] ?: return@Array null
             val columns = IntArray(row.columns.size) { places.getOrElse(row.columns[it]) { _ -> order.indexOf(row.columns[it]) } }
+            val added = formats(r)
+            if (added.isNotEmpty()) {
+                val all = TreeMap<Int, SheetCell>()
+                for (i in columns.indices) if (columns[i] >= 0) all[columns[i]] = row.cells[i]
+                all.putAll(added)
+                return@Array SheetRow(all.keys.toIntArray(), all.values.toTypedArray())
+            }
             if (!lost) return@Array SheetRow(columns, row.cells)
             val kept = columns.indices.filter { columns[it] >= 0 }
             if (kept.isEmpty()) null else SheetRow(IntArray(kept.size) { columns[kept[it]] }, Array(kept.size) { row.cells[kept[it]] })
         }.also { movedRows = Triple(sheet, order.version, it) }
+    }
+
+    /** An empty cell with the format of one of the file; null when nothing of it shows. */
+    private fun formatOnly(sheet: Int, row: Int, col: Int): SheetCell? {
+        val style = parsed.cellStyles[sheet][XlsxSheetPatcher.cellKey(row, col)]?.let { parsed.styles.getOrNull(it) } ?: return null
+        return if (SheetBuilder.showsWhenEmpty(style)) SheetCell("", CellKind.EMPTY, style) else null
+    }
+
+    /** The cells of a row before edits, in the columns they now are in: of an inserted row only the format of the one it is like. */
+    private fun rowBefore(sheet: Int, rowId: Int, rows: Array<SheetRow?>): SheetRow? {
+        if (rowId >= 0) return rows.getOrNull(rowId)
+        val like = inFile(rowLike[sheet], rowId) ?: return null
+        val row = rows.getOrNull(like) ?: return null
+        val cells = TreeMap<Int, SheetCell>()
+        for (c in row.columns) {
+            val col = inFile(colLike[sheet], colOrders[sheet][c]) ?: continue
+            formatOnly(sheet, like, col)?.let { cells[c] = it }
+        }
+        return if (cells.isEmpty()) null else SheetRow(cells.keys.toIntArray(), cells.values.toTypedArray())
     }
 
     private fun rebuildSheet(sheetIndex: Int) {
@@ -1387,17 +1442,15 @@ internal class XlsxEditSession(
                 continue
             }
             if (rId < 0 && touchedCols == null) {
-                rows[vr] = null
+                rows[vr] = rowBefore(sheetIndex, rId, baseRows)
                 rowHeights[vr] = 15f
                 continue
             }
 
             rowHeights[vr] = if (rId >= 0) baseSheet.rowHeightsPt.getOrElse(rId) { 15f } else 15f
             val map = TreeMap<Int, SheetCell>()
-            if (rId >= 0) {
-                baseRows.getOrNull(rId)?.let { orig ->
-                    for (i in orig.columns.indices) map[orig.columns[i]] = orig.cells[i]
-                }
+            rowBefore(sheetIndex, rId, baseRows)?.let { orig ->
+                for (i in orig.columns.indices) map[orig.columns[i]] = orig.cells[i]
             }
             for (c in touchedCols!!) {
                 val k = idKey(rId, cols[c])
@@ -1451,6 +1504,8 @@ internal class XlsxEditSession(
                     if (needH > rowHeights[vr]) rowHeights[vr] = needH
                 }
             }
+            // As when it is opened again: a new row has room for its largest font.
+            if (rId < 0) rowHeights[vr] = max(rowHeights[vr], (map.values.maxOfOrNull { if (it.kind == CellKind.EMPTY) 0f else it.style.fontSizePt } ?: 0f) * SheetBuilder.LINE)
             rows[vr] = buildRow(map)
         }
 

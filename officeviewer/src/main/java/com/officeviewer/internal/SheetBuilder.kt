@@ -72,7 +72,7 @@ internal class SheetBuilder(private val name: String) {
 
     fun addCell(row: Int, col: Int, cell: SheetCell) {
         if (row < 0 || col < 0 || row >= MAX_ROWS || col >= MAX_COLS) return
-        val visible = cell.kind != CellKind.EMPTY || cell.style.fill != null || hasBorder(cell.style)
+        val visible = cell.kind != CellKind.EMPTY || showsWhenEmpty(cell.style)
         if (!visible) return
         val cells = if (row == lastRowIndex) lastRow!! else rows.getOrPut(row) { RowCells() }.also {
             lastRowIndex = row
@@ -118,9 +118,6 @@ internal class SheetBuilder(private val name: String) {
             return SheetRow(byCol.keys.toIntArray(), byCol.values.toTypedArray())
         }
     }
-
-    private fun hasBorder(s: CellStyle) =
-        s.borders.top != null || s.borders.bottom != null || s.borders.left != null || s.borders.right != null
 
     fun setColumnWidth(col: Int, widthPt: Float, hidden: Boolean) {
         if (col < 0 || col >= MAX_COLS) return
@@ -168,7 +165,7 @@ internal class SheetBuilder(private val name: String) {
 
     /** Height of a row as far as it is known now, in points; 0 when hidden. */
     fun rowHeight(row: Int): Float =
-        if (row in hiddenRows) 0f else rowHeights[row] ?: maxOf(defaultRowHeightPt, (rows[row]?.maxFont ?: 0f) * 1.32f)
+        if (row in hiddenRows) 0f else rowHeights[row] ?: maxOf(defaultRowHeightPt, (rows[row]?.maxFont ?: 0f) * LINE)
 
     /** Width of a column as far as it is known now, in points; 0 when hidden. */
     fun columnWidth(col: Int): Float = if (col in hiddenCols) 0f else colWidths[col] ?: defaultColWidthPt
@@ -249,6 +246,12 @@ internal class SheetBuilder(private val name: String) {
         private const val EMU_PER_PT = 12700f
         const val MAX_ROWS = 1_048_576
         const val MAX_COLS = 16_384
+
+        /** How high a line of text is, for its font size. */
+        const val LINE = 1.32f
+
+        /** Whether a cell without a value is seen all the same: it is filled or has borders. */
+        fun showsWhenEmpty(s: CellStyle) = s.fill != null || s.borders.run { top ?: bottom ?: left ?: right } != null
         /** How far past the cells in use a sized column or row is still shown: as far as the view scrolls. */
         private const val CUSTOM_COLS = 8
         private const val CUSTOM_ROWS = 30

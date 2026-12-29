@@ -46,7 +46,11 @@ internal sealed interface CachedValue {
 internal data class ArrayRef(val range: CellRange, val dynamic: Boolean)
 
 /** A row, or else a column, inserted (`delta = +1`) or deleted (`-1`) at 0-based [at] of a sheet as it then was. */
-internal data class SheetOp(val at: Int, val delta: Int, val isRow: Boolean = true) {
+internal data class SheetOp(
+    val at: Int, val delta: Int, val isRow: Boolean = true,
+    /** For one inserted, the row or column, counted before that, whose formatting it gets. */
+    val like: Int? = null,
+) {
     private val limit get() = if (isRow) SheetBuilder.MAX_ROWS else SheetBuilder.MAX_COLS
 
     /** Where row or column [i] is afterwards; null when it was deleted or pushed off the sheet. */
@@ -633,6 +637,7 @@ internal object XlsxSheetPatcher {
 
     private fun applyOp(root: Element, sheetData: Element, op: SheetOp, sheet: String) {
         shiftCells(sheetData, op, sheet)
+        op.like?.let { like -> if (op.isRow) formatRow(sheetData, op.at, op.row(like)!!) else formatColumn(sheetData, op.at, op.col(like)!!) }
         if (!op.isRow) XmlDom.firstChild(root, "cols")?.let { shiftColumns(it, op) }
 
         fun ranges(container: String, item: String, attribute: String = "ref", shift: (CellRange) -> CellRange? = op::range) {
@@ -697,6 +702,48 @@ internal object XlsxSheetPatcher {
                     if (needsXmlSpacePreserve(shifted)) XmlDom.setXmlSpacePreserve(fEl)
                 }
             }
+        }
+    }
+
+    /** Adds row [at] with the formatting of the row that now is [like], but none of its values. */
+    private fun formatRow(sheetData: Element, at: Int, like: Int) {
+        var last = -1
+        var source: Element? = null
+        var next: Element? = null
+        for (e in XmlDom.childElements(sheetData, "row")) {
+            last = (e.getAttribute("r").toIntOrNull() ?: (last + 2)) - 1
+            if (last == like) source = e
+            if (last > at && next == null) next = e
+        }
+        val from = source ?: return
+        val row = from.cloneNode(false) as Element
+        for (i in row.attributes.length - 1 downTo 0) row.attributes.item(i).nodeName.let { if (it != "s" && it != "customFormat") row.removeAttribute(it) }
+        row.setAttribute("r", (at + 1).toString())
+        for (c in XmlDom.childElements(from, "c")) {
+            if (c.styled()) row.appendChild(formatOf(c, at, parseCellCoord(c, like, 0).second))
+        }
+        if (row.hasChildNodes() || row.hasAttribute("s")) sheetData.insertBefore(row, next)
+    }
+
+    /** Adds the cells of column [at] with the formatting of those in what now is column [like]. */
+    private fun formatColumn(sheetData: Element, at: Int, like: Int) {
+        var last = -1
+        for (row in XmlDom.childElements(sheetData, "row")) {
+            last = (row.getAttribute("r").toIntOrNull() ?: (last + 2)) - 1
+            val cells = indexRowCells(row, last)
+            val from = cells[like]?.takeIf { it.styled() } ?: continue
+            row.insertBefore(formatOf(from, last, at), cells.higherEntry(at)?.value)
+        }
+    }
+
+    private fun Element.styled() = getAttribute("s").let { it.isNotEmpty() && it != "0" }
+
+    private fun formatOf(cell: Element, row: Int, col: Int): Element {
+        val style = cell.getAttribute("s")
+        return (cell.cloneNode(false) as Element).apply {
+            for (i in attributes.length - 1 downTo 0) removeAttribute(attributes.item(i).nodeName)
+            setAttribute("r", cellRef(row, col))
+            setAttribute("s", style)
         }
     }
 

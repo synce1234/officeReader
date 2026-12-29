@@ -270,7 +270,8 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
 - Thêm, xoá hàng trong bảng thì phạm vi, bộ lọc và công thức của bảng theo đúng; hàng mới có sẵn công thức của cột. Hàng tiêu đề và hàng dữ liệu
   cuối cùng còn lại của bảng không xoá được. Hàng thêm ngay dưới bảng không thuộc về bảng.
 - Thêm cột vào giữa bảng thì cột mới tên `Column1`, `Column2`…; thêm ngay bên phải bảng thì không thuộc về bảng. Xoá cột của bảng thì công thức
-  dùng cột đó thành `#REF!`. Cột duy nhất còn lại của bảng không xoá được. Cột mới rộng bằng cột bên trái, ô chưa có định dạng.
+  dùng cột đó thành `#REF!`. Cột duy nhất còn lại của bảng không xoá được. Cột mới rộng bằng cột bên trái.
+- Hàng mới có định dạng của hàng trên, cột mới của cột bên trái (phông, nền, viền, dạng số); hàng đầu tiên của bảng thì theo hàng dữ liệu bên dưới, không theo tiêu đề. Chiều cao hàng không được chép.
 - Không thêm được cột khi cột cuối cùng của sheet (XFD) đang có dữ liệu. Thêm, xoá hàng hay cột trong tệp rất lớn cần nhiều bộ nhớ khi lưu hơn là chỉ sửa ô.
 - Sửa ô tiêu đề là đổi tên cột, cả trong mọi công thức dùng cột đó; tên trùng được thêm số, tên trống thành `Column1`.
 - Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`, `#SPILL!`, `#CALC!` (hai lỗi sau được lưu là `#VALUE!`). Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);

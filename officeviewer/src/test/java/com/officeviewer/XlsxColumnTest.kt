@@ -1,5 +1,6 @@
 package com.officeviewer
 
+import com.officeviewer.internal.edit.CellStylePatch
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.SheetBuilder
 import com.officeviewer.internal.formula.FormulaText
@@ -49,7 +50,7 @@ class XlsxColumnTest {
             put("_rels/.rels", """<Relationships xmlns="$pkgRel"><Relationship Id="r1" Type="$rel/officeDocument" Target="xl/workbook.xml"/></Relationships>""")
             put("xl/_rels/workbook.xml.rels", """<Relationships xmlns="$pkgRel"><Relationship Id="s1" Type="$rel/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="s2" Type="$rel/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="st" Type="$rel/styles" Target="styles.xml"/></Relationships>""")
             put("xl/workbook.xml", """<workbook xmlns="$ns" xmlns:r="$rel"><sheets><sheet name="Data" sheetId="1" r:id="s1"/><sheet name="Other" sheetId="2" r:id="s2"/></sheets>${if (names.isEmpty()) "" else "<definedNames>$names</definedNames>"}</workbook>""")
-            put("xl/styles.xml", """<styleSheet xmlns="$ns"><fonts count="2"><font><sz val="11"/></font><font><b/><sz val="11"/></font></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf fontId="0"/><xf fontId="1" applyFont="1"/></cellXfs></styleSheet>""")
+            put("xl/styles.xml", """<styleSheet xmlns="$ns"><fonts count="2"><font><sz val="11"/></font><font><b/><sz val="11"/></font></fonts><fills count="2"><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFCC00"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf fontId="0"/><xf fontId="1" applyFont="1"/><xf fontId="1" fillId="1" numFmtId="4" applyFont="1" applyFill="1" applyNumberFormat="1"/></cellXfs></styleSheet>""")
             put("xl/worksheets/sheet1.xml", """<worksheet xmlns="$ns" xmlns:r="$rel">$data</worksheet>""")
             put("xl/worksheets/sheet2.xml", """<worksheet xmlns="$ns" xmlns:r="$rel">$other</worksheet>""")
             for ((name, text) in parts) put(name, text)
@@ -128,6 +129,67 @@ class XlsxColumnTest {
         assertEquals("|1|5|2|3", state.row(1))
         assertEquals("8", state.show("E2"))
         assertEquals("|1|5|2|3", open(save(state)).row(1))
+    }
+
+    private val yellow = 0xFFFFCC00.toInt()
+    private fun OfficeEditState.fill(ref: String) = at(ref).let { (r, c) -> sheet().cell(r, c)?.style?.fill }
+
+    /** `!` of [cells] makes bold ones yellow with two decimals too. */
+    private fun yellow(cells: String) = cells.replace("s=\"1\"", "s=\"2\"")
+
+    @Test
+    fun newRowsAndColumnsAreFormattedLikeTheOneBefore() {
+        val file = book(yellow(cells("A1=1 B1!=2 A2!=3 B2=4 A3=5 B3=6")))
+        val row = changed(file, { insertRow(0, 1) }) {
+            assertEquals(listOf(null, yellow, yellow, null), listOf("A2", "B2", "A3", "B3").map { ref -> it.fill(ref) })
+            assertEquals("|", it.row(2))
+        }
+        val column = changed(file, { insertCol(0, 1) }) {
+            assertEquals(listOf(null, null, yellow), listOf("A1", "B1", "C1").map { ref -> it.fill(ref) })
+            assertEquals(listOf(yellow, yellow, null), listOf("A2", "B2", "C2").map { ref -> it.fill(ref) })
+        }
+        // What is typed there has the number format too, also after it was saved.
+        for (state in listOf(open(file).apply { insertRow(0, 1) }, open(row))) {
+            state.set("B2", "1234.5")
+            assertEquals("1,234.50", open(save(state)).show("B2"))
+        }
+        open(column).apply { set("B2", "7") }.let { assertEquals("7.00", it.show("B2")) }
+        // The first ones have none to be like.
+        changed(file, { insertRow(0, 0) }) { assertEquals(listOf(null, null, yellow), listOf("A1", "B1", "B2").map { ref -> it.fill(ref) }) }
+        changed(file, { insertCol(0, 0) }) { assertEquals(listOf(null, null, yellow), listOf("A1", "A2", "B2").map { ref -> it.fill(ref) }) }
+    }
+
+    @Test
+    fun formatsOfNewRowsAndColumnsComeFromEditsAndOtherNewOnes() {
+        val file = book(yellow(cells("A1=1 B1!=2 C1=3 A2=4 B2=5 C2=6")))
+        val state = open(file)
+        val green = 0xFF00FF00.toInt()
+        assertTrue(state.updateCellStyle(0, 0, 0, CellStylePatch(fill = green)))
+        state.insertRow(0, 1)
+        state.insertRow(0, 2)
+        state.insertCol(0, 2)
+        state.insertCol(0, 1)
+        fun check(s: OfficeEditState) {
+            for (r in 1..3) assertEquals("row $r", listOf(green, green, yellow, yellow, null), listOf("A", "B", "C", "D", "E").map { s.fill("$it$r") })
+            assertEquals(null, s.fill("C4"))
+        }
+        check(state)
+        check(open(save(state)))
+        // The row they are like may be gone, and the changes undone and done again.
+        state.deleteRow(0, 0)
+        assertEquals(listOf(green, yellow), listOf(state.fill("A1"), state.fill("C1")))
+        open(save(state)).let { assertEquals(listOf(green, yellow), listOf(it.fill("A1"), it.fill("C1"))) }
+        repeat(5) { state.undo() }
+        assertEquals(listOf(green, yellow, null), listOf("A1", "B1", "A2").map { ref -> state.fill(ref) })
+        repeat(4) { state.redo() }
+        check(state)
+    }
+
+    @Test
+    fun theFirstRowOfATableIsNotFormattedLikeItsHeader() {
+        val file = tableBook { yellow(cells(it.replace("B1=", "B1!=").replace("C1=", "C1!=").replace("C2=", "C2!="))) }
+        changed(file, { insertRow(0, 1) }) { assertEquals(listOf(null, yellow, yellow), listOf("B2", "C2", "C3").map { ref -> it.fill(ref) }) }
+        changed(file, { insertRow(0, 2) }) { assertEquals(listOf(null, yellow), listOf("B3", "C3").map { ref -> it.fill(ref) }) }
     }
 
     @Test
@@ -417,8 +479,8 @@ class XlsxColumnTest {
     // ------------------------------------------------------------------ tables
 
     /** Items, amounts and prices in B1:D4 with a filter on the prices, a column of formulas and a total row. */
-    private fun tableBook() = book(
-        cells("B1=Item C1=Amount D1=Price E1=Cost B2=a C2=2 D2=10 E2==T[[#This_Row],[Amount]]*T[[#This_Row],[Price]]|20 B3=b C3=3 D3=5 E3==T[[#This_Row],[Amount]]*T[[#This_Row],[Price]]|15 B4=Sum E4==SUBTOTAL(109,T[Cost])|35 G1==SUM(T[Price])|15 G2==SUM(T[[Amount]:[Cost]])|55 G3==SUM(T[Amount])|5").replace("This_Row", "This Row") +
+    private fun tableBook(format: (String) -> String = { cells(it) }) = book(
+        format("B1=Item C1=Amount D1=Price E1=Cost B2=a C2=2 D2=10 E2==T[[#This_Row],[Amount]]*T[[#This_Row],[Price]]|20 B3=b C3=3 D3=5 E3==T[[#This_Row],[Amount]]*T[[#This_Row],[Price]]|15 B4=Sum E4==SUBTOTAL(109,T[Cost])|35 G1==SUM(T[Price])|15 G2==SUM(T[[Amount]:[Cost]])|55 G3==SUM(T[Amount])|5").replace("This_Row", "This Row") +
             """<tableParts count="1"><tablePart r:id="t"/></tableParts>""",
         cells("A1==SUM(T[Price])|15"),
         overrides = """<Override PartName="/xl/tables/table1.xml" ContentType="$types.table+xml"/>""",
