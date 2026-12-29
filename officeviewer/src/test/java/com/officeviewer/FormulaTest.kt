@@ -882,6 +882,156 @@ class FormulaTest {
         assertTrue(cellXml(saved, 0, "H1"), ">_xlfn.NORM.S.INV(0.5)+_xlfn.T.DIST.2T(1,2)+TDIST(1,2,2)+_xlfn.CHISQ.INV.RT(0.5,2)<" in cellXml(saved, 0, "H1"))
     }
 
+    /** What each formula gives in [cell], where it is not what is expected. */
+    private fun wrong(state: OfficeEditState, cell: String, vararg cases: Pair<String, String>): String = cases.mapNotNull { (formula, text) ->
+        state.set(cell, "=$formula")
+        val got = state.all(cell)
+        state.set(cell, "")
+        if (got == text) null else "$formula: $got, not $text"
+    }.joinToString("\n")
+
+    @Test
+    fun countingNumeralsAndMatrices() {
+        val state = open(
+            book(
+                TestSheet(
+                    "S", false, "A1" to "2", "A2" to "3", "A3" to "9", "A4" to "1", "A5" to "8", "A6" to "7", "A7" to "5",
+                    "B1" to "6", "B2" to "5", "B3" to "11", "B4" to "7", "B5" to "5", "B6" to "4", "B7" to "4", "C1" to "x",
+                ),
+            ),
+        )
+        assertEquals(
+            "",
+            wrong(
+                state, "H20",
+                // The examples on Microsoft's pages; large ones from Python's math
+                "COMBIN(8,2)" to "28", "COMBIN(8.9,2.9)" to "28", "COMBIN(2,3)" to "#NUM!", "COMBIN(-1,0)" to "#NUM!", "COMBIN(\"x\",1)" to "#VALUE!", "COMBIN(60,30)-118264581564861424" to "0", "COMBIN(5,0)" to "1",
+                "COMBIN(2000,1000)" to "#NUM!", "COMBINA(4,3)" to "20", "COMBINA(10,3)" to "220", "PERMUT(100,3)" to "970200", "PERMUT(3,2)" to "6", "PERMUT(2,3)" to "#NUM!", "PERMUTATIONA(3,2)" to "9",
+                "GCD(5,2)" to "1", "GCD(24,36)" to "12", "GCD(7,1)" to "1", "GCD(5,0)" to "5", "GCD(-5,5)" to "#NUM!", "GCD(C1:C2,4)" to "#VALUE!", "GCD(12.9,A3)" to "3",
+                "LCM(5,2)" to "10", "LCM(24,36)" to "72", "LCM(A1:A3)" to "18", "LCM(4,0)" to "0",
+                "MULTINOMIAL(2,3,4)" to "1260", "MULTINOMIAL(-1,2)" to "#NUM!", "FACTDOUBLE(6)" to "48", "FACTDOUBLE(7)" to "105", "ROUND(SQRTPI(2),6)" to "2.506628",
+                "SUMX2MY2(A1:A7,B1:B7)" to "-55", "SUMX2PY2(A1:A7,B1:B7)" to "521", "SUMXMY2(A1:A7,B1:B7)" to "79", "SUMX2MY2(A1:A7,B1:B6)" to "#N/A",
+                "ROUND(ATAN2(1,1),9)" to "0.785398163", "ROUND(ATAN2(-1,-1),6)" to "-2.356194", "ATAN2(0,0)" to "#DIV/0!", "ROUND(ATAN2(-1,0),6)" to "3.141593",
+                "ROUND(2.868*SINH(0.0342*1.03),7)" to "0.1010491", "ROUND(COSH(4),6)" to "27.308233", "ROUND(TANH(0.5),6)" to "0.462117", "ROUND(ASINH(-2.5),6)" to "-1.647231", "ROUND(ACOSH(10),7)" to "2.9932228", "ACOSH(0.5)" to "#NUM!",
+                "ROUND(ATANH(0.76159416),8)" to "1.00000001", "ATANH(1)" to "#NUM!", "ROUND(ACOTH(6),3)" to "0.168", "ACOTH(1)" to "#NUM!", "ROUND(ACOT(2),4)" to "0.4636", "ROUND(ACOT(-1),6)" to "2.356194",
+                "ROUND(COT(30),3)" to "-0.156", "COT(0)" to "#DIV/0!", "ROUND(COTH(2),3)" to "1.037", "ROUND(CSC(15),3)" to "1.538", "ROUND(CSCH(1.5),4)" to "0.4696", "ROUND(SEC(45),5)" to "1.90359", "ROUND(SECH(45)*1E20,2)" to "5.73",
+                "ROMAN(499,0)" to "CDXCIX", "ROMAN(499,1)" to "LDVLIV", "ROMAN(499,2)" to "XDIX", "ROMAN(499,3)" to "VDIV", "ROMAN(499,4)" to "ID", "ROMAN(499,TRUE)" to "CDXCIX", "ROMAN(499,FALSE)" to "ID", "ROMAN(3999)" to "MMMCMXCIX",
+                "ROMAN(4000)" to "#VALUE!", "ROMAN(-1)" to "#VALUE!", "ROMAN(5,5)" to "#VALUE!", "ROMAN(1999,1)" to "MLMVLIV", "ROMAN(1999,4)" to "MIM",
+                "ARABIC(\"LVII\")" to "57", "ARABIC(\" mcmxii\")" to "1912", "ARABIC(\"-MMXI\")" to "-2011", "ARABIC(\"\")" to "0", "ARABIC(\"ABC\")" to "#VALUE!", "ARABIC(5)" to "#VALUE!", "ARABIC(\"ID\")" to "499",
+                "SUM(ARABIC(ROMAN(SEQUENCE(3999)))-SEQUENCE(3999))" to "0",
+                "BASE(7,2)" to "111", "BASE(100,16)" to "64", "BASE(15,2,10)" to "0000001111", "BASE(1,1)" to "#NUM!", "BASE(-1,2)" to "#NUM!", "BASE(35,36)" to "Z",
+                "DECIMAL(\"FF\",16)" to "255", "DECIMAL(111,2)" to "7", "DECIMAL(\"zap\",36)" to "45745", "DECIMAL(\"12\",2)" to "#NUM!", "DECIMAL(\"1\",37)" to "#NUM!",
+                "CEILING.MATH(24.3,5)" to "25", "CEILING.MATH(6.7)" to "7", "CEILING.MATH(-8.1,2)" to "-8", "CEILING.MATH(-5.5,2,-1)" to "-6", "CEILING.MATH(-6.3,1,1)" to "-7", "CEILING.MATH(5,0)" to "0",
+                "FLOOR.MATH(24.3,5)" to "20", "FLOOR.MATH(6.7)" to "6", "FLOOR.MATH(-8.1,2)" to "-10", "FLOOR.MATH(-5.5,2,-1)" to "-4", "CEILING.PRECISE(-4.3)" to "-4", "ISO.CEILING(-4.3,-2)" to "-4", "FLOOR.PRECISE(-3.2,-1)" to "-4",
+                "ROUND(MDETERM({1,3,8,5;1,3,6,1;1,1,1,0;7,3,10,2}),9)" to "88", "ROUND(MDETERM({3,6,1;1,1,0;3,10,2}),9)" to "1", "MDETERM({3,6;1,1})" to "-3", "MDETERM({1,3,8,5;1,3,6,1})" to "#VALUE!", "MDETERM(C1:D2)" to "#VALUE!", "MDETERM({1,2;0,0})" to "0",
+                "MINVERSE({4,-1;2,0})" to "0,0.5;-1,2", "ROUND(MINVERSE({1,2,1;3,4,-1;0,2,0}),6)" to "0.25,0.25,-0.75;0,0,0.5;0.75,-0.25,-0.25", "MINVERSE({1,2;0,0})" to "#NUM!", "MINVERSE({1,2,3;4,5,6})" to "#VALUE!",
+                "MMULT({1,3;7,2},{2,0;0,2})" to "2,6;14,4", "MMULT({3,0;2,0},{2,0;0,2})" to "6,0;4,0", "MMULT({1,2},{1,2})" to "#VALUE!", "SUM(MMULT(TRANSPOSE(A1:A7),B1:B7))" to "221", "MUNIT(2)" to "1,0;0,1", "MUNIT(0)" to "#VALUE!",
+            ),
+        )
+        // Names that ran together in the list of what is not supported were taken for no functions at all.
+        for (f in listOf("SERIESSUM(1,1,1,1)", "GAMMAINV(0.5,1,1)", "RIGHTB(1)", "IMPRODUCT(1)", "ODDLYIELD(1)")) {
+            state.set("H20", "=$f")
+            assertEquals("=$f", state.show("H20"))
+        }
+    }
+
+    @Test
+    fun unitsBasesAndBits() {
+        val state = open(book(TestSheet("S", false, "A1" to "6")))
+        assertEquals(
+            "",
+            wrong(
+                state, "H20",
+                // The examples on Microsoft's pages, but for the gallon: 6 of them are given as 22.71741274 l, and are 22.7124707 by its definition
+                "ROUND(CONVERT(1,\"lbm\",\"kg\"),7)" to "0.4535924", "ROUND(CONVERT(68,\"F\",\"C\"),9)" to "20", "CONVERT(2.5,\"ft\",\"sec\")" to "#N/A", "ROUND(CONVERT(CONVERT(100,\"ft\",\"m\"),\"ft\",\"m\"),6)" to "9.290304",
+                "ROUND(CONVERT(A1,\"C\",\"F\"),9)" to "42.8", "ROUND(CONVERT(A1,\"tsp\",\"tbs\"),9)" to "2", "ROUND(CONVERT(A1,\"gal\",\"l\"),7)" to "22.7124707", "ROUND(CONVERT(A1,\"mi\",\"km\"),6)" to "9.656064",
+                "ROUND(CONVERT(A1,\"km\",\"mi\"),7)" to "3.7282272", "ROUND(CONVERT(A1,\"in\",\"ft\"),9)" to "0.5", "ROUND(CONVERT(A1,\"cm\",\"in\"),7)" to "2.3622047",
+                // From NIST's guide to units, SP 811
+                "ROUND(CONVERT(1,\"HP\",\"W\"),4)" to "745.6999", "ROUND(CONVERT(1,\"psi\",\"Pa\"),3)" to "6894.757", "ROUND(CONVERT(1,\"BTU\",\"J\"),3)" to "1055.056", "ROUND(CONVERT(1,\"us_acre\",\"m2\"),3)" to "4046.873", "ROUND(CONVERT(1,\"flb\",\"J\"),6)" to "1.355818",
+                "ROUND(CONVERT(1,\"parsec\",\"m\")/1E16,6)" to "3.085678", "ROUND(CONVERT(1,\"sg\",\"kg\"),5)" to "14.5939", "ROUND(CONVERT(1,\"bushel\",\"l\"),5)" to "35.23907", "ROUND(CONVERT(1,\"barrel\",\"m3\"),7)" to "0.1589873", "ROUND(CONVERT(1,\"kn\",\"m/s\"),7)" to "0.5144444",
+                "ROUND(CONVERT(1,\"ozm\",\"g\"),5)" to "28.34952", "ROUND(CONVERT(1,\"uk_gal\",\"l\"),5)" to "4.54609", "ROUND(CONVERT(1,\"mph\",\"m/s\"),5)" to "0.44704", "ROUND(CONVERT(0,\"K\",\"F\"),2)" to "-459.67", "ROUND(CONVERT(100,\"C\",\"Reau\"),6)" to "80",
+                "CONVERT(1,\"km2\",\"m2\")" to "1000000", "CONVERT(1,\"kibyte\",\"bit\")" to "8192", "CONVERT(1,\"km\",\"dam\")" to "100", "CONVERT(1,\"yr\",\"day\")" to "365.25",
+                "CONVERT(1,\"kim\",\"m\")" to "#N/A", "CONVERT(1,\"kft\",\"m\")" to "#N/A", "CONVERT(1,\"M\",\"m\")" to "#N/A", "CONVERT(\"x\",\"m\",\"m\")" to "#VALUE!",
+                // Its value is measured, and Excel's is not documented.
+                "CONVERT(1,\"eV\",\"J\")" to "=CONVERT(1,\"eV\",\"J\")",
+                "DEC2BIN(9,4)" to "1001", "DEC2BIN(-100)" to "1110011100", "DEC2BIN(512)" to "#NUM!", "DEC2BIN(9,3)" to "#NUM!", "DEC2BIN(9,0)" to "#NUM!", "DEC2BIN(-1,4)" to "1111111111", "DEC2BIN(TRUE)" to "#VALUE!",
+                "DEC2HEX(100,4)" to "0064", "DEC2HEX(-54)" to "FFFFFFFFCA", "DEC2HEX(28)" to "1C", "DEC2HEX(64,1)" to "#NUM!", "DEC2OCT(58,3)" to "072", "DEC2OCT(-100)" to "7777777634",
+                "BIN2DEC(1100100)" to "100", "BIN2DEC(1111111111)" to "-1", "BIN2DEC(12)" to "#NUM!", "BIN2DEC(11111111111)" to "#NUM!", "BIN2HEX(11111011,4)" to "00FB", "BIN2HEX(1110)" to "E", "BIN2HEX(1111111111)" to "FFFFFFFFFF",
+                "BIN2OCT(1001,3)" to "011", "BIN2OCT(1100100)" to "144", "HEX2BIN(\"F\",8)" to "00001111", "HEX2BIN(\"B7\")" to "10110111", "HEX2BIN(\"FFFFFFFFFF\")" to "1111111111", "HEX2BIN(\"200\")" to "#NUM!",
+                "HEX2DEC(\"A5\")" to "165", "HEX2DEC(\"FFFFFFFF5B\")" to "-165", "HEX2DEC(\"3DA408B9\")" to "1034160313", "HEX2DEC(\"G\")" to "#NUM!", "HEX2OCT(\"F\",3)" to "017", "HEX2OCT(\"3B4E\")" to "35516", "HEX2OCT(\"FFFFFFFF00\")" to "7777777400",
+                "OCT2BIN(3,3)" to "011", "OCT2BIN(7777777000)" to "1000000000", "OCT2DEC(54)" to "44", "OCT2DEC(7777777533)" to "-165", "OCT2HEX(100,4)" to "0040", "OCT2HEX(7777777533)" to "FFFFFFFF5B", "OCT2DEC(8)" to "#NUM!",
+                "BITAND(1,5)" to "1", "BITAND(13,25)" to "9", "BITOR(23,10)" to "31", "BITXOR(5,3)" to "6", "BITLSHIFT(4,2)" to "16", "BITRSHIFT(13,2)" to "3", "BITLSHIFT(13,-2)" to "3",
+                "BITAND(-1,1)" to "#NUM!", "BITAND(1.5,1)" to "#NUM!", "BITLSHIFT(1,54)" to "#NUM!", "BITAND(2^48,1)" to "#NUM!", "BITOR(\"x\",1)" to "#VALUE!", "HEX2DEC({\"A\",\"B\"})" to "10,11",
+            ),
+        )
+    }
+
+    @Test
+    fun databases() {
+        // The list on Microsoft's pages
+        val state = open(book(TestSheet("S", false)))
+        val rows = listOf(
+            "Tree,Height,Age,Yield,Profit,Height", "=\"=Apple\",>10,,,,<16", "=\"=Pear\"", "Tree,Height,Age,Yield,Profit", "Apple,18,20,14,105", "Pear,12,12,10,96",
+            "Cherry,13,14,9,105", "Apple,14,n/a,10,75", "Pear,9,8,8,77", "Apple,8,9,6,45", "Apple pie,1,1,1,1000",
+        )
+        rows.forEachIndexed { r, row -> row.split(',').forEachIndexed { c, v -> if (v.isNotEmpty()) state.set("${'A' + c}${r + 1}", v) } }
+        for ((ref, v) in listOf("H1" to "Tree", "H2" to "apple", "I1" to "Profit", "I2" to ">80", "J1" to "Tree", "J2" to "Plum", "K1" to "Tree", "K2" to "=\"=Cherry\"")) state.set(ref, v)
+        assertEquals(
+            "",
+            wrong(
+                state, "H20",
+                "DSUM(A4:E10,\"Profit\",A1:A2)" to "225", "DSUM(A4:E10,\"Profit\",A1:F3)" to "248", "DSUM(A4:E10,5,A1:F3)" to "248",
+                "DCOUNT(A4:E10,\"Age\",A1:F2)" to "0", "DCOUNTA(A4:E10,\"Age\",A1:F2)" to "1", "DCOUNT(A4:E10,,A1:F2)" to "1",
+                "DGET(A4:E10,\"Yield\",A1:A3)" to "#NUM!", "DGET(A4:E10,\"Yield\",A1:F2)" to "10", "DGET(A4:E10,\"Yield\",J1:J2)" to "#VALUE!", "DGET(A4:E10,\"tree\",K1:K2)" to "Cherry",
+                "DMAX(A4:E10,\"Profit\",A1:F3)" to "96", "DMIN(A4:E10,\"Profit\",A1:F3)" to "75", "DPRODUCT(A4:E10,\"Yield\",A1:F3)" to "800", "DAVERAGE(A4:E10,3,A1:A2)" to "14.5", "DAVERAGE(A4:E10,3,J1:J2)" to "#DIV/0!",
+                // Python's statistics of 14, 10, 10, 8 and 6
+                "ROUND(DSTDEV(A4:E10,\"Yield\",A1:A3),6)" to "2.966479", "ROUND(DSTDEVP(A4:E10,\"Yield\",A1:A3),6)" to "2.6533", "ROUND(DVAR(A4:E10,\"Yield\",A1:A3),9)" to "8.8", "ROUND(DVARP(A4:E10,\"Yield\",A1:A3),9)" to "7.04",
+                // A text without a sign is what others begin with; two conditions in a row both have to be met.
+                "DSUM(A4:E11,\"Profit\",H1:H2)" to "1225", "DSUM(A4:E11,\"Profit\",A1:A2)" to "225", "DSUM(A4:E11,\"Profit\",H1:I2)" to "1105",
+                // A row without conditions takes all.
+                "DSUM(A4:E10,\"Profit\",B1:B3)" to "503", "DSUM(A4:E10,\"Weight\",A1:A2)" to "#VALUE!", "DSUM(A4:E10,6,A1:A2)" to "#VALUE!",
+            ),
+        )
+        state.set("H20", "=DSUM(A4:E10,\"Profit\",A1:F3)")
+        state.set("B2", ">15")
+        assertEquals("173", state.show("H20"))
+    }
+
+    @Test
+    fun aboutCells() {
+        val file = book(
+            TestSheet("S", false, "A1" to "6", "A2" to "=A1*2|12", "A3" to "=1/0", "A4" to "x", "A5" to "=_xlfn.CONCAT(A1,A4)|6x", "D1" to "=_xlfn.FORMULATEXT(A2)|0"),
+            TestSheet("Hidden", true, "A1" to "=1+1|2"), TestSheet("Tháng 1", false, "A1" to "1"),
+        )
+        val state = open(file)
+        assertEquals(
+            "",
+            wrong(
+                state, "H20",
+                // The examples on Microsoft's pages
+                "ADDRESS(2,3)" to "\$C\$2", "ADDRESS(2,3,2)" to "C\$2", "ADDRESS(2,3,3)" to "\$C2", "ADDRESS(2,3,4)" to "C2", "ADDRESS(2,3,2,FALSE)" to "R2C[3]",
+                "ADDRESS(2,3,1,FALSE,\"[Book1]Sheet1\")" to "'[Book1]Sheet1'!R2C3", "ADDRESS(2,3,1,FALSE,\"EXCEL SHEET\")" to "'EXCEL SHEET'!R2C3",
+                "ADDRESS(1,1,,,\"Sheet2\")" to "Sheet2!\$A\$1", "ADDRESS(1,1,4,TRUE,\"it's\")" to "'it''s'!A1", "ADDRESS(0,1)" to "#VALUE!", "ADDRESS(1,16385)" to "#VALUE!", "ADDRESS(1,1,5)" to "#VALUE!",
+                "INDIRECT(ADDRESS(1,1))" to "6", "INDIRECT(ADDRESS(1,1,1,TRUE,\"Tháng 1\"))" to "1",
+                "ISFORMULA(A2)" to "TRUE", "ISFORMULA(A1)" to "FALSE", "ISFORMULA(H20)" to "TRUE", "ISFORMULA(\"x\")" to "#VALUE!",
+                "FORMULATEXT(A2)" to "=A1*2", "FORMULATEXT(A1)" to "#N/A", "FORMULATEXT(A5)" to "=CONCAT(A1,A4)", "FORMULATEXT(H20)" to "=FORMULATEXT(H20)", "FORMULATEXT(Hidden!A1)" to "=1+1",
+                "ISREF(A1)" to "TRUE", "ISREF(5)" to "FALSE", "ISREF(H20)" to "TRUE", "ISREF(A1:B2)" to "TRUE", "ISREF(INDIRECT(\"no\"))" to "FALSE",
+                "SHEET()" to "1", "SHEET('Tháng 1'!A1)" to "3", "SHEET(\"tháng 1\")" to "3", "SHEET(Hidden!A1:B2)" to "2", "SHEET(\"bad\")" to "#N/A", "SHEETS()" to "3", "SHEETS(A1)" to "1", "SHEETS(5)" to "#REF!",
+                "TYPE(A1)" to "1", "TYPE(A4)" to "2", "TYPE(\"Mr. \"&A4)" to "2", "TYPE(2+A4)" to "16", "TYPE({1,2;3,4})" to "64", "TYPE(TRUE)" to "4", "TYPE(1/0)" to "16", "TYPE(B9)" to "1",
+                "ERROR.TYPE(#NULL!)" to "1", "ERROR.TYPE(1/0)" to "2", "ERROR.TYPE(\"x\"+1)" to "3", "ERROR.TYPE(#REF!)" to "4", "ERROR.TYPE(#NAME?)" to "5", "ERROR.TYPE(SQRT(-1))" to "6", "ERROR.TYPE(NA())" to "7", "ERROR.TYPE(A1)" to "#N/A",
+            ),
+        )
+        // It follows the formula, not the value, and knows when there is none any more.
+        state.set("A2", "=A1*3")
+        assertEquals("=A1*3", state.show("D1"))
+        state.set("A2", "5")
+        assertEquals("#N/A", state.show("D1"))
+        state.set("H1", "=ISFORMULA(D1)&SHEETS()&BASE(5,2)&BITAND(3,1)&GCD(4,6)")
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "H1"), "<f>_xlfn.ISFORMULA(D1)&amp;_xlfn.SHEETS()&amp;_xlfn.BASE(5,2)&amp;_xlfn.BITAND(3,1)&amp;GCD(4,6)</f>" in cellXml(saved, 0, "H1"))
+        assertEquals("TRUE310112", open(saved).show("H1"))
+    }
+
     @Test
     fun statisticsOfListsAndPairs() {
         // The examples on Microsoft's pages, and mixed cells: 10, 7, blank, 9, 2, "x", TRUE
@@ -1759,7 +1909,7 @@ class FormulaTest {
     @Test
     fun whatIsNotSupportedKeepsItsValueUntilItMayBeWrong() {
         val state = open(
-            book(TestSheet("S", false, "A1" to "1", "B1" to "2", "C1" to "=GCD(A1,4)|77", "D1" to "=C1+1|78", "E1" to "=IF(A1>0,\"ok\",C1)|x", "F1" to "=GCD(B1,4)|88", "G1" to "=MyMacro(B1)|99", "H1" to "=[1]Khác!A1|5")),
+            book(TestSheet("S", false, "A1" to "1", "B1" to "2", "C1" to "=IMABS(A1)|77", "D1" to "=C1+1|78", "E1" to "=IF(A1>0,\"ok\",C1)|x", "F1" to "=IMABS(B1)|88", "G1" to "=MyMacro(B1)|99", "H1" to "=[1]Khác!A1|5")),
         )
         state.set("A1", "2")
         assertEquals(listOf("77", "78", "ok", "88", "99", "5"), listOf("C1", "D1", "E1", "F1", "G1", "H1").map { state.show(it) })

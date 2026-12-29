@@ -39,6 +39,9 @@ internal interface FormulaCells {
     fun isHidden(sheet: Int, row: Int): Boolean
     fun formula(sheet: Int, row: Int, col: Int): Formula?
 
+    /** The formula in a cell as it is shown when the cell is edited, or null; throws [NoValue] where Excel may show another. */
+    fun formulaText(sheet: Int, row: Int, col: Int): String?
+
     /** The cells that the formula in a cell fills, as `A1#` stands for; null when it has none that may fill others. */
     fun spilled(sheet: Int, row: Int, col: Int): CellArea?
 }
@@ -550,6 +553,12 @@ internal object Values {
 
 /** Finds the sheets and names a formula mentions. */
 internal interface FormulaScope {
+    /** The names of all sheets as the workbook has them in order, charts and hidden ones too. */
+    val tabs: List<String>
+
+    /** Where in [tabs] a sheet is. */
+    fun tab(sheet: Int): Int
+
     /** Index of a sheet, or -1. */
     fun sheet(name: String): Int
 
@@ -1030,8 +1039,8 @@ internal class FormulaParser private constructor(
         val counts = FormulaFunctions.ARGUMENTS[name]
             ?: return if (typed && name !in FormulaFunctions.NOT_SUPPORTED && !word.contains("_xl", ignoreCase = true)) Formula.Constant(FormulaError.NAME) else Formula.Unknown
         if (args.size !in counts) throw Unreadable()
-        // OFFSET does not read the cells it starts from, and is often given its own.
-        if (name == "OFFSET") forget(args[0])
+        // These do not read the cells they are about: OFFSET, for one, is often given its own.
+        if (name in UNREAD && args.isNotEmpty()) forget(args[0])
         if ((name == "SUMIF" || name == "AVERAGEIF") && args.size == 3) {
             // The cells added up start where the third argument does, and are as many as the first has.
             val test = (args[0] as? Formula.Reference)?.area
@@ -1053,7 +1062,8 @@ internal class FormulaParser private constructor(
         private const val MAX_NAMES = 20
         private val COMPARISONS = listOf("<>", "<=", ">=", "=", "<", ">")
         private val NUMBER = Regex("""(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?""")
-        private val VOLATILE = setOf("TODAY", "NOW", "RAND", "RANDBETWEEN", "RANDARRAY", "OFFSET", "INDIRECT", "CELL", "INFO")
+        private val VOLATILE = setOf("TODAY", "NOW", "RAND", "RANDBETWEEN", "RANDARRAY", "OFFSET", "INDIRECT", "CELL", "INFO", "ISFORMULA", "FORMULATEXT")
+        private val UNREAD = setOf("OFFSET", "ISREF", "SHEET", "SHEETS", "ISFORMULA", "FORMULATEXT")
         private val PLACED = setOf("ROW", "COLUMN")
 
         /** Parses [formula], starting with `=`, of the cell at ([row], [col]) of [sheet]. */

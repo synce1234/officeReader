@@ -12,6 +12,9 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 import kotlin.math.abs
+import kotlin.math.acosh
+import kotlin.math.asinh
+import kotlin.math.atanh
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -51,12 +54,19 @@ internal object FormulaFunctions {
         "F.INV.RT" to 3..3, "BINOMDIST" to 4..4, "BINOM.DIST" to 4..4, "CRITBINOM" to 3..3, "BINOM.INV" to 3..3, "POISSON" to 3..3,
         "POISSON.DIST" to 3..3, "EXPONDIST" to 3..3, "EXPON.DIST" to 3..3, "CONFIDENCE" to 3..3, "CONFIDENCE.NORM" to 3..3, "CONFIDENCE.T" to 3..3,
         "GAMMA" to 1..1, "GAMMALN" to 1..1, "GAMMALN.PRECISE" to 1..1, "ERF" to 1..2, "ERF.PRECISE" to 1..1, "ERFC" to 1..1, "ERFC.PRECISE" to 1..1,
+        "COMBIN" to 2..2, "COMBINA" to 2..2, "PERMUT" to 2..2, "PERMUTATIONA" to 2..2, "FACTDOUBLE" to 1..1, "SQRTPI" to 1..1, "ATAN2" to 2..2,
+        "SINH" to 1..1, "COSH" to 1..1, "TANH" to 1..1, "ASINH" to 1..1, "ACOSH" to 1..1, "ATANH" to 1..1, "SECH" to 1..1, "CSCH" to 1..1,
+        "COTH" to 1..1, "ACOTH" to 1..1, "SEC" to 1..1, "CSC" to 1..1, "COT" to 1..1, "ACOT" to 1..1, "ROMAN" to 1..2, "ARABIC" to 1..1,
+        "BASE" to 2..3, "DECIMAL" to 2..2, "CEILING.MATH" to 1..3, "FLOOR.MATH" to 1..3, "CEILING.PRECISE" to 1..2, "ISO.CEILING" to 1..2,
+        "FLOOR.PRECISE" to 1..2, "CONVERT" to 3..3, "BIN2DEC" to 1..1, "BIN2HEX" to 1..2, "BIN2OCT" to 1..2, "DEC2BIN" to 1..2, "DEC2HEX" to 1..2,
+        "DEC2OCT" to 1..2, "HEX2BIN" to 1..2, "HEX2DEC" to 1..1, "HEX2OCT" to 1..2, "OCT2BIN" to 1..2, "OCT2DEC" to 1..1, "OCT2HEX" to 1..2,
+        "BITAND" to 2..2, "BITOR" to 2..2, "BITXOR" to 2..2, "BITLSHIFT" to 2..2, "BITRSHIFT" to 2..2, "ADDRESS" to 2..5,
     )
 
     /** Of [SINGLE]'s kind, but told of errors too. */
     private val TESTS = mapOf(
         "ISBLANK" to 1..1, "ISNUMBER" to 1..1, "ISTEXT" to 1..1, "ISNONTEXT" to 1..1, "ISLOGICAL" to 1..1, "ISERROR" to 1..1, "ISERR" to 1..1,
-        "ISNA" to 1..1, "IFERROR" to 2..2, "IFNA" to 2..2,
+        "ISNA" to 1..1, "IFERROR" to 2..2, "IFNA" to 2..2, "ERROR.TYPE" to 1..1,
     )
 
     private val OTHERS = mapOf(
@@ -83,6 +93,10 @@ internal object FormulaFunctions {
         "NETWORKDAYS.INTL" to 2..4, "WORKDAY.INTL" to 2..4, "TEXTBEFORE" to 2..6, "TEXTAFTER" to 2..6, "TEXTSPLIT" to 2..6,
         "FILTER" to 2..3, "SORT" to 1..4, "SORTBY" to 2..MANY, "UNIQUE" to 1..3, "SEQUENCE" to 1..4, "RANDARRAY" to 0..5, "TRANSPOSE" to 1..1,
         "NPV" to 2..MANY, "IRR" to 1..2, "MIRR" to 3..3, "XNPV" to 3..3, "XIRR" to 2..3,
+        "GCD" to 1..MANY, "LCM" to 1..MANY, "MULTINOMIAL" to 1..MANY, "MMULT" to 2..2, "MINVERSE" to 1..1, "MDETERM" to 1..1, "MUNIT" to 1..1,
+        "SUMX2MY2" to 2..2, "SUMX2PY2" to 2..2, "SUMXMY2" to 2..2, "DSUM" to 3..3, "DCOUNT" to 3..3, "DCOUNTA" to 3..3, "DGET" to 3..3,
+        "DMAX" to 3..3, "DMIN" to 3..3, "DAVERAGE" to 3..3, "DPRODUCT" to 3..3, "DSTDEV" to 3..3, "DSTDEVP" to 3..3, "DVAR" to 3..3, "DVARP" to 3..3,
+        "ISFORMULA" to 1..1, "ISREF" to 1..1, "SHEET" to 0..1, "SHEETS" to 0..1, "TYPE" to 1..1, "FORMULATEXT" to 1..1,
     )
 
     /** Those that call a LAMBDA, their last argument. */
@@ -93,20 +107,16 @@ internal object FormulaFunctions {
 
     /** Excel's other functions, to tell them from words that are none. */
     val NOT_SUPPORTED: Set<String> = (
-        "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS PROB PERMUT PERMUTATIONA COMBIN" +
-            "COMBINA GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE" +
-            "SERIESSUM SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH ASC DBCS PHONETIC BAHTTEXT LENB LEFTB" +
-            "RIGHTB MIDB FINDB SEARCHB DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER" +
-            "CUBESET RTD WEBSERVICE FILTERXML ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC" +
-            "HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP COMPLEX IMREAL IMAGINARY STEYX GAMMADIST" +
-            "GAMMAINV BETADIST BETAINV HYPGEOMDIST LOGNORMDIST LOGINV NEGBINOMDIST WEIBULL FISHER FISHERINV ISO.CEILING CEILING.PRECISE" +
-            "FLOOR.PRECISE ACOT ACOTH COTH SECH CSCH MUNIT PHI GAUSS BETA.DIST BETA.INV BINOM.DIST.RANGE GAMMA.DIST GAMMA.INV HYPGEOM.DIST" +
-            "LOGNORM.DIST LOGNORM.INV NEGBINOM.DIST WEIBULL.DIST FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY" +
-            "FORECAST.ETS.STAT IMABS IMARGUMENT IMCONJUGATE IMCOS IMCOSH IMCOT IMCSC IMCSCH IMDIV IMEXP IMLN IMLOG10 IMLOG2 IMPOWER" +
-            "IMPRODUCT IMSEC IMSECH IMSIN IMSINH IMSQRT IMSUB IMSUM IMTAN BESSELI BESSELJ BESSELK BESSELY ACCRINTM AMORDEGRC AMORLINC" +
-            "COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD COUPNUM COUPPCD DOLLARDE DOLLARFR FVSCHEDULE INTRATE ISPMT ODDFPRICE ODDFYIELD ODDLPRICE" +
-            "ODDLYIELD PRICEDISC PRICEMAT RECEIVED TBILLEQ YIELDDISC YIELDMAT DSTDEVP DVARP CUBEKPIMEMBER CUBEMEMBERPROPERTY" +
-            "CUBERANKEDMEMBER CUBESETCOUNT ARRAYTOTEXT VALUETOTEXT EUROCONVERT CALL REGISTER.ID"
+        "AREAS CELL INFO HYPERLINK PROB SERIESSUM ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB MIDB FINDB SEARCHB GETPIVOTDATA " +
+            "CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML ENCODEURL IMAGE DELTA GESTEP COMPLEX IMREAL IMAGINARY STEYX " +
+            "GAMMADIST GAMMAINV BETADIST BETAINV HYPGEOMDIST LOGNORMDIST LOGINV NEGBINOMDIST WEIBULL FISHER FISHERINV PHI GAUSS " +
+            "BETA.DIST BETA.INV BINOM.DIST.RANGE GAMMA.DIST GAMMA.INV HYPGEOM.DIST LOGNORM.DIST LOGNORM.INV NEGBINOM.DIST " +
+            "WEIBULL.DIST FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT IMABS IMARGUMENT IMCONJUGATE " +
+            "IMCOS IMCOSH IMCOT IMCSC IMCSCH IMDIV IMEXP IMLN IMLOG10 IMLOG2 IMPOWER IMPRODUCT IMSEC IMSECH IMSIN IMSINH IMSQRT " +
+            "IMSUB IMSUM IMTAN BESSELI BESSELJ BESSELK BESSELY ACCRINTM AMORDEGRC AMORLINC COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD " +
+            "COUPNUM COUPPCD DOLLARDE DOLLARFR FVSCHEDULE INTRATE ISPMT ODDFPRICE ODDFYIELD ODDLPRICE ODDLYIELD PRICEDISC PRICEMAT " +
+            "RECEIVED TBILLEQ YIELDDISC YIELDMAT CUBEKPIMEMBER CUBEMEMBERPROPERTY CUBERANKEDMEMBER CUBESETCOUNT ARRAYTOTEXT " +
+            "VALUETOTEXT EUROCONVERT CALL REGISTER.ID"
         ).split(' ').toHashSet()
 
     /** These are no functions here but a part of how formulas are written. */
@@ -152,6 +162,12 @@ internal object FormulaFunctions {
                     "ISLOGICAL" -> v is Boolean
                     "ISERR" -> v is FormulaError && v != NA
                     "ISNA" -> v == NA
+                    "ERROR.TYPE" -> when (v) {
+                        // Newer than what Microsoft's page tells of.
+                        CALC, FormulaError.SPILL -> throw NoValue()
+                        is FormulaError -> v.ordinal + 1.0
+                        else -> NA
+                    }
                     else -> v is FormulaError
                 }
             }
@@ -337,7 +353,7 @@ internal object FormulaFunctions {
             "RRI" -> if (n(0) <= 0 || n(1) == 0.0) throw Fail(NUM) else Values.power(n(2) / n(1), 1 / n(0)) - 1
             "TBILLPRICE" -> FormulaFinance.billPrice(dates, floor(n(0)), floor(n(1)), n(2))
             "TBILLYIELD" -> FormulaFinance.billYield(dates, floor(n(0)), floor(n(1)), n(2))
-            else -> chance(name)
+            else -> maths(name) ?: chance(name)
         }
 
         /** The chances of FormulaChances, by their old names and by the new. */
@@ -391,6 +407,60 @@ internal object FormulaFunctions {
             "ERFC", "ERFC.PRECISE" -> FormulaChances.errorFunction(n(0), true)
             else -> throw NoValue()
         }
+
+        /** Angles, counting, and numbers written or measured in other ways; null for functions of other kinds. */
+        private fun maths(name: String): Any? = when (name) {
+            "COMBIN" -> FormulaMath.combinations(whole(0), whole(1))
+            "COMBINA" -> if (whole(0) < 0 || whole(1) < 0) throw Fail(NUM) else if (whole(0) == 0.0) throw NoValue() else FormulaMath.combinations(whole(0) + whole(1) - 1, whole(1))
+            "PERMUT" -> FormulaMath.permutations(whole(0), whole(1))
+            "PERMUTATIONA" -> if (whole(0) < 0 || whole(1) < 0) throw Fail(NUM) else if (whole(0) == 0.0) throw NoValue() else whole(0).pow(whole(1))
+            "FACTDOUBLE" -> if (n(0) < 0 || n(0) > 300) throw Fail(NUM) else (whole(0).toInt() downTo 1 step 2).fold(1.0) { a, b -> a * b }
+            "SQRTPI" -> if (n(0) < 0) throw Fail(NUM) else sqrt(n(0) * Math.PI)
+            "ATAN2" -> if (n(0) == 0.0 && n(1) == 0.0) throw Fail(DIV0) else Math.atan2(n(1) + 0.0, n(0))
+            "SINH" -> Math.sinh(n(0))
+            "COSH" -> Math.cosh(n(0))
+            "TANH" -> Math.tanh(n(0))
+            "ASINH" -> asinh(n(0))
+            "ACOSH" -> if (n(0) < 1) throw Fail(NUM) else acosh(n(0))
+            "ATANH" -> if (abs(n(0)) >= 1) throw Fail(NUM) else atanh(n(0))
+            "ACOTH" -> if (abs(n(0)) <= 1) throw Fail(NUM) else atanh(1 / n(0))
+            "ACOT" -> Math.PI / 2 - Math.atan(n(0))
+            "SEC" -> 1 / Math.cos(angle())
+            "SECH" -> 1 / Math.cosh(angle())
+            "CSC" -> 1 / Math.sin(angle(zero = false))
+            "CSCH" -> 1 / Math.sinh(angle(zero = false))
+            "COT" -> 1 / Math.tan(angle(zero = false))
+            "COTH" -> 1 / Math.tanh(angle(zero = false))
+            "ROMAN" -> FormulaMath.roman(
+                whole(0).coerceIn(-1.0, 4000.0).toInt(),
+                if (v.size < 2) 0 else (v[1] as? Boolean)?.let { if (it) 0 else 4 } ?: whole(1).coerceIn(-1.0, 5.0).toInt(),
+            )
+            "ARABIC" -> FormulaMath.arabic(v[0] as? String ?: if (v[0] == null) throw NoValue() else throw Fail(VALUE))
+            "BASE" -> FormulaMath.toBase(whole(0), whole(1), whole(2, 0.0))
+            "DECIMAL" -> FormulaMath.fromBase(s(0), whole(1))
+            "CEILING.MATH", "FLOOR.MATH", "CEILING.PRECISE", "ISO.CEILING", "FLOOR.PRECISE" -> {
+                // One that is left empty cannot be told from a blank cell here.
+                if (v.size > 1 && v[1] == null) throw NoValue()
+                val x = n(0)
+                val step = abs(n(1, 1.0))
+                val up = "CEILING" in name != (x < 0 && n(2, 0.0) != 0.0)
+                if (step == 0.0) 0.0 else steps(x / step).let { if (up) ceil(it) else floor(it) } * step
+            }
+            "CONVERT" -> FormulaUnits.convert(n(0), s(1), s(2))
+            "BITAND", "BITOR", "BITXOR", "BITLSHIFT", "BITRSHIFT" -> FormulaMath.bits(name, n(0), n(1))
+            "BIN2DEC", "BIN2HEX", "BIN2OCT", "DEC2BIN", "DEC2HEX", "DEC2OCT", "HEX2BIN", "HEX2DEC", "HEX2OCT", "OCT2BIN", "OCT2DEC", "OCT2HEX" ->
+                FormulaMath.convertBase(name, v[0], if (v.size > 1) n(1) else null)
+            "ADDRESS" -> {
+                // Nobody gives a blank cell for how to write it.
+                val fixed = if (v.size > 2 && v[2] != null) whole(2) else 1.0
+                val place = FormulaText.address(whole(0), whole(1), fixed == 1.0 || fixed == 2.0, fixed == 1.0 || fixed == 3.0, v.size < 4 || v[3] == null || Values.truth(v[3]))
+                if (fixed !in 1.0..4.0 || place == null) throw Fail(VALUE)
+                if (v.size < 5) place else if (s(4).isEmpty()) throw NoValue() else FormulaText.sheetPrefix(s(4)) + place
+            }
+            else -> null
+        }
+
+        private fun angle(zero: Boolean = true) = n(0).also { if (abs(it) >= 134_217_728) throw Fail(NUM) else if (!zero && it == 0.0) throw Fail(DIV0) }
 
         private fun standard(x: Double, mean: Double, deviation: Double) = if (deviation <= 0) throw Fail(NUM) else (x - mean) / deviation
 
@@ -671,6 +741,42 @@ internal object FormulaFunctions {
                     else (a.c1 - a.c0 + 1).let { n -> ArrayGrid(1, n, 1, n, Array(n) { a.c0 + it + 1.0 }) }
                 } else if (name == "ROW") (a?.r0 ?: at.row) + 1.0 else (a?.c0 ?: at.col) + 1.0
             }
+            "GCD" -> FormulaMath.divisor(wholes())
+            "LCM" -> FormulaMath.multiple(wholes())
+            "MULTINOMIAL" -> FormulaMath.multinomial(wholes())
+            "MDETERM" -> FormulaMath.determinant(matrix(0))
+            "MINVERSE" -> FormulaMath.grid(FormulaMath.inverse(matrix(0)))
+            "MMULT" -> FormulaMath.grid(FormulaMath.product(matrix(0), matrix(1)))
+            "MUNIT" -> truncate(n(0)).let { if (it < 1) throw Fail(VALUE) else if (it > 400) throw NoValue() else FormulaMath.grid(FormulaMath.unit(it.toInt())) }
+            "SUMX2MY2", "SUMX2PY2", "SUMXMY2" -> pairs(0, 1).let { p ->
+                if (p.x.isEmpty()) throw NoValue()
+                when (name) {
+                    "SUMX2MY2" -> p.x.indices.sumOf { p.x[it] * p.x[it] - p.y[it] * p.y[it] }
+                    "SUMX2PY2" -> p.x.indices.sumOf { p.x[it] * p.x[it] + p.y[it] * p.y[it] }
+                    else -> p.differences.sumOf { it * it }
+                }
+            }
+            "DSUM", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DAVERAGE", "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP" -> database(name.substring(1))
+            "ISREF" -> asIs(0) is AreaGrid
+            "TYPE" -> typeOf(arrays { asIs(0) })
+            "SHEET", "SHEETS" -> {
+                val x = if (args.isEmpty()) null else asIs(0)
+                val sheets = at.run.scope.tabs
+                when {
+                    x is FormulaError -> throw Fail(x)
+                    name == "SHEETS" -> if (args.isEmpty()) sheets.size.toDouble() else if (x is AreaGrid) 1.0 else throw Fail(REF)
+                    args.isEmpty() || x is AreaGrid -> at.run.scope.tab((x as? AreaGrid)?.area?.sheet ?: at.sheet) + 1.0
+                    x is String -> sheets.indexOfFirst { it.equals(x, ignoreCase = true) }.let { if (it < 0) throw Fail(NA) else it + 1.0 }
+                    else -> throw NoValue()
+                }
+            }
+            "ISFORMULA", "FORMULATEXT" -> {
+                val a = cells(0).area
+                // Whether several cells give one value or each its own depends on the version of Excel.
+                if (!a.single) throw NoValue()
+                val text = at.run.cells.formulaText(a.sheet, a.r0, a.c0)
+                if (name == "ISFORMULA") text != null else if (text == null || text.length > 8192) NA else text
+            }
             "ROWS" -> grid(0).rows.toDouble()
             "COLUMNS" -> grid(0).cols.toDouble()
 
@@ -739,6 +845,77 @@ internal object FormulaFunctions {
             "XNPV" -> FormulaFinance.xnpv(n(0), each(1), each(2).map { truncate(it) })
             "XIRR" -> FormulaFinance.xirr(each(0), each(1).map { truncate(it) }, if (args.size > 2) n(2) else 0.1)
             else -> aggregate(name, numbers(args.indices))
+        }
+
+        /** The value of an argument, an error too. */
+        private fun asIs(i: Int): Any? = try {
+            raw(i)
+        } catch (e: Fail) {
+            e.error
+        }
+
+        private fun matrix(i: Int) = arrays { FormulaMath.matrix(grid(i)) }
+
+        private fun typeOf(x: Any?): Double = when (x) {
+            // Not documented for cells next to each other, nor for an array of a single value.
+            is Grid -> if (x.rows == 1 && x.cols == 1) (if (x is AreaGrid) typeOf(x.get(0, 0)) else throw NoValue()) else if (x is AreaGrid) throw NoValue() else 64.0
+            is String -> 2.0
+            is Boolean -> 4.0
+            is FormulaError -> 16.0
+            else -> 1.0
+        }
+
+        /** The whole numbers in all arguments, where texts are errors. */
+        private fun wholes(): List<Double> {
+            val out = ArrayList<Double>()
+            for (i in args.indices) {
+                val x = Values.checked(raw(i))
+                if (x !is Grid) out.add(truncate(Values.number(x))) else visit(x) {
+                    // What a logical value in a cell counts for is not documented.
+                    if (it is Boolean) throw NoValue()
+                    if (it != null) out.add(truncate(Values.number(it)))
+                }
+            }
+            return out.ifEmpty { throw NoValue() }
+        }
+
+        /**
+         * What [name] makes of a column of those rows of a list that meet one of the rows of conditions; both have the
+         * names of the columns on top.
+         */
+        private fun database(name: String): Any {
+            val list = cells(0)
+            val conditions = cells(2)
+            fun label(g: Grid, c: Int) = if (g.usedRows == 0) null else g.get(0, c).let { if (it == null || it is FormulaError) null else Values.text(it).lowercase() }
+            val labels = (0 until list.usedCols).map { label(list, it) }
+            val field = if (omitted(1)) {
+                if (name.startsWith("COUNT")) null else throw NoValue()
+            } else when (val x = v(1)) {
+                is String -> labels.indexOf(x.lowercase()).also { if (it < 0) throw Fail(VALUE) }
+                is Double -> truncate(x).let { if (it < 1 || it > list.cols) throw Fail(VALUE) else it.toInt() - 1 }
+                else -> throw NoValue()
+            }
+            if (conditions.rows < 2) throw NoValue()
+            val any = ArrayList<List<Pair<Int, (Any?) -> Boolean>>>()
+            for (r in 1 until conditions.usedRows) {
+                any += (0 until conditions.usedCols).mapNotNull { c ->
+                    val x = conditions.get(r, c) ?: return@mapNotNull null
+                    // Below another name, or none, is a formula that Excel works out for each row.
+                    val column = label(conditions, c)?.let { labels.indexOf(it) } ?: -1
+                    if (column < 0) throw NoValue()
+                    column to Criteria.ofList(x)
+                }
+            }
+            if (conditions.usedRows < conditions.rows) any += emptyList<Pair<Int, (Any?) -> Boolean>>()
+            val records = (1 until list.usedRows).filter { r -> any.any { all -> all.all { (c, meets) -> meets(list.get(r, c)) } } }
+            if (field == null) {
+                if (list.usedRows < list.rows && any.any { all -> all.all { (_, meets) -> meets(null) } }) throw NoValue()
+                return records.size.toDouble()
+            }
+            val found = records.map { list.get(it, field) }
+            if (name != "GET") return total(name, found) { aggregate(name, it) }
+            if (found.size != 1) throw Fail(if (found.isEmpty()) VALUE else NUM)
+            return found[0] ?: throw NoValue()
         }
 
         private fun aggregate(name: String, x: List<Double>): Any = when (name) {
@@ -1105,6 +1282,18 @@ internal class Criteria(criterion: Any?) {
     companion object {
         private val OPS = listOf("<=", ">=", "<>", "<", ">", "=")
         private val EQUALS = listOf("", "=", "<>")
+
+        /** What a condition of DSUM and the like asks: as a [Criteria], but a text without a sign is what others begin with. */
+        fun ofList(condition: Any): (Any?) -> Boolean {
+            if (condition is FormulaError || condition == "") throw NoValue()
+            val plain = Criteria(condition)
+            val text = plain.target as? String ?: return plain::meets
+            if (plain.op.isEmpty()) return Criteria("=$text*")::meets
+            if (plain.op != "<>" || text.isEmpty()) return plain::meets
+            // Whether this too is about how texts begin is not documented.
+            val begins = Criteria("=$text*")
+            return { v -> plain.meets(v).also { if (it && begins.meets(v)) throw NoValue() } }
+        }
 
         /** `*` stands for any text, `?` for any character; `~` takes the next one as it is. */
         private fun pattern(s: String): Regex {

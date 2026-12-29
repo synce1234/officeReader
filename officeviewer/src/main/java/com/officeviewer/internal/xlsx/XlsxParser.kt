@@ -49,6 +49,8 @@ internal class XlsxParseResult(
     /** The sheets not shown, whose cells formulas may use. In all lists by sheet they come after those shown. */
     val hiddenSheets: List<Sheet>,
     val sheetParts: List<String>,
+    /** The names of all sheets in the file's order, also of those with a chart only. */
+    val tabs: List<String>,
     val styles: List<CellStyle>,
     val xfFormats: List<String?>,
     val date1904: Boolean,
@@ -161,6 +163,7 @@ internal class XlsxParser(
             mainPart = main,
             hiddenSheets = hiddenSheets,
             sheetParts = all.map { it.part },
+            tabs = wb.child("sheets")?.children("sheet").orEmpty().mapIndexed { i, s -> s.attr("name") ?: "Sheet${i + 1}" },
             styles = styles,
             xfFormats = xfFormats,
             date1904 = date1904,

@@ -35,6 +35,21 @@ internal object FormulaText {
         return sb.reverse().toString()
     }
 
+    /** The cell at a row and column, counted from 1, as ADDRESS writes it: C2, or R2C3 without [a1]. Null when there is none. */
+    fun address(row: Double, col: Double, rowAbs: Boolean, colAbs: Boolean, a1: Boolean): String? {
+        if (row < 1 || row > SheetBuilder.MAX_ROWS || col < 1 || col > SheetBuilder.MAX_COLS) return null
+        val r = row.toInt()
+        val c = col.toInt()
+        if (a1) return Part(r - 1, c - 1, rowAbs, colAbs, false).toString()
+        return (if (rowAbs) "R$r" else "R[$r]") + (if (colAbs) "C$c" else "C[$c]")
+    }
+
+    private val PLAIN_SHEET = Regex("""[\p{L}_][\p{L}\p{N}_.]*""")
+
+    /** What a reference to the sheet [name] begins with, in quotes where it needs them. */
+    fun sheetPrefix(name: String): String =
+        if (PLAIN_SHEET.matches(name) && !LIKE_R1C1.matches(name) && part(name)?.let { it.row >= 0 && it.col >= 0 } != true) "$name!" else "'${name.replace("'", "''")}'!"
+
     fun isWordChar(c: Char) = c.isLetterOrDigit() || c == '_' || c == '.' || c == '$' || c == '\\' || c == '?'
 
     /** Reads "B7", "$B$7", "B" or "7" as a part of a reference; null for any other word. */

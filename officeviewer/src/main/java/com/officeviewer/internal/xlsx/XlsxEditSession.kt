@@ -1010,6 +1010,14 @@ internal class XlsxEditSession(
 
         override fun formula(sheet: Int, row: Int, col: Int) = graph.get(sheet, row, col)?.formula
 
+        override fun formulaText(sheet: Int, row: Int, col: Int): String? {
+            // Of cells that an array formula fills only the first has it, and one entered for a range is shown in braces.
+            arrayCells(sheet, row, col)?.let { if (it.fixed || it.row != row || it.col != col) throw NoValue() }
+            if (graph.get(sheet, row, col) == null) return null
+            val k = keyAt(sheet, row, col)
+            return edits[sheet][k] ?: movedFormulas[sheet][k] ?: baseFormulas[sheet][k]
+        }
+
         override fun spilled(sheet: Int, row: Int, col: Int): CellArea? {
             if (graph.get(sheet, row, col)?.array?.dynamic != true) return null
             val cells = arrayCells(sheet, row, col) ?: return CellArea(sheet, row, col, row, col)
@@ -1021,6 +1029,9 @@ internal class XlsxEditSession(
         private val sheets = HashMap<String, Int>().apply { baseSheets.forEachIndexed { i, s -> putIfAbsentCompat(s.name.lowercase(), i) } }
         private val names = HashMap<Pair<String, Int>, Int>().apply { parsed.names.forEachIndexed { i, n -> putIfAbsentCompat(n.name.lowercase() to n.sheet, i) } }
 
+        override val tabs get() = parsed.tabs
+        private val places = baseSheets.map { s -> parsed.tabs.indexOfFirst { it.equals(s.name, ignoreCase = true) } }
+        override fun tab(sheet: Int) = places[sheet]
         override fun table(name: String) = formulaTables().firstOrNull { it.name.equals(name, ignoreCase = true) }
         override fun tableAt(sheet: Int, row: Int, col: Int) = formulaTables().firstOrNull { it.area.sheet == sheet && it.area.contains(row, col) }
         override fun sheet(name: String) = sheets[name.lowercase()] ?: -1

@@ -17,7 +17,7 @@ internal object FormulaArrays {
 
     /** Formulas with one of these take whole ranges wherever they are. */
     val NAMES = setOf("FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE", "RANDARRAY", "TRANSPOSE", "MAP", "SCAN", "BYROW", "BYCOL", "MAKEARRAY", "REDUCE", "TEXTSPLIT",
-        "MODE.MULT", "FREQUENCY", "TREND", "GROWTH", "LINEST", "LOGEST") + FormulaShapes.ARGUMENTS.keys
+        "MODE.MULT", "FREQUENCY", "TREND", "GROWTH", "LINEST", "LOGEST", "MMULT", "MINVERSE", "MUNIT") + FormulaShapes.ARGUMENTS.keys
 
     inline fun build(rows: Int, cols: Int, usedRows: Int = rows, usedCols: Int = cols, value: (Int, Int) -> Any?): Grid {
         if (usedRows.toLong() * usedCols > MAX_CELLS) throw NoValue()
@@ -296,7 +296,9 @@ internal class ArrayShape {
 
     private fun native(name: String, i: Int) = when (name) {
         "SUMPRODUCT", "CORREL", "PEARSON", "RSQ", "COVAR", "COVARIANCE.P", "COVARIANCE.S", "SLOPE", "INTERCEPT",
-        "CHITEST", "CHISQ.TEST", "FTEST", "F.TEST" -> true
+        "CHITEST", "CHISQ.TEST", "FTEST", "F.TEST", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "MDETERM",
+        "ISREF", "TYPE", "SHEET", "SHEETS", "ISFORMULA", "FORMULATEXT" -> true
+        "DSUM", "DCOUNT", "DCOUNTA", "DGET", "DMAX", "DMIN", "DAVERAGE", "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP" -> i != 1
         "TTEST", "T.TEST" -> i < 2
         "AGGREGATE" -> i == 2
         "FORECAST", "FORECAST.LINEAR" -> i > 0
