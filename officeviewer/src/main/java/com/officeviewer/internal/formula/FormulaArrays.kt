@@ -16,7 +16,8 @@ internal object FormulaArrays {
     const val MAX_CELLS = 200_000
 
     /** Formulas with one of these take whole ranges wherever they are. */
-    val NAMES = setOf("FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE", "RANDARRAY", "TRANSPOSE", "MAP", "SCAN", "BYROW", "BYCOL", "MAKEARRAY", "REDUCE", "TEXTSPLIT") + FormulaShapes.ARGUMENTS.keys
+    val NAMES = setOf("FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE", "RANDARRAY", "TRANSPOSE", "MAP", "SCAN", "BYROW", "BYCOL", "MAKEARRAY", "REDUCE", "TEXTSPLIT",
+        "MODE.MULT", "FREQUENCY", "TREND", "GROWTH", "LINEST", "LOGEST") + FormulaShapes.ARGUMENTS.keys
 
     inline fun build(rows: Int, cols: Int, usedRows: Int = rows, usedCols: Int = cols, value: (Int, Int) -> Any?): Grid {
         if (usedRows.toLong() * usedCols > MAX_CELLS) throw NoValue()
@@ -195,8 +196,9 @@ internal object FormulaArrays {
     fun singles(name: String, count: Int): List<Int> = when (name) {
         "IFS" -> (0 until count - 1 step 2).toList()
         "SWITCH" -> listOf(0) + (1 until count - 1 step 2)
-        "CHOOSE", "LOOKUP", "RANK", "RANK.EQ" -> listOf(0)
-        "LARGE", "SMALL", "COUNTIF", "SUMIF", "AVERAGEIF" -> listOf(1)
+        "CHOOSE", "LOOKUP", "RANK", "RANK.EQ", "RANK.AVG", "FORECAST", "FORECAST.LINEAR" -> listOf(0)
+        "PERCENTRANK", "PERCENTRANK.INC", "PERCENTRANK.EXC" -> (1 until count).toList()
+        "LARGE", "SMALL", "PERCENTILE", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE", "QUARTILE.INC", "QUARTILE.EXC", "TRIMMEAN", "COUNTIF", "SUMIF", "AVERAGEIF" -> listOf(1)
         "COUNTIFS" -> (1 until count step 2).toList()
         "SUMIFS", "AVERAGEIFS", "MAXIFS", "MINIFS" -> (2 until count step 2).toList()
         "VLOOKUP", "HLOOKUP" -> listOf(0, 2, 3).filter { it < count }
@@ -293,7 +295,9 @@ internal class ArrayShape {
     }
 
     private fun native(name: String, i: Int) = when (name) {
-        "SUMPRODUCT" -> true
+        "SUMPRODUCT", "CORREL", "PEARSON", "RSQ", "COVAR", "COVARIANCE.P", "COVARIANCE.S", "SLOPE", "INTERCEPT" -> true
+        "AGGREGATE" -> i == 2
+        "FORECAST", "FORECAST.LINEAR" -> i > 0
         "TEXTBEFORE", "TEXTAFTER" -> i == 1
         "NETWORKDAYS.INTL", "WORKDAY.INTL" -> i == 3
         "INDEX" -> i == 0

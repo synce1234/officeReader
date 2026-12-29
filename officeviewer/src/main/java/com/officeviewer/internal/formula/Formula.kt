@@ -1005,7 +1005,7 @@ internal class FormulaParser private constructor(
         if (name in VOLATILE) found.volatile = true
         if (name == "OFFSET" || name == "INDIRECT") found.finds = true
         if (name in FormulaArrays.NAMES) found.array = true
-        if (name == "SUBTOTAL") found.subtotal = true
+        if (name == "SUBTOTAL" || name == "AGGREGATE") found.subtotal = true
     }
 
     private fun functionName(word: String) = word.uppercase().removePrefix("_XLFN.").removePrefix("_XLWS.")

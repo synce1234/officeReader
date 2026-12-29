@@ -795,6 +795,76 @@ class FormulaTest {
     }
 
     @Test
+    fun statisticsOfListsAndPairs() {
+        // The examples on Microsoft's pages, and mixed cells: 10, 7, blank, 9, 2, "x", TRUE
+        val state = open(
+            book(
+                TestSheet(
+                    "S", false, "A1" to "10", "A2" to "7", "A4" to "9", "A5" to "2", "A6" to "x",
+                    "B1" to "1", "B2" to "2", "B3" to "3", "B4" to "4", "B5" to "5", "B6" to "6", "B7" to "7",
+                    "D2" to "72", "D3" to "30", "D5" to "31", "D6" to "96", "D7" to "32", "D8" to "81", "D9" to "33", "D10" to "53", "D11" to "34",
+                    "E1" to "82", "E2" to "65", "E3" to "95", "E4" to "63", "E5" to "53", "E6" to "71", "E7" to "55", "E8" to "83", "E9" to "100", "E10" to "91", "E11" to "89",
+                    "F1" to "1", "F2" to "2",
+                ),
+            ),
+        )
+        fun all(formula: String): String {
+            state.set("H20", "=$formula")
+            return state.all("H20").also { state.set("H20", "") }
+        }
+        state.set("D1", "=1/0")
+        state.set("D4", "=SQRT(-1)")
+        state.set("F3", "=SUBTOTAL(9,F1:F2)")
+        state.set("F4", "=AGGREGATE(9,4,F1:F2)")
+        state.set("A7", "TRUE")
+        val list = "{3,4,5,2,3,4,5,6,4,7}"
+        val wrong = listOf(
+            "ROUND(PERCENTILE({1,2,3,4},0.3),9)" to "1.9", "PERCENTILE.INC({1,2,3,4},1.1)" to "#NUM!", "PERCENTILE.EXC({1,2,3,6,6,6,7,8,9},0.25)" to "2.5", "PERCENTILE.EXC({1,2,3,6,6,6,7,8,9},0)" to "#NUM!", "PERCENTILE.EXC({1,2,3,6,6,6,7,8,9},0.01)" to "#NUM!", "PERCENTILE.EXC({1,2,3,6,6,6,7,8,9},0.1)" to "1",
+            "QUARTILE({1,2,4,7,8,9,10,12},1)" to "3.5", "QUARTILE.INC({1,2,4,7,8,9,10,12},4.9)" to "12", "QUARTILE.INC({1,2},5)" to "#NUM!", "QUARTILE.EXC({6,7,15,36,39,40,41,42,43,47,49},1)" to "15", "QUARTILE.EXC({6,7,15,36,39,40,41,42,43,47,49},3)" to "43", "QUARTILE.EXC({1,2,3},4)" to "#NUM!", "PERCENTILE(B1:B7,{0,0.5,1})" to "1,4,7",
+            "PERCENTRANK({13,12,11,8,4,3,2,1,1,1},2)" to "0.333", "PERCENTRANK.INC({13,12,11,8,4,3,2,1,1,1},4)" to "0.555", "PERCENTRANK.INC({13,12,11,8,4,3,2,1,1,1},8)" to "0.666", "PERCENTRANK.INC({13,12,11,8,4,3,2,1,1,1},5)" to "0.583", "PERCENTRANK.EXC({1,2,3,6,6,6,7,8,9},7)" to "0.7", "PERCENTRANK.EXC({1,2,3,6,6,6,7,8,9},5.43)" to "0.381", "PERCENTRANK.EXC({1,2,3,6,6,6,7,8,9},5.43,1)" to "0.3", "PERCENTRANK({1,2},3)" to "#N/A", "PERCENTRANK({1,2},1,0)" to "#NUM!",
+            "MODE({5.6,4,4,3,2,4})" to "4", "MODE.SNGL(1,2,3)" to "#N/A", "MODE.MULT({1,2,3,4,3,2,1,2,3,5,6,1})" to "1;2;3", "RANK.AVG(94,{89,88,92,101,94,97,95})" to "4", "RANK.AVG(2,{1,2,2,3},1)" to "2.5",
+            "FREQUENCY({79,85,78,85,50,81,95,88,97},{70,79,89})" to "1;2;4;2", "FREQUENCY(B1:B7,{5,2,5})" to "3;2;0;2", "ROUND(TRIMMEAN({4,5,6,7,2,3,4,5,1,2,3},0.2),3)" to "3.778", "TRIMMEAN({1},1)" to "#NUM!",
+            "AVERAGEA(A1:A5,A6)" to "5.6", "AVERAGE(A1:A7)" to "7", "ROUND(AVERAGEA(A1:A7),4)" to "4.8333", "MAXA({0.2,0.5},TRUE)" to "1", "MINA(A1:A7)" to "0", "MINA(A7,3)" to "1", "AVERAGEA(\"x\")" to "#VALUE!", "ROUND(STDEVA({1345,1301,1368,1322,1310,1370,1318,1350,1303,1299}),5)" to "27.46392", "ROUND(VARA({1345,1301,1368,1322,1310,1370,1318,1350,1303,1299}),4)" to "754.2667", "ROUND(STDEVPA({1345,1301,1368,1322,1310,1370,1318,1350,1303,1299}),4)" to "26.0546", "VARPA(0,TRUE)" to "0.25",
+            "ROUND(AVEDEV(4,5,6,7,5,4,3),6)" to "1.020408", "DEVSQ(4,5,8,7,11,4,3)" to "48", "ROUND(GEOMEAN(4,5,8,7,11,4,3),6)" to "5.476987", "GEOMEAN(1,0)" to "#NUM!", "ROUND(HARMEAN(4,5,8,7,11,4,3),6)" to "5.028376", "HARMEAN(-1,2)" to "#NUM!",
+            "ROUND(SKEW($list),6)" to "0.359543", "ROUND(SKEW.P($list),6)" to "0.303193", "ROUND(KURT($list),9)" to "-0.151799637", "SKEW(1,2)" to "#DIV/0!", "KURT(1,1,1,1)" to "#DIV/0!",
+            "AGGREGATE(4,6,D1:D11)" to "96", "AGGREGATE(14,6,D1:D11,3)" to "72", "AGGREGATE(15,6,D1:D11)" to "#VALUE!", "AGGREGATE(12,6,D1:D11,E1:E11)" to "68", "AGGREGATE(4,4,D1:D11,E1:E11)" to "#DIV/0!", "AGGREGATE(9,0,F1:F4)" to "3", "AGGREGATE(9,4,F1:F4)" to "9", "AGGREGATE(20,4,F1)" to "#VALUE!", "AGGREGATE(9,8,F1)" to "#VALUE!", "AGGREGATE(15,6,B1:B7/(B1:B7>3),1)" to "4", "AGGREGATE(9,6,{1,2})" to "#VALUE!", "AGGREGATE(3,6,D1:D11)" to "9", "AGGREGATE(16,6,D2:D3,0.5)" to "51",
+            "ROUND(CORREL({3,2,4,5,6},{9,7,12,15,17}),6)" to "0.997054", "ROUND(PEARSON({9,7,5,3,1},{10,6,1,5,3}),6)" to "0.699379", "ROUND(RSQ({2,3,9,1,8,7,5},{6,5,11,7,5,4,4}),5)" to "0.05795", "ROUND(COVAR({3,2,4,5,6},{9,7,12,15,17}),9)" to "5.2", "COVARIANCE.P({3,2,4,5,6},{9,7,12,15,17})" to "5.2", "ROUND(COVARIANCE.S({2,4,8},{5,11,12}),6)" to "9.666667", "COVARIANCE.S(1,2)" to "#DIV/0!", "CORREL({1,2},{1,2,3})" to "#N/A", "CORREL({1,1},{1,2})" to "#DIV/0!",
+            // Only rows 1, 2, 4 and 5 have both.
+            "ROUND(SLOPE(A1:A7,B1:B7),9)" to "-1.4", "ROUND(INTERCEPT(A1:A7,B1:B7),9)" to "11.2", "CORREL(D1:D3,E1:E3)" to "#DIV/0!",
+            "ROUND(SLOPE({2,3,9,1,8,7,5},{6,5,11,7,5,4,4}),6)" to "0.305556", "ROUND(INTERCEPT({2,3,9,1,8},{6,5,11,7,5}),7)" to "0.0483871", "ROUND(FORECAST(30,{6,7,9,15,21},{20,28,31,38,40}),6)" to "10.607253", "ROUND(FORECAST.LINEAR(30,{6,7,9,15,21},{20,28,31,38,40}),6)" to "10.607253", "FORECAST(1,{1,2},{3,3})" to "#DIV/0!",
+        ).mapNotNull { (formula, text) -> all(formula).let { if (it == text) null else "$formula: $it, not $text" } }
+        assertEquals("", wrong.joinToString("\n"))
+        state.set("H1", "=PERCENTILE.INC(B1:B7,0.5)+AGGREGATE(9,6,B1:B7)+QUARTILE(B1:B7,2)")
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "H1"), ">_xlfn.PERCENTILE.INC(B1:B7,0.5)+_xlfn.AGGREGATE(9,6,B1:B7)+QUARTILE(B1:B7,2)<" in cellXml(saved, 0, "H1"))
+    }
+
+    @Test
+    fun linesAreFitted() {
+        // The offices of Microsoft's page of LINEST, and the sales of that of LOGEST
+        val x = listOf("2310,2,2,20,142000", "2333,2,2,12,144000", "2356,3,1.5,33,151000", "2379,3,2,43,150000", "2402,2,3,53,139000", "2425,4,2,23,169000", "2448,2,1.5,99,126000", "2471,2,2,34,142900", "2494,3,3,23,163000", "2517,4,4,55,169000", "2540,2,3,22,149000")
+        val offices = x.flatMapIndexed { r, line -> line.split(',').mapIndexed { c, v -> "${"ABCDE"[c]}${r + 1}" to v } }
+        val sales = listOf("33100", "47300", "69000", "102000", "150000", "220000").flatMapIndexed { r, v -> listOf("G${r + 1}" to "${r + 11}", "H${r + 1}" to v) }
+        val state = open(book(TestSheet("S", false, *(offices + sales).toTypedArray())))
+        fun all(formula: String): String {
+            state.set("K1", "=$formula")
+            return state.all("K1").also { state.set("K1", "") }
+        }
+        val wrong = listOf(
+            "LINEST({1,9,5,7},{0,4,2,3})" to "2,1", "ROUND(LINEST({1;9;5;7},{0;4;2;3}),9)" to "2,1",
+            "ROUND(LINEST(E1:E11,A1:D11,TRUE,TRUE),4)" to "-234.2372,2553.2107,12529.7682,27.6414,52317.8305;13.268,530.6692,400.0668,5.4294,12237.3616;0.9967,970.5785,#N/A,#N/A,#N/A;459.7537,6,#N/A,#N/A,#N/A;1732393319,5652135.316,#N/A,#N/A,#N/A",
+            // By hand: 17/14, and 21 - 17 * 17 / 14 left over
+            "ROUND(LINEST({1,2,4},{1,2,3},FALSE,TRUE),6)" to "1.214286,0;0.112938,#N/A;0.982993,0.422577;115.6,2;20.642857,0.357143",
+            "ROUND(LOGEST(H1:H6,G1:G6,TRUE,FALSE),4)" to "1.4633,495.3048", "ROUND(GROWTH(H1:H6,G1:G6,{17;18}),2)" to "320196.72;468536.05",
+            "ROUND(TREND({1;9;5;7},{0;4;2;3},{5;6}),9)" to "11;13", "ROUND(TREND({2,4,6}),9)" to "2,4,6", "ROUND(TREND({2,4,6},,{4,5}),9)" to "8,10",
+            "ROUND(TREND(E1:E11,A1:D11,{2500,3,2,25}),1)" to "158261.1", "TREND(E1:E11,A1:D11,{1,2})" to "#REF!", "LINEST({1,2,3},{1,2})" to "#REF!", "GROWTH({1,0},{1,2})" to "#NUM!", "LINEST({1,2},{1,\"x\"})" to "#VALUE!",
+        ).mapNotNull { (formula, text) -> all(formula).let { if (it == text) null else "$formula: $it, not $text" } }
+        assertEquals("", wrong.joinToString("\n"))
+        // Which of two columns that say the same is left out is not known.
+        assertEquals("=LINEST({1;2;4},{1,2;2,4;3,6})", all("LINEST({1;2;4},{1,2;2,4;3,6})"))
+    }
+
+    @Test
     fun functionsOfTextDatesAndInterest() {
         // Mostly the examples on Microsoft's pages
         val state = open(book(TestSheet("S", false, "A1" to "Marcus Aurelius", "A2" to "Little Red Riding Hood's red hood", "A3" to "38733", "A4" to "38719", "B1" to "a-b", "B2" to "c-d")))

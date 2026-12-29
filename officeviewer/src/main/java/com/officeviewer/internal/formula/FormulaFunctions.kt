@@ -57,7 +57,14 @@ internal object FormulaFunctions {
         "SUM" to 1..MANY, "PRODUCT" to 1..MANY, "SUMSQ" to 1..MANY, "AVERAGE" to 1..MANY, "MIN" to 1..MANY, "MAX" to 1..MANY,
         "COUNT" to 1..MANY, "COUNTA" to 1..MANY, "COUNTBLANK" to 1..1, "MEDIAN" to 1..MANY,
         "STDEV" to 1..MANY, "STDEV.S" to 1..MANY, "STDEVP" to 1..MANY, "STDEV.P" to 1..MANY, "VAR" to 1..MANY, "VAR.S" to 1..MANY,
-        "VARP" to 1..MANY, "VAR.P" to 1..MANY, "LARGE" to 2..2, "SMALL" to 2..2, "RANK" to 2..3, "RANK.EQ" to 2..3,
+        "VARP" to 1..MANY, "VAR.P" to 1..MANY, "LARGE" to 2..2, "SMALL" to 2..2, "RANK" to 2..3, "RANK.EQ" to 2..3, "RANK.AVG" to 2..3,
+        "PERCENTILE" to 2..2, "PERCENTILE.INC" to 2..2, "PERCENTILE.EXC" to 2..2, "QUARTILE" to 2..2, "QUARTILE.INC" to 2..2, "QUARTILE.EXC" to 2..2,
+        "PERCENTRANK" to 2..3, "PERCENTRANK.INC" to 2..3, "PERCENTRANK.EXC" to 2..3, "MODE" to 1..MANY, "MODE.SNGL" to 1..MANY, "MODE.MULT" to 1..MANY,
+        "FREQUENCY" to 2..2, "TRIMMEAN" to 2..2, "AVEDEV" to 1..MANY, "DEVSQ" to 1..MANY, "GEOMEAN" to 1..MANY, "HARMEAN" to 1..MANY,
+        "SKEW" to 1..MANY, "SKEW.P" to 1..MANY, "KURT" to 1..MANY, "AVERAGEA" to 1..MANY, "MAXA" to 1..MANY, "MINA" to 1..MANY,
+        "STDEVA" to 1..MANY, "STDEVPA" to 1..MANY, "VARA" to 1..MANY, "VARPA" to 1..MANY, "AGGREGATE" to 3..MANY,
+        "CORREL" to 2..2, "PEARSON" to 2..2, "RSQ" to 2..2, "COVAR" to 2..2, "COVARIANCE.P" to 2..2, "COVARIANCE.S" to 2..2, "SLOPE" to 2..2,
+        "INTERCEPT" to 2..2, "FORECAST" to 3..3, "FORECAST.LINEAR" to 3..3, "TREND" to 1..4, "GROWTH" to 1..4, "LINEST" to 1..4, "LOGEST" to 1..4,
         "SUBTOTAL" to 2..MANY, "SUMPRODUCT" to 1..MANY,
         "COUNTIF" to 2..2, "COUNTIFS" to 2..MANY, "SUMIF" to 2..3, "SUMIFS" to 3..MANY, "AVERAGEIF" to 2..3, "AVERAGEIFS" to 3..MANY,
         "MAXIFS" to 3..MANY, "MINIFS" to 3..MANY,
@@ -77,19 +84,24 @@ internal object FormulaFunctions {
 
     /** Excel's other functions, to tell them from words that are none. */
     val NOT_SUPPORTED: Set<String> = (
-        "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS " +
-            "AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
-            "FORECAST FORECAST.LINEAR SLOPE INTERCEPT CORREL RSQ PEARSON COVAR COVARIANCE.P COVARIANCE.S PERCENTILE PERCENTILE.INC PERCENTILE.EXC " +
-            "QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTRANK MODE MODE.SNGL MODE.MULT AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA AVEDEV DEVSQ " +
-            "GEOMEAN HARMEAN TRIMMEAN KURT SKEW RANK.AVG NORMDIST NORMINV NORMSDIST NORMSINV NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV " +
-            "STANDARDIZE TDIST TINV TTEST T.DIST T.INV T.TEST CHIDIST CHIINV CHITEST CHISQ.TEST FDIST FINV FTEST F.TEST ZTEST Z.TEST BINOMDIST " +
-            "BINOM.DIST POISSON POISSON.DIST EXPONDIST EXPON.DIST CONFIDENCE CONFIDENCE.NORM CONFIDENCE.T PROB PERMUT PERMUTATIONA COMBIN COMBINA " +
-            "GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM " +
-            "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
-            "MIDB FINDB SEARCHB " +
-            "DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML " +
-            "ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR " +
-            "BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN"
+        "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS NORMDIST NORMINV NORMSDIST NORMSINV " +
+            "NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV STANDARDIZE TDIST TINV TTEST T.DIST T.INV T.TEST CHIDIST CHIINV CHITEST CHISQ.TEST " +
+            "FDIST FINV FTEST F.TEST ZTEST Z.TEST BINOMDIST BINOM.DIST POISSON POISSON.DIST EXPONDIST EXPON.DIST CONFIDENCE CONFIDENCE.NORM " +
+            "CONFIDENCE.T PROB PERMUT PERMUTATIONA COMBIN COMBINA GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 " +
+            "SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH " +
+            "ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB MIDB FINDB SEARCHB DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV " +
+            "DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT " +
+            "DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP " +
+            "ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN STEYX GAMMADIST GAMMAINV BETADIST BETAINV HYPGEOMDIST LOGNORMDIST LOGINV " +
+            "NEGBINOMDIST CRITBINOM WEIBULL FISHER FISHERINV ISO.CEILING CEILING.PRECISE FLOOR.PRECISE ACOT ACOTH COTH SECH CSCH MUNIT PHI " +
+            "GAUSS ERF.PRECISE ERFC.PRECISE GAMMALN.PRECISE BETA.DIST BETA.INV BINOM.DIST.RANGE BINOM.INV CHISQ.DIST CHISQ.DIST.RT " +
+            "CHISQ.INV CHISQ.INV.RT F.DIST F.DIST.RT F.INV F.INV.RT GAMMA.DIST GAMMA.INV HYPGEOM.DIST LOGNORM.DIST LOGNORM.INV " +
+            "NEGBINOM.DIST T.DIST.2T T.DIST.RT T.INV.2T WEIBULL.DIST FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY " +
+            "FORECAST.ETS.STAT IMABS IMARGUMENT IMCONJUGATE IMCOS IMCOSH IMCOT IMCSC IMCSCH IMDIV IMEXP IMLN IMLOG10 IMLOG2 IMPOWER " +
+            "IMPRODUCT IMSEC IMSECH IMSIN IMSINH IMSQRT IMSUB IMSUM IMTAN BESSELI BESSELJ BESSELK BESSELY ACCRINTM AMORDEGRC AMORLINC " +
+            "COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD COUPNUM COUPPCD DOLLARDE DOLLARFR FVSCHEDULE INTRATE ISPMT ODDFPRICE ODDFYIELD ODDLPRICE " +
+            "ODDLYIELD PRICEDISC PRICEMAT RECEIVED TBILLEQ YIELDDISC YIELDMAT DSTDEVP DVARP CUBEKPIMEMBER CUBEMEMBERPROPERTY " +
+            "CUBERANKEDMEMBER CUBESETCOUNT ARRAYTOTEXT VALUETOTEXT EUROCONVERT CALL REGISTER.ID"
         ).split(' ').toHashSet()
 
     /** These are no functions here but a part of how formulas are written. */
@@ -494,6 +506,24 @@ internal object FormulaFunctions {
                 (k + g.rows.toLong() * g.cols - g.usedRows.toLong() * g.usedCols).toDouble()
             }
             "SUBTOTAL" -> subtotal()
+            "AGGREGATE" -> aggregateFunction()
+            "PERCENTILE", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE", "QUARTILE.INC", "QUARTILE.EXC", "TRIMMEAN" -> ranked(name, numbers(0..0), n(1))
+            "PERCENTRANK", "PERCENTRANK.INC", "PERCENTRANK.EXC" -> FormulaStats.percentRank(numbers(0..0), n(1), n(2, 3.0), inclusive = name != "PERCENTRANK.EXC")
+            "MODE.MULT" -> arrays { FormulaStats.modes(numbers(args.indices)) }.let { list -> FormulaArrays.build(list.size, 1) { r, _ -> list[r] } }
+            "FREQUENCY" -> arrays { FormulaStats.frequency(numbers(0..0), each(1)) }
+            "AVERAGEA", "MAXA", "MINA", "STDEVA", "STDEVPA", "VARA", "VARPA" -> {
+                val found = ArrayList<Double>()
+                values { x, inRange -> if (!inRange) found.add(Values.number(x)) else if (x is String) found.add(0.0) else if (x != null) found.add(Values.number(x)) }
+                aggregate(name.dropLast(1), found)
+            }
+            "CORREL", "PEARSON" -> pairs(0, 1).correlation()
+            "RSQ" -> pairs(0, 1).correlation().let { it * it }
+            "COVAR", "COVARIANCE.P", "COVARIANCE.S" -> pairs(0, 1).covariance(whole = name != "COVARIANCE.S")
+            "SLOPE" -> pairs(1, 0).slope()
+            "INTERCEPT" -> pairs(1, 0).line(0.0)
+            "FORECAST", "FORECAST.LINEAR" -> n(0).let { pairs(2, 1).line(it) }
+            "TREND", "GROWTH" -> arrays { fit(3, curved = name == "GROWTH").along(if (omitted(2)) null else grid(2)) }
+            "LINEST", "LOGEST" -> arrays { fit(2, curved = name == "LOGEST").table(more = choice(3)) }
             "SUMPRODUCT" -> arrays {
                 val grids = args.indices.map { grid(it) }
                 if (grids.any { it.rows != grids[0].rows || it.cols != grids[0].cols }) throw Fail(VALUE)
@@ -505,16 +535,12 @@ internal object FormulaFunctions {
                 }
                 sum
             }
-            "LARGE", "SMALL" -> {
-                val list = numbers(0..0).sorted()
-                val k = ceil(n(1)).toInt()
-                if (k !in 1..list.size) NUM else list[if (name == "SMALL") k - 1 else list.size - k]
-            }
-            "RANK", "RANK.EQ" -> {
+            "LARGE", "SMALL" -> ranked(name, numbers(0..0), n(1))
+            "RANK", "RANK.EQ", "RANK.AVG" -> {
                 val x = n(0)
                 val list = numbers(1..1)
                 val up = args.size > 2 && n(2) != 0.0
-                if (x !in list) NA else list.count { if (up) it < x else it > x } + 1.0
+                if (x !in list) NA else list.count { if (up) it < x else it > x } + if (name == "RANK.AVG") (list.count { it == x } + 1) / 2.0 else 1.0
             }
 
             "COUNTIF", "COUNTIFS" -> {
@@ -647,6 +673,13 @@ internal object FormulaFunctions {
             "MIN" -> x.minOrNull() ?: 0.0
             "MAX" -> x.maxOrNull() ?: 0.0
             "MEDIAN" -> if (x.isEmpty()) NUM else x.sorted().let { (it[(it.size - 1) / 2] + it[it.size / 2]) / 2 }
+            "MODE", "MODE.SNGL" -> FormulaStats.modes(x)[0]
+            "AVEDEV" -> FormulaStats.averageDeviation(x)
+            "DEVSQ" -> FormulaStats.squares(x)
+            "GEOMEAN" -> FormulaStats.geometricMean(x)
+            "HARMEAN" -> FormulaStats.harmonicMean(x)
+            "SKEW", "SKEW.P" -> FormulaStats.skew(x, whole = name == "SKEW.P")
+            "KURT" -> FormulaStats.kurtosis(x)
             else -> {
                 val whole = name.endsWith("P")
                 if (x.size < (if (whole) 1 else 2)) DIV0 else {
@@ -679,6 +712,70 @@ internal object FormulaFunctions {
             return out
         }
 
+        /** The pairs of numbers at the same place in two arguments; a place where either has something else is passed over. */
+        private fun pairs(i: Int, k: Int): FormulaStats.Pairs {
+            val a = arrays { grid(i) }
+            val b = arrays { grid(k) }
+            if (a.rows.toLong() * a.cols != b.rows.toLong() * b.cols) throw Fail(NA)
+            val x = ArrayList<Double>()
+            val y = ArrayList<Double>()
+            fun add(p: Any?, q: Any?) {
+                (p as? FormulaError ?: q as? FormulaError)?.let { throw Fail(it) }
+                if (p is Double && q is Double) {
+                    x.add(p)
+                    y.add(q)
+                }
+            }
+            if (a.rows == b.rows) {
+                for (r in 0 until max(a.usedRows, b.usedRows)) for (c in 0 until max(a.usedCols, b.usedCols)) add(a.get(r, c), b.get(r, c))
+            } else {
+                if (a.rows.toLong() * a.cols > FormulaArrays.MAX_CELLS) throw NoValue()
+                for (n in 0 until a.rows * a.cols) add(a.get(n / a.cols, n % a.cols), b.get(n / b.cols, n % b.cols))
+            }
+            return FormulaStats.Pairs(x, y)
+        }
+
+        /** The line through known values, where argument [free] says whether it may have a base of its own. */
+        private fun fit(free: Int, curved: Boolean) = FormulaStats.Fit(grid(0), if (omitted(1)) null else grid(1), omitted(free) || Values.truth(v(free)), curved)
+
+        /** Functions of a list and one more number. */
+        private fun ranked(name: String, x: List<Double>, k: Double): Double = when (name) {
+            "LARGE", "SMALL" -> {
+                val list = x.sorted()
+                val i = ceil(k)
+                if (!(i >= 1 && i <= list.size)) throw Fail(NUM) else list[if (name == "SMALL") i.toInt() - 1 else list.size - i.toInt()]
+            }
+            "TRIMMEAN" -> FormulaStats.trimMean(x, k)
+            "PERCENTILE", "PERCENTILE.INC", "PERCENTILE.EXC" -> FormulaStats.percentile(x, k, inclusive = name != "PERCENTILE.EXC")
+            else -> FormulaStats.quartile(x, k, inclusive = name != "QUARTILE.EXC")
+        }
+
+        private fun aggregateFunction(): Any {
+            val which = truncate(n(0)).toInt() - 1
+            val name = AGGREGATES.getOrNull(which) ?: throw Fail(VALUE)
+            val option = truncate(n(1, 0.0)).toInt()
+            if (option !in 0..7) throw Fail(VALUE)
+            // The last six take an array and one more number.
+            val list = which >= 13
+            if (list && args.size != 4) throw Fail(VALUE)
+            val found = ArrayList<Any?>()
+            for (i in 2 until if (list) 3 else args.size) {
+                val g = arrays { any(i) }
+                if (!list && g !is AreaGrid) throw Fail(VALUE)
+                if (g is AreaGrid) shownCells(g, hidden = option % 2 == 0, nested = option >= 4, found) else visit(g) { found.add(it) }
+            }
+            if (option in intArrayOf(2, 3, 6, 7)) found.removeAll { it is FormulaError }
+            return total(name, found) { x -> if (list) ranked(name, x, Values.number(arrays { one(3) })) else aggregate(name, x) }
+        }
+
+        /** What a function that SUBTOTAL and AGGREGATE stand for makes of the values of some cells. */
+        private inline fun total(name: String, found: List<Any?>, work: (List<Double>) -> Any): Any {
+            if (name == "COUNTA") return found.count { it != null }.toDouble()
+            if (name == "COUNT") return found.count { it is Double }.toDouble()
+            (found.firstOrNull { it is FormulaError } as FormulaError?)?.let { throw Fail(it) }
+            return work(found.filterIsInstance<Double>())
+        }
+
         /** The number in each cell of an argument, for functions that pair them with those of another. */
         private fun each(i: Int): List<Double> {
             val g = arrays { grid(i) }
@@ -689,25 +786,24 @@ internal object FormulaFunctions {
             return out
         }
 
+        /** Adds the values of [g] to [found]: those of [hidden] rows and of [nested] subtotals only if asked for. */
+        private fun shownCells(g: AreaGrid, hidden: Boolean, nested: Boolean, found: ArrayList<Any?>) {
+            for (r in 0 until g.usedRows) {
+                val row = g.area.r0 + r
+                // A row hidden by a filter never counts, but one hidden by hand may, and which it is cannot be told.
+                if (at.run.cells.isHidden(g.area.sheet, row)) if (hidden) throw NoValue() else continue
+                for (c in 0 until g.usedCols) {
+                    if (nested || at.run.cells.formula(g.area.sheet, row, g.area.c0 + c)?.isSubtotal != true) found.add(g.get(r, c))
+                }
+            }
+        }
+
         private fun subtotal(): Any {
             val code = truncate(n(0)).toInt()
             val name = SUBTOTALS.getOrNull((if (code > 100) code - 100 else code) - 1) ?: throw Fail(VALUE)
             val found = ArrayList<Any?>()
-            for (i in 1 until args.size) {
-                val g = cells(i)
-                for (r in 0 until g.usedRows) {
-                    val row = g.area.r0 + r
-                    // A row hidden by a filter never counts, but one hidden by hand may, and which it is cannot be told.
-                    if (at.run.cells.isHidden(g.area.sheet, row)) if (code > 100) continue else throw NoValue()
-                    for (c in 0 until g.usedCols) {
-                        if (at.run.cells.formula(g.area.sheet, row, g.area.c0 + c)?.isSubtotal != true) found.add(g.get(r, c))
-                    }
-                }
-            }
-            if (name == "COUNTA") return found.count { it != null }.toDouble()
-            if (name == "COUNT") return found.count { it is Double }.toDouble()
-            (found.firstOrNull { it is FormulaError } as FormulaError?)?.let { throw Fail(it) }
-            return aggregate(name, found.filterIsInstance<Double>())
+            for (i in 1 until args.size) shownCells(cells(i), hidden = code <= 100, nested = false, found)
+            return total(name, found) { aggregate(name, it) }
         }
 
         /** Finds the cells that meet all pairs of a range and a criterion from argument [first] on, up to [end]; blank ones past those in use come together. */
@@ -872,6 +968,7 @@ internal object FormulaFunctions {
     }
 
     private val SUBTOTALS = listOf("AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV", "STDEVP", "SUM", "VAR", "VARP")
+    private val AGGREGATES = SUBTOTALS + listOf("MEDIAN", "MODE", "LARGE", "SMALL", "PERCENTILE.INC", "QUARTILE.INC", "PERCENTILE.EXC", "QUARTILE.EXC")
     private val SPACES = Regex(" +")
     private val WINDOWS = charset("windows-1252")
 }
