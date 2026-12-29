@@ -141,6 +141,30 @@ class WordRelayoutTest {
         assertEquals(small.headerDistancePt + 7f, header.y, 0.01f)
     }
 
+    /** The column is 450 points wide, from 72 on; the object keeps text 9 points away at its sides. */
+    @Test
+    fun aTableIsBesideAnObjectWhereItFits() {
+        val plain = ParagraphProps()
+        val red = 0xFFFF0000.toInt()
+        /** Where each row is, by page: from the left and top of the text. */
+        fun rows(x: Float, width: Float, rows: Int = 3, high: Float = 60f, kind: TextWrap.Kind = TextWrap.Kind.SQUARE): List<List<Pair<Float, Float>>> {
+            val f = WordInline.Floating(null, 100f, high, x, 0f, "column", "paragraph", null, null, false, wrap = TextWrap(kind, TextWrap.Sides.BOTH, 9f, 0f, 9f, 0f))
+            val table = WordTable(List(rows) { WordTableRow(listOf(WordTableCell(listOf(para(it + 10, "x", props = plain)), shading = red))) }, listOf(width))
+            return WordLayoutEngine(measurer).layout(doc(listOf(para(1, "a", f, props = plain), table))).map { p ->
+                p.ops.filterIsInstance<RectOp>().filter { it.color == red }.map { it.x - 72f to it.y - 72f }
+            }
+        }
+        assertEquals("right of it", listOf(listOf(109f to 12f, 109f to 24f, 109f to 36f)), rows(0f, 200f))
+        assertEquals("all rows alike, also those below it", List(6) { 109f to 12f + it * 12f }, rows(0f, 200f, rows = 6).single())
+        assertEquals("where it is already", listOf(0f to 12f, 0f to 24f, 0f to 36f), rows(350f, 200f).single())
+        assertEquals("closer than text may be", listOf(250f to 12f, 250f to 24f, 250f to 36f), rows(150f, 200f).single())
+        assertEquals("below when too wide", listOf(0f to 60f, 0f to 72f, 0f to 84f), rows(0f, 400f).single())
+        assertEquals("below when nothing may be beside", listOf(0f to 72f, 0f to 84f, 0f to 96f), rows(0f, 200f, kind = TextWrap.Kind.TOP_AND_BOTTOM).single())
+        val long = rows(0f, 200f, rows = 30)
+        assertEquals("each row once", 30, long.sumOf { it.size })
+        assertEquals("in its place on the next page", listOf(109f, 0f), long.map { page -> page.map { it.first }.distinct().single() })
+    }
+
     @Test
     fun textOfABoxIsInsideItAndTurnsWithIt() {
         fun ops(rotation: Float, anchor: VAlign): Page {

@@ -43,8 +43,17 @@ internal data class Outline(val x: Float, val y: Float, private val w: Float, pr
     }
 }
 
-/** An area text stays out of: that of an object, with the distance text keeps from it. In points, on a page or in a cell. */
-internal data class Zone(val left: Float, val top: Float, val right: Float, val bottom: Float, val kind: TextWrap.Kind, val sides: TextWrap.Sides, val outline: Outline? = null) {
+/**
+ * An area text stays out of: that of an object, with the distance text keeps from it, which is [leftGap] and [rightGap]
+ * at the sides where a table may be closer. In points, on a page or in a cell.
+ */
+internal data class Zone(
+    val left: Float, val top: Float, val right: Float, val bottom: Float, val kind: TextWrap.Kind, val sides: TextWrap.Sides,
+    val outline: Outline? = null, val leftGap: Float = 0f, val rightGap: Float = 0f,
+) {
+    /** What a table stays out of. */
+    fun forTables() = if (leftGap == 0f && rightGap == 0f) this else copy(left = left + leftGap, right = right - rightGap, leftGap = 0f, rightGap = 0f)
+
     fun moved(dx: Float, dy: Float) =
         copy(left = left + dx, top = top + dy, right = right + dx, bottom = bottom + dy, outline = outline?.let { it.copy(x = it.x + dx, y = it.y + dy) })
 
@@ -65,7 +74,7 @@ internal data class Zone(val left: Float, val top: Float, val right: Float, val 
         /** The zone around an object at ([x], [y]). */
         fun around(x: Float, y: Float, w: Float, h: Float, wrap: TextWrap): Zone {
             val points = wrap.outline?.takeIf { it.size >= 3 && (wrap.kind == TextWrap.Kind.TIGHT || wrap.kind == TextWrap.Kind.THROUGH) }
-                ?: return Zone(x - wrap.leftPt, y - wrap.topPt, x + w + wrap.rightPt, y + h + wrap.bottomPt, wrap.kind, wrap.sides)
+                ?: return Zone(x - wrap.leftPt, y - wrap.topPt, x + w + wrap.rightPt, y + h + wrap.bottomPt, wrap.kind, wrap.sides, leftGap = wrap.leftPt, rightGap = wrap.rightPt)
             return Zone(
                 x + points.minOf { it.x } * w - wrap.leftPt, y + points.minOf { it.y } * h - wrap.topPt,
                 x + points.maxOf { it.x } * w + wrap.rightPt, y + points.maxOf { it.y } * h + wrap.bottomPt,

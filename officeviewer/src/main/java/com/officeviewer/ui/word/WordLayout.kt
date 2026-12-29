@@ -54,6 +54,7 @@ import com.officeviewer.model.PageSetup
 import java.util.IdentityHashMap
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -847,22 +848,28 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
 
     private fun flowTable(t: WordTable) {
         val rows = memo.rows ?: layoutTable(t, contentWidth).also { if (!hasFields(listOf(t))) memo.rows = it }
-        for (row in rows) {
+        var aside = 0f
+        for ((i, row) in rows.withIndex()) {
+            val left = pg.marginLeftPt + row.left
+            val right = pg.marginLeftPt + row.right
+            fun besideObjects() = aside(zones, y, rows.subList(i, rows.size), pg.marginLeftPt, contentWidth, bodyBottom)
+            if (i == 0) aside = besideObjects()
             fun fits() = y + row.height + notesHeight(row.notes) <= bodyBottom - notesH + 0.01f
             val top = y
-            y = below(zones, y, row.height, pg.marginLeftPt + row.left, pg.marginLeftPt + row.right)
+            y = below(zones, y, row.height, left + aside, right + aside)
             if (!fits() && !pageHasContent && y > top) {
                 // Pushed down on a page of its own: by objects placed there, or else by the header, which is on all pages.
                 if (reserved.any { it.page == raw.size }) pageHasContent = true else y = top
             }
             if (!fits() && pageHasContent) {
                 newPage()
-                y = below(zones, y, row.height, pg.marginLeftPt + row.left, pg.marginLeftPt + row.right).takeIf { it + row.height <= bodyBottom } ?: y
+                aside = besideObjects()
+                y = below(zones, y, row.height, left + aside, right + aside).takeIf { it + row.height <= bodyBottom } ?: y
             }
-            row.ops.forEach { ops.add(it.moved(pg.marginLeftPt, y)) }
+            row.ops.forEach { ops.add(it.moved(pg.marginLeftPt + aside, y)) }
             addNotes(row.notes)
             row.floats.forEach { f ->
-                draw(f.placed?.moved(pg.marginLeftPt, y) ?: resolveFloat(f.f, y + f.paraTop), f.f.behindText)
+                draw(f.placed?.moved(pg.marginLeftPt + aside, y) ?: resolveFloat(f.f, y + f.paraTop), f.f.behindText)
             }
             y += row.height
             pageHasContent = true
@@ -872,7 +879,34 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
     /** Where something [height] high from [left] to [right], that does not go around [zones], can be from [y] on. */
     private fun below(zones: List<Zone>, y: Float, height: Float, left: Float, right: Float): Float {
         var top = y
-        while (true) top = zones.filter { it.crosses(top, top + height) && it.over(left, right) }.maxOfOrNull { it.bottom } ?: return top
+        while (true) top = zones.filter { it.crosses(top, top + height) && it.forTables().over(left, right) }.maxOfOrNull { it.bottom } ?: return top
+    }
+
+    /**
+     * How far to the right (or left, when below 0) [rows], of a table in a column [width] wide with its left edge at [column],
+     * go to be beside [zones] from [y] on. All rows down to [bottom] go together where they can, or else the first has to fit;
+     * 0 when it does not either.
+     */
+    private fun aside(zones: List<Zone>, y: Float, rows: List<RowBox>, column: Float, width: Float, bottom: Float): Float {
+        if (zones.isEmpty()) return 0f
+        val left = column + rows[0].left
+        val right = column + rows[0].right
+        val from = min(column, left)
+        val to = max(column + width, right)
+        fun rooms(zones: List<Zone>, height: Float) = Zone.room(zones, from, to, y, y + height).filter { it.width >= right - left - Zone.EPS }
+        fun forHeight(height: Float): Float? {
+            val near = zones.map { it.forTables() }
+            if (near.none { it.crosses(y, y + height) && it.over(left, right) }) return 0f
+            // As far from the object as text where there is room for that.
+            val far = rooms(zones, height)
+            return rooms(near, height).map { r ->
+                val room = far.firstOrNull { it.left >= r.left - Zone.EPS && it.right <= r.right + Zone.EPS } ?: r
+                left.coerceIn(room.left, max(room.left, room.right - (right - left))) - left
+            }.minByOrNull { abs(it) }
+        }
+        var all = 0f
+        for (r in rows) if (y + all + r.height <= bottom) all += r.height else break
+        return (if (all > rows[0].height) forHeight(all) else null) ?: forHeight(rows[0].height) ?: 0f
     }
 
     private fun resolveFloat(f: WordInline.Floating, paraTop: Float): ImageOp {
@@ -1025,12 +1059,16 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                     notes.addAll(m.notesIn(0, m.lineCount))
                     yy += b.props.spaceAfterPt
                 }
-                is WordTable -> for (row in layoutTable(b, width)) {
-                    yy = below(zones, yy, row.height, row.left, row.right)
-                    row.ops.forEach { out.add(it.moved(0f, yy)) }
-                    row.floats.forEach { floats.add(it.moved(0f, yy)) }
-                    notes.addAll(row.notes)
-                    yy += row.height
+                is WordTable -> {
+                    val rows = layoutTable(b, width)
+                    val aside = if (rows.isEmpty()) 0f else aside(zones, yy, rows, 0f, width, Float.MAX_VALUE)
+                    for (row in rows) {
+                        yy = below(zones, yy, row.height, row.left + aside, row.right + aside)
+                        row.ops.forEach { out.add(it.moved(aside, yy)) }
+                        row.floats.forEach { floats.add(it.moved(aside, yy)) }
+                        notes.addAll(row.notes)
+                        yy += row.height
+                    }
                 }
             }
         }
