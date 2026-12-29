@@ -944,6 +944,10 @@ private class SheetDrawCache(private val resolver: FontFamily.Resolver) {
     val wrapCache = object : LinkedHashMap<Long, TextLayoutResult>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, TextLayoutResult>?) = size > 512
     }
+    /** What numbers too wide for their cell show instead: fewer digits, or #s. */
+    val fittedCache = object : LinkedHashMap<Long, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?) = size > 4096
+    }
     val widthCache = object : LinkedHashMap<Long, Float>(512, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Float>?) = size > 4096
     }
@@ -1821,7 +1825,8 @@ private class SheetPainter(
         nc.save()
         nc.scale(1f / U, 1f / U)
         fun emit(r: Int, c: Int, cell: SheetCell, merge: CellRange?) {
-            val wrap = cell.style.wrap || cell.style.hAlign == CellHAlign.JUSTIFY || '\n' in cell.text
+            // A number never goes on to a second line.
+            val wrap = (cell.style.wrap || cell.style.hAlign == CellHAlign.JUSTIFY) && cell.kind != CellKind.NUMBER || '\n' in cell.text
             if (wrap) {
                 (wrapped ?: ArrayList<Triple<Int, Int, Pair<SheetCell, CellRange?>>>().also { wrapped = it })
                     .add(Triple(r, c, cell to merge))
@@ -1968,8 +1973,12 @@ private class SheetPainter(
         var right = x + w
         if (textW > inner) {
             if (cell.kind == CellKind.NUMBER) {
-                val one = (paint.measureText("#") / U).coerceAtLeast(1f)
-                text = "#".repeat(max(1, floor(inner / one).toInt()))
+                text = dc.fittedCache.getOrPut(cellKey) {
+                    cell.fitted { paint.measureText(it) / U <= inner } ?: run {
+                        val one = (paint.measureText("#") / U).coerceAtLeast(1f)
+                        "#".repeat(max(1, floor(inner / one).toInt()))
+                    }
+                }
                 textW = paint.measureText(text) / U
             } else if (merge == null) {
                 val need = textW + 2 * PAD_PT

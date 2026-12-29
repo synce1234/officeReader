@@ -201,7 +201,7 @@ internal object ConditionalFormats {
                 )
                 // A color from conditional formatting wins over one from the number format.
                 val formatColor = if (a.color != null) null else old.formatColor
-                cols[c] = SheetCell(old.text, old.kind, style, formatColor, old.number, a.bar ?: old.bar)
+                cols[c] = SheetCell(old.text, old.kind, style, formatColor, old.number, a.bar ?: old.bar, old.general)
             }
             val sorted = cols.keys.sorted()
             rows[r] = SheetRow(sorted.toIntArray(), Array(sorted.size) { cols.getValue(sorted[it]) })

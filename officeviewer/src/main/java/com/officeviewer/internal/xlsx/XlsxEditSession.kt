@@ -1286,7 +1286,7 @@ internal class XlsxEditSession(
     }
 
     private fun formulaCell(value: Any, style: CellStyle, fmt: String?): SheetCell = when (value) {
-        is Double -> NumberFormatter.format(value, fmt, parsed.date1904).let { SheetCell(it.text, CellKind.NUMBER, style, it.color, value) }
+        is Double -> NumberFormatter.format(value, fmt, parsed.date1904).let { SheetCell(it.text, CellKind.NUMBER, style, it.color, value, general = it.general) }
         is Boolean -> SheetCell(if (value) "TRUE" else "FALSE", CellKind.BOOLEAN, style)
         is FormulaError -> SheetCell(value.code, CellKind.ERROR, style)
         else -> SheetCell(NumberFormatter.formatText(value.toString(), fmt), CellKind.TEXT, style)
@@ -1426,7 +1426,7 @@ internal class XlsxEditSession(
                         }
                         is XlsxCellValue.Number -> {
                             val formatted = NumberFormatter.format(typed.value, numFmt, parsed.date1904)
-                            map[c] = SheetCell(formatted.text, CellKind.NUMBER, cellStyle, formatted.color, typed.value)
+                            map[c] = SheetCell(formatted.text, CellKind.NUMBER, cellStyle, formatted.color, typed.value, general = formatted.general)
                         }
                         is XlsxCellValue.Bool -> {
                             map[c] = SheetCell(if (typed.value) "TRUE" else "FALSE", CellKind.BOOLEAN, cellStyle)
@@ -1440,7 +1440,7 @@ internal class XlsxEditSession(
                 } else if (stylePatch != null) {
                     val existing = map[c]
                     map[c] = if (existing != null) {
-                        SheetCell(existing.text, existing.kind, cellStyle, existing.formatColor, existing.number, existing.bar)
+                        SheetCell(existing.text, existing.kind, cellStyle, existing.formatColor, existing.number, existing.bar, existing.general)
                     } else {
                         SheetCell("", CellKind.EMPTY, cellStyle)
                     }

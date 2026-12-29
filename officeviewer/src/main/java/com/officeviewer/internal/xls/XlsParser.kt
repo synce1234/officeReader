@@ -489,7 +489,7 @@ internal class XlsParser(private val data: ByteArray, private val password: Stri
 
     private fun number(v: Double, ixfe: Int): SheetCell {
         val r = NumberFormatter.format(v, fmt(ixfe), date1904)
-        return SheetCell(r.text, CellKind.NUMBER, style(ixfe), r.color, v)
+        return SheetCell(r.text, CellKind.NUMBER, style(ixfe), r.color, v, general = r.general)
     }
 
     private fun text(s: String, ixfe: Int): SheetCell =

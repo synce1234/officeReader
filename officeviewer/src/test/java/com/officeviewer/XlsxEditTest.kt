@@ -30,6 +30,16 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class XlsxEditTest {
+    /** Only the General format gives up decimals; one with its own digits does not. */
+    @Test
+    fun onlyGeneralNumbersLoseDecimals() {
+        val sheet = (OfficeReader.read(File(javaClass.classLoader!!.getResource("mau_excel.xlsx")!!.toURI())) as Workbook).sheets
+            .flatMap { it.rows.filterNotNull() }.flatMap { it.cells.toList() }.filter { it.kind == com.officeviewer.model.CellKind.NUMBER }
+        val formatted = sheet.first { ',' in it.text }
+        assertEquals(null, formatted.fitted { it.length < formatted.text.length })
+        assertTrue(sheet.any { it.general && it.fitted { true } == it.text })
+    }
+
     @get:Rule
     val tmp = TemporaryFolder()
 

@@ -22,6 +22,21 @@ class CsvTest {
 
     private fun file(name: String, bytes: ByteArray): File = File(tmp.root, name).apply { writeBytes(bytes) }
 
+    /** Numbers show fewer digits in a narrow column, and in the end none. */
+    @Test
+    fun numbersFitNarrowColumns() {
+        val row = read("so.csv", "3.14159265,123456.789,-1234567890,0.000123456,1.5E-12,50%,2026-01-31,1234567.895").sheets.single()
+        fun fit(col: Int, chars: Int) = row.cell(0, col)!!.fitted { it.length <= chars }
+        assertEquals(listOf("3.14159", "3.14", "3", "3"), listOf(7, 4, 2, 1).map { fit(0, it) })
+        assertEquals(listOf("123456.79", "123457", "1E+05", null), listOf(9, 7, 5, 4).map { fit(1, it) })
+        assertEquals(listOf("-1.235E+09", "-1E+09", null), listOf(10, 6, 5).map { fit(2, it) })
+        assertEquals(listOf("0.00012", "0.0001", "0"), listOf(7, 6, 4).map { fit(3, it) })
+        assertEquals("1.5E-12", fit(4, 7))
+        // A date and a percentage have a format of their own.
+        assertEquals(listOf(null, null), listOf(fit(5, 2), fit(6, 5)))
+        assertEquals("3.14159265", row.cell(0, 0)!!.text)
+    }
+
     private fun read(name: String, text: String): Workbook = OfficeReader.read(file(name, text.toByteArray())) as Workbook
 
     private fun Sheet.text(r: Int, c: Int) = cell(r, c)?.text

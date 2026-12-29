@@ -481,7 +481,7 @@ internal class CsvParser(
                 else -> CellKind.TEXT
             }
             val shown = if (kind == CellKind.BOOLEAN) t.uppercase() else text
-            return SheetCell(shown, kind, if ('\n' in text) WRAP else PLAIN)
+            return SheetCell(shown, kind, if ('\n' in text) WRAP else PLAIN, general = kind == CellKind.NUMBER)
         }
 
         /** Evaluates cells starting with '=' using [CfFormula]; unsupported formulas stay as raw text. */
@@ -526,11 +526,11 @@ internal class CsvParser(
                 val key = cellKey(r, c)
                 if (parseFormula(key) == null) continue
                 val out = when (val v = valueOf(r, c)) {
-                    null -> SheetCell("0", CellKind.NUMBER, PLAIN, number = 0.0)
+                    null -> SheetCell("0", CellKind.NUMBER, PLAIN, number = 0.0, general = true)
                     is Double -> if (v.isNaN() || v.isInfinite()) {
                         SheetCell("#NUM!", CellKind.ERROR, PLAIN)
                     } else {
-                        SheetCell(NumberFormatter.format(v, "General").text, CellKind.NUMBER, PLAIN, number = v)
+                        SheetCell(NumberFormatter.format(v, "General").text, CellKind.NUMBER, PLAIN, number = v, general = true)
                     }
                     is Boolean -> SheetCell(if (v) "TRUE" else "FALSE", CellKind.BOOLEAN, PLAIN)
                     is String -> SheetCell(v, CellKind.TEXT, if ('\n' in v) WRAP else PLAIN)

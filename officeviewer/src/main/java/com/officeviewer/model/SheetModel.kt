@@ -1,5 +1,7 @@
 package com.officeviewer.model
 
+import com.officeviewer.internal.NumberFormatter
+
 /** A spreadsheet workbook (XLSX or XLS), or a CSV or TSV file as one sheet. */
 class Workbook(
     override val format: OfficeFormat,
@@ -59,7 +61,17 @@ class SheetCell(
     val number: Double = Double.NaN,
     /** A data bar drawn behind the value by conditional formatting. */
     val bar: DataBar? = null,
-)
+    /** Whether the number has the General format, which shows as many decimals as the column has room for. */
+    internal val general: Boolean = false,
+) {
+    /** The value of a [general] number with fewer digits, as many as [fits] allows; null when none do. */
+    internal fun fitted(fits: (String) -> Boolean): String? {
+        if (!general) return null
+        // A CSV cell keeps its text only; a date or a percentage there is not a plain number.
+        val value = if (number.isNaN()) NumberFormatter.parseNumber(text) ?: return null else number
+        return NumberFormatter.fitGeneral(value, negative = text.trimStart().startsWith("-"), fits)
+    }
+}
 
 /**
  * A conditional-formatting data bar, from [from] to [to] as fractions of the cell's width. The bar

@@ -919,7 +919,7 @@ internal class XlsxParser(
                     SheetCell("", CellKind.EMPTY, style)
                 } else {
                     val r = NumberFormatter.format(d, fmt, date1904)
-                    SheetCell(r.text, CellKind.NUMBER, style, r.color, d)
+                    SheetCell(r.text, CellKind.NUMBER, style, r.color, d, general = r.general)
                 }
             }
         }

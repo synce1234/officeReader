@@ -11,7 +11,7 @@ import kotlin.math.roundToLong
 /** Formats cell values with Excel number format codes. */
 internal object NumberFormatter {
 
-    class Result(val text: String, val color: Int?)
+    class Result(val text: String, val color: Int?, val general: Boolean = false)
 
     fun builtin(id: Int): String? = BUILTIN[id]
 
@@ -157,7 +157,7 @@ internal object NumberFormatter {
             else -> formatNumber(v, section.body)
         }
         val minus = addMinus && text.any { it in '1'..'9' }
-        return Result(if (minus) "-$text" else text, section.color)
+        return Result(if (minus) "-$text" else text, section.color, section.general)
     }
 
     fun isDateFormat(fmt: String?): Boolean {
@@ -291,6 +291,30 @@ internal object NumberFormatter {
             return if (v < 0) "-$text" else text
         }
         return BigDecimal(v).setScale(scale, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+    }
+
+    /**
+     * A number in the General format with the most digits that [fits] allows: first with fewer decimals,
+     * then in scientific notation when its whole part has no room. Null when nothing fits.
+     */
+    fun fitGeneral(value: Double, negative: Boolean, fits: (String) -> Boolean): String? {
+        val a = abs(value)
+        fun signed(s: String) = if (negative && s.any { it in '1'..'9' }) "-$s" else s
+        fun tried(s: String) = signed(s).takeIf(fits)
+        val full = general(a)
+        tried(full)?.let { return it }
+        if ('E' !in full) {
+            val exact = BigDecimal(a)
+            for (decimals in full.substringAfter('.', "").length - 1 downTo 0) {
+                val rounded = exact.setScale(decimals, RoundingMode.HALF_UP)
+                if (rounded.signum() == 0) break
+                tried(rounded.stripTrailingZeros().toPlainString())?.let { return it }
+            }
+        }
+        for (decimals in 5 downTo 0) {
+            tried(scientific(a, if (decimals == 0) "0E+00" else "0." + "#".repeat(decimals) + "E+00").replace(".E", "E"))?.let { return it }
+        }
+        return if (a < 0.5) tried("0") else null
     }
 
     // ------------------------------------------------------------------ numbers
