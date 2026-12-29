@@ -295,7 +295,9 @@ internal class ArrayShape {
     }
 
     private fun native(name: String, i: Int) = when (name) {
-        "SUMPRODUCT", "CORREL", "PEARSON", "RSQ", "COVAR", "COVARIANCE.P", "COVARIANCE.S", "SLOPE", "INTERCEPT" -> true
+        "SUMPRODUCT", "CORREL", "PEARSON", "RSQ", "COVAR", "COVARIANCE.P", "COVARIANCE.S", "SLOPE", "INTERCEPT",
+        "CHITEST", "CHISQ.TEST", "FTEST", "F.TEST" -> true
+        "TTEST", "T.TEST" -> i < 2
         "AGGREGATE" -> i == 2
         "FORECAST", "FORECAST.LINEAR" -> i > 0
         "TEXTBEFORE", "TEXTAFTER" -> i == 1

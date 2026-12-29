@@ -276,11 +276,12 @@ Excel vẫn tự tính lại toàn bộ khi mở tệp đã lưu.
 - Sửa ô tiêu đề là đổi tên cột, cả trong mọi công thức dùng cột đó; tên trùng được thêm số, tên trống thành `Column1`.
 - Lỗi như Excel: `#DIV/0!`, `#N/A`, `#NAME?`, `#REF!`, `#VALUE!`, `#NUM!`, `#SPILL!`, `#CALC!` (hai lỗi sau được lưu là `#VALUE!`). Công thức tham chiếu vòng hiện `#REF!` (Excel hiện 0 kèm cảnh báo);
   tệp bật tính lặp thì giữ giá trị cũ.
-- Công thức chưa tính được (hàm khác như NORM.DIST, COMBIN, DSUM; VDB bắt đầu giữa một kỳ; tệp khác) được giữ nguyên.
+- Công thức chưa tính được (hàm khác như COMBIN, CONVERT, DSUM; VDB bắt đầu giữa một kỳ; tệp khác) được giữ nguyên.
   Nếu có ô nó dùng đã đổi thì lưới vẫn hiện giá trị cũ, còn giá trị lưu trong tệp bị bỏ để Excel tính lại.
 - DATEVALUE, TIMEVALUE và ngày nghỉ viết bằng chữ: đọc được `2024/3/15`, `22-May-2011`, `May 22, 2011` và ngày chỉ có một cách hiểu như `8/22/2011`. `3/4/2024` tuỳ cài đặt của từng máy nên không tính. DOLLAR luôn dùng `$` và kiểu số Mỹ; NUMBERVALUE mặc định dấu thập phân là `.`, dấu nhóm là `,`.
 - ACCRINT: không tính khi ngày thanh toán sau kỳ lãi đầu, hoặc khi tắt tính từ ngày phát hành mà kỳ đầu dài hơn một kỳ lãi.
 - TREND, GROWTH, LINEST, LOGEST: nhận nhiều biến (mỗi biến một cột hoặc một hàng). Không tính khi vùng có ô trống, khi một biến suy ra được từ các biến khác, hoặc khi hỏi thống kê mà mọi điểm nằm đúng trên đường.
+- Phân phối xác suất (chuẩn, Student, khi bình phương, F, nhị thức, Poisson, mũ), hàm ngược, kiểm định, GAMMA, ERF: sai số tương đối dưới 1e-12 so với giá trị tham chiếu tính bằng mpmath, cả ở hai đuôi xa.
 - LET: tên biến dùng được trong các biến sau và trong LET lồng nhau, giữ được số, chữ, lỗi, vùng ô và mảng.
 - LAMBDA: gọi tại chỗ, qua tên trong LET hoặc qua tên đã đặt của tệp, kể cả tự gọi lại chính nó và tham số bỏ trống `[y]` với ISOMITTED. Không gọi thì ra #CALC!, sai số tham số ra #VALUE!, lồng quá 5.000 lần ra #NUM!. Ô cần hơn 500.000 lần gọi thì không được tính. Ứng dụng chưa có chỗ đặt tên mới.
 - MAP, REDUCE, SCAN, BYROW, BYCOL, MAKEARRAY: kết quả tràn ra các ô; quá 200.000 giá trị thì không tính. Nhận cả tên hàm thay cho LAMBDA, như `BYROW(A1:C2,SUM)` hay `LET(f,SUM,f(A1:A3))`.

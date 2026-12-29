@@ -110,6 +110,7 @@ internal object FormulaStats {
 
     /** The sums of squares and products of pairs of numbers about their means. */
     class Pairs(x: List<Double>, y: List<Double>) {
+        val differences = x.indices.map { x[it] - y[it] }
         private val n = x.size
         private val meanX = if (n == 0) 0.0 else x.average()
         private val meanY = if (n == 0) 0.0 else y.average()

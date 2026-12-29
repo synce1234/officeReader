@@ -44,6 +44,13 @@ internal object FormulaFunctions {
         "DISC" to 4..5, "TBILLPRICE" to 3..3, "TBILLYIELD" to 3..3, "ACCRINT" to 6..8, "PDURATION" to 3..3, "RRI" to 3..3,
         "NUMBERVALUE" to 1..3, "FIXED" to 1..3, "DOLLAR" to 1..2, "UNICHAR" to 1..1, "UNICODE" to 1..1,
         "DATEVALUE" to 1..1, "TIMEVALUE" to 1..1, "WEEKNUM" to 1..2, "ISOWEEKNUM" to 1..1,
+        "NORMDIST" to 4..4, "NORM.DIST" to 4..4, "NORMINV" to 3..3, "NORM.INV" to 3..3, "NORMSDIST" to 1..1, "NORM.S.DIST" to 2..2,
+        "NORMSINV" to 1..1, "NORM.S.INV" to 1..1, "STANDARDIZE" to 3..3, "TDIST" to 3..3, "T.DIST" to 3..3, "T.DIST.2T" to 2..2, "T.DIST.RT" to 2..2,
+        "TINV" to 2..2, "T.INV" to 2..2, "T.INV.2T" to 2..2, "CHIDIST" to 2..2, "CHISQ.DIST" to 3..3, "CHISQ.DIST.RT" to 2..2, "CHIINV" to 2..2,
+        "CHISQ.INV" to 2..2, "CHISQ.INV.RT" to 2..2, "FDIST" to 3..3, "F.DIST" to 4..4, "F.DIST.RT" to 3..3, "FINV" to 3..3, "F.INV" to 3..3,
+        "F.INV.RT" to 3..3, "BINOMDIST" to 4..4, "BINOM.DIST" to 4..4, "CRITBINOM" to 3..3, "BINOM.INV" to 3..3, "POISSON" to 3..3,
+        "POISSON.DIST" to 3..3, "EXPONDIST" to 3..3, "EXPON.DIST" to 3..3, "CONFIDENCE" to 3..3, "CONFIDENCE.NORM" to 3..3, "CONFIDENCE.T" to 3..3,
+        "GAMMA" to 1..1, "GAMMALN" to 1..1, "GAMMALN.PRECISE" to 1..1, "ERF" to 1..2, "ERF.PRECISE" to 1..1, "ERFC" to 1..1, "ERFC.PRECISE" to 1..1,
     )
 
     /** Of [SINGLE]'s kind, but told of errors too. */
@@ -65,6 +72,8 @@ internal object FormulaFunctions {
         "STDEVA" to 1..MANY, "STDEVPA" to 1..MANY, "VARA" to 1..MANY, "VARPA" to 1..MANY, "AGGREGATE" to 3..MANY,
         "CORREL" to 2..2, "PEARSON" to 2..2, "RSQ" to 2..2, "COVAR" to 2..2, "COVARIANCE.P" to 2..2, "COVARIANCE.S" to 2..2, "SLOPE" to 2..2,
         "INTERCEPT" to 2..2, "FORECAST" to 3..3, "FORECAST.LINEAR" to 3..3, "TREND" to 1..4, "GROWTH" to 1..4, "LINEST" to 1..4, "LOGEST" to 1..4,
+        "TTEST" to 4..4, "T.TEST" to 4..4, "CHITEST" to 2..2, "CHISQ.TEST" to 2..2, "FTEST" to 2..2, "F.TEST" to 2..2, "ZTEST" to 2..3,
+        "Z.TEST" to 2..3,
         "SUBTOTAL" to 2..MANY, "SUMPRODUCT" to 1..MANY,
         "COUNTIF" to 2..2, "COUNTIFS" to 2..MANY, "SUMIF" to 2..3, "SUMIFS" to 3..MANY, "AVERAGEIF" to 2..3, "AVERAGEIFS" to 3..MANY,
         "MAXIFS" to 3..MANY, "MINIFS" to 3..MANY,
@@ -84,23 +93,19 @@ internal object FormulaFunctions {
 
     /** Excel's other functions, to tell them from words that are none. */
     val NOT_SUPPORTED: Set<String> = (
-        "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS NORMDIST NORMINV NORMSDIST NORMSINV " +
-            "NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV STANDARDIZE TDIST TINV TTEST T.DIST T.INV T.TEST CHIDIST CHIINV CHITEST CHISQ.TEST " +
-            "FDIST FINV FTEST F.TEST ZTEST Z.TEST BINOMDIST BINOM.DIST POISSON POISSON.DIST EXPONDIST EXPON.DIST CONFIDENCE CONFIDENCE.NORM " +
-            "CONFIDENCE.T PROB PERMUT PERMUTATIONA COMBIN COMBINA GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 " +
-            "SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH " +
-            "ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB MIDB FINDB SEARCHB DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV " +
-            "DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT " +
-            "DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP " +
-            "ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN STEYX GAMMADIST GAMMAINV BETADIST BETAINV HYPGEOMDIST LOGNORMDIST LOGINV " +
-            "NEGBINOMDIST CRITBINOM WEIBULL FISHER FISHERINV ISO.CEILING CEILING.PRECISE FLOOR.PRECISE ACOT ACOTH COTH SECH CSCH MUNIT PHI " +
-            "GAUSS ERF.PRECISE ERFC.PRECISE GAMMALN.PRECISE BETA.DIST BETA.INV BINOM.DIST.RANGE BINOM.INV CHISQ.DIST CHISQ.DIST.RT " +
-            "CHISQ.INV CHISQ.INV.RT F.DIST F.DIST.RT F.INV F.INV.RT GAMMA.DIST GAMMA.INV HYPGEOM.DIST LOGNORM.DIST LOGNORM.INV " +
-            "NEGBINOM.DIST T.DIST.2T T.DIST.RT T.INV.2T WEIBULL.DIST FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY " +
-            "FORECAST.ETS.STAT IMABS IMARGUMENT IMCONJUGATE IMCOS IMCOSH IMCOT IMCSC IMCSCH IMDIV IMEXP IMLN IMLOG10 IMLOG2 IMPOWER " +
-            "IMPRODUCT IMSEC IMSECH IMSIN IMSINH IMSQRT IMSUB IMSUM IMTAN BESSELI BESSELJ BESSELK BESSELY ACCRINTM AMORDEGRC AMORLINC " +
-            "COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD COUPNUM COUPPCD DOLLARDE DOLLARFR FVSCHEDULE INTRATE ISPMT ODDFPRICE ODDFYIELD ODDLPRICE " +
-            "ODDLYIELD PRICEDISC PRICEMAT RECEIVED TBILLEQ YIELDDISC YIELDMAT DSTDEVP DVARP CUBEKPIMEMBER CUBEMEMBERPROPERTY " +
+        "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS PROB PERMUT PERMUTATIONA COMBIN" +
+            "COMBINA GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE" +
+            "SERIESSUM SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH ASC DBCS PHONETIC BAHTTEXT LENB LEFTB" +
+            "RIGHTB MIDB FINDB SEARCHB DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER" +
+            "CUBESET RTD WEBSERVICE FILTERXML ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC" +
+            "HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP COMPLEX IMREAL IMAGINARY STEYX GAMMADIST" +
+            "GAMMAINV BETADIST BETAINV HYPGEOMDIST LOGNORMDIST LOGINV NEGBINOMDIST WEIBULL FISHER FISHERINV ISO.CEILING CEILING.PRECISE" +
+            "FLOOR.PRECISE ACOT ACOTH COTH SECH CSCH MUNIT PHI GAUSS BETA.DIST BETA.INV BINOM.DIST.RANGE GAMMA.DIST GAMMA.INV HYPGEOM.DIST" +
+            "LOGNORM.DIST LOGNORM.INV NEGBINOM.DIST WEIBULL.DIST FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY" +
+            "FORECAST.ETS.STAT IMABS IMARGUMENT IMCONJUGATE IMCOS IMCOSH IMCOT IMCSC IMCSCH IMDIV IMEXP IMLN IMLOG10 IMLOG2 IMPOWER" +
+            "IMPRODUCT IMSEC IMSECH IMSIN IMSINH IMSQRT IMSUB IMSUM IMTAN BESSELI BESSELJ BESSELK BESSELY ACCRINTM AMORDEGRC AMORLINC" +
+            "COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD COUPNUM COUPPCD DOLLARDE DOLLARFR FVSCHEDULE INTRATE ISPMT ODDFPRICE ODDFYIELD ODDLPRICE" +
+            "ODDLYIELD PRICEDISC PRICEMAT RECEIVED TBILLEQ YIELDDISC YIELDMAT DSTDEVP DVARP CUBEKPIMEMBER CUBEMEMBERPROPERTY" +
             "CUBERANKEDMEMBER CUBESETCOUNT ARRAYTOTEXT VALUETOTEXT EUROCONVERT CALL REGISTER.ID"
         ).split(' ').toHashSet()
 
@@ -332,8 +337,67 @@ internal object FormulaFunctions {
             "RRI" -> if (n(0) <= 0 || n(1) == 0.0) throw Fail(NUM) else Values.power(n(2) / n(1), 1 / n(0)) - 1
             "TBILLPRICE" -> FormulaFinance.billPrice(dates, floor(n(0)), floor(n(1)), n(2))
             "TBILLYIELD" -> FormulaFinance.billYield(dates, floor(n(0)), floor(n(1)), n(2))
+            else -> chance(name)
+        }
+
+        /** The chances of FormulaChances, by their old names and by the new. */
+        private fun chance(name: String): Double = when (name) {
+            "NORMDIST", "NORM.DIST" -> {
+                val z = standard(n(0), n(1), n(2))
+                if (Values.truth(v[3])) FormulaChances.normal(z, false) else FormulaChances.normalDensity(z) / n(2)
+            }
+            "NORMINV", "NORM.INV" -> if (n(2) <= 0) throw Fail(NUM) else n(1) + n(2) * FormulaChances.normalInverse(n(0))
+            "NORMSDIST" -> FormulaChances.normal(n(0), false)
+            "NORM.S.DIST" -> if (Values.truth(v[1])) FormulaChances.normal(n(0), false) else FormulaChances.normalDensity(n(0))
+            "NORMSINV", "NORM.S.INV" -> FormulaChances.normalInverse(n(0))
+            "STANDARDIZE" -> standard(n(0), n(1), n(2))
+            "TDIST" -> if (n(0) < 0 || whole(2) !in 1.0..2.0) throw Fail(NUM) else whole(2) * FormulaChances.student(n(0), degrees(1), true)
+            "T.DIST" -> if (Values.truth(v[2])) FormulaChances.student(n(0), degrees(1), false) else FormulaChances.studentDensity(n(0), degrees(1))
+            "T.DIST.2T" -> if (n(0) < 0) throw Fail(NUM) else 2 * FormulaChances.student(n(0), degrees(1), true)
+            "T.DIST.RT" -> FormulaChances.student(n(0), degrees(1), true)
+            "TINV", "T.INV.2T" -> if (n(0) <= 0 || n(0) > 1) throw Fail(NUM) else -FormulaChances.studentInverse(n(0) / 2, degrees(1)) + 0.0
+            "T.INV" -> FormulaChances.studentInverse(n(0), degrees(1))
+            "CHIDIST", "CHISQ.DIST.RT" -> FormulaChances.chi(positive(0), degrees(1), true)
+            "CHISQ.DIST" -> if (Values.truth(v[2])) FormulaChances.chi(positive(0), degrees(1), false) else FormulaChances.chiDensity(positive(0), degrees(1))
+            "CHIINV", "CHISQ.INV.RT", "CHISQ.INV" -> FormulaChances.chiInverse(n(0), degrees(1), above = name != "CHISQ.INV")
+            "FDIST", "F.DIST.RT" -> FormulaChances.fisher(positive(0), degrees(1), degrees(2), true)
+            "F.DIST" -> if (Values.truth(v[3])) FormulaChances.fisher(positive(0), degrees(1), degrees(2), false) else FormulaChances.fisherDensity(positive(0), degrees(1), degrees(2))
+            "FINV", "F.INV.RT", "F.INV" -> FormulaChances.fisherInverse(n(0), degrees(1), degrees(2), above = name != "F.INV")
+            "BINOMDIST", "BINOM.DIST" -> {
+                val k = whole(0)
+                val of = whole(1)
+                if (k < 0 || k > of || n(2) !in 0.0..1.0) throw Fail(NUM)
+                if (Values.truth(v[3])) FormulaChances.binomialUpTo(k, of, n(2)) else FormulaChances.binomial(k, of, n(2), 1 - n(2))
+            }
+            "CRITBINOM", "BINOM.INV" -> if (whole(0) < 0 || n(1) !in 0.0..1.0 || n(2) !in 0.0..1.0) throw Fail(NUM) else FormulaChances.binomialInverse(whole(0), n(1), n(2))
+            "POISSON", "POISSON.DIST" -> {
+                if (whole(0) < 0 || n(1) < 0) throw Fail(NUM)
+                if (Values.truth(v[2])) FormulaChances.poissonUpTo(whole(0), n(1)) else FormulaChances.poisson(whole(0), n(1))
+            }
+            "EXPONDIST", "EXPON.DIST" -> {
+                if (n(0) < 0 || n(1) <= 0) throw Fail(NUM)
+                if (Values.truth(v[2])) -Math.expm1(-n(0) * n(1)) else n(1) * Math.exp(-n(0) * n(1))
+            }
+            "CONFIDENCE", "CONFIDENCE.NORM", "CONFIDENCE.T" -> {
+                val size = whole(2)
+                if (n(0) <= 0 || n(0) >= 1 || n(1) <= 0 || size < 1) throw Fail(NUM)
+                if (name == "CONFIDENCE.T" && size == 1.0) throw Fail(DIV0)
+                -(if (name == "CONFIDENCE.T") FormulaChances.studentInverse(n(0) / 2, size - 1) else FormulaChances.normalInverse(n(0) / 2)) * n(1) / sqrt(size)
+            }
+            "GAMMA" -> FormulaChances.gamma(n(0))
+            "GAMMALN", "GAMMALN.PRECISE" -> if (n(0) <= 0) throw Fail(NUM) else FormulaChances.lnGamma(n(0))
+            "ERF" -> if (v.size > 1) FormulaChances.errorFunction(n(1), false) - FormulaChances.errorFunction(n(0), false) else FormulaChances.errorFunction(n(0), false)
+            "ERF.PRECISE" -> FormulaChances.errorFunction(n(0), false)
+            "ERFC", "ERFC.PRECISE" -> FormulaChances.errorFunction(n(0), true)
             else -> throw NoValue()
         }
+
+        private fun standard(x: Double, mean: Double, deviation: Double) = if (deviation <= 0) throw Fail(NUM) else (x - mean) / deviation
+
+        private fun positive(i: Int) = n(i).also { if (it < 0) throw Fail(NUM) }
+
+        /** Degrees of freedom. */
+        private fun degrees(i: Int) = whole(i).also { if (it < 1 || it > 1e10) throw Fail(NUM) }
 
         /** The bond that the first arguments tell of, with the payments a year in argument [times] and how days count after it. */
         private fun bond(times: Int) = FormulaFinance.Bond(dates, floor(n(0)), floor(n(1)), n(2), whole(times), truncate(n(times + 1, 0.0)))
@@ -522,6 +586,18 @@ internal object FormulaFunctions {
             "SLOPE" -> pairs(1, 0).slope()
             "INTERCEPT" -> pairs(1, 0).line(0.0)
             "FORECAST", "FORECAST.LINEAR" -> n(0).let { pairs(2, 1).line(it) }
+            "ZTEST", "Z.TEST" -> FormulaChances.zTest(numbers(0..0), n(1), if (args.size > 2) n(2) else null)
+            "FTEST", "F.TEST" -> FormulaChances.fTest(arrays { numbers(0..0) }, arrays { numbers(1..1) })
+            "TTEST", "T.TEST" -> {
+                val tails = truncate(n(2))
+                val type = truncate(n(3))
+                if (tails !in 1.0..2.0 || type !in 1.0..3.0) throw Fail(NUM)
+                if (type == 1.0) FormulaChances.pairedTest(pairs(0, 1).differences, tails) else FormulaChances.tTest(arrays { numbers(0..0) }, arrays { numbers(1..1) }, tails, type)
+            }
+            "CHITEST", "CHISQ.TEST" -> arrays { grid(0) to grid(1) }.let { (a, b) ->
+                if (a.rows != b.rows || a.cols != b.cols) throw Fail(NA)
+                FormulaChances.chiTest(each(0), each(1), a.rows, a.cols)
+            }
             "TREND", "GROWTH" -> arrays { fit(3, curved = name == "GROWTH").along(if (omitted(2)) null else grid(2)) }
             "LINEST", "LOGEST" -> arrays { fit(2, curved = name == "LOGEST").table(more = choice(3)) }
             "SUMPRODUCT" -> arrays {
