@@ -38,7 +38,7 @@ It parses the files and draws them itself, aiming to look the way Word, Excel an
 
 Requirements: Android 7.0 (API 24) or later, and Jetpack Compose.
 
-The library is not published to a Maven repository. Copy the `officeviewer` module into your project, add the entries it uses from `gradle/libs.versions.toml` to your version catalog, then include it:
+The library is not published to a Maven repository. Copy the `officeviewer` module into your project (with `THIRD_PARTY_NOTICES.md` and `licenses/`, which cover a file in it), add the entries it uses from `gradle/libs.versions.toml` to your version catalog, then include it:
 
 ```kotlin
 // settings.gradle.kts

@@ -119,6 +119,19 @@ internal interface LineRoom {
     fun isMovedDown(line: Int): Boolean
 }
 
+/** The lines of a paragraph that goes through text boxes of several widths, the first of them [width] points wide. */
+internal class LinesByBox(width: Float) : LineRoom {
+    private val widths = sortedMapOf(0 to width)
+    val widest: Float get() = widths.values.max()
+
+    /** Lines from [line] on are in a box [width] points wide; returns whether that is new. */
+    fun from(line: Int, width: Float): Boolean = widths.put(line, width) != width
+
+    override fun spans(line: Int, height: Float) = listOf(Span(0f, widths.entries.last { it.key <= line }.value))
+
+    override fun isMovedDown(line: Int) = false
+}
+
 /**
  * The lines of a paragraph [width] points wide with its left edge at [left], that go around objects. Those placed on one
  * page stay as they are when the rest is laid out on the next.

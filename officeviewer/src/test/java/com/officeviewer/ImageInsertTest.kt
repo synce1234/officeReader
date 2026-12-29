@@ -241,6 +241,14 @@ class ImageInsertTest {
     }
 
     @Test
+    fun aPictureInAnOldTextBoxFitsTheBox() {
+        val state = open(docx("""<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="width:100pt;height:100pt"><v:textbox inset="10pt,0,10pt,0"><w:txbxContent><w:p><w:r><w:t>ab</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>"""))
+        val inside = (state.document as WordDocument).blocks.withTextBoxes()[1] as WordParagraph
+        assertNotNull(state.insertWordImage(inside.source!!, 1, png(400, 200)))
+        assertEquals("a|[80x40]|b", shape((state.document as WordDocument).blocks.withTextBoxes()[1] as WordParagraph))
+    }
+
+    @Test
     fun picturesGoAtEitherEndAndInAnEmptyParagraph() {
         val state = open(docx("""<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p/>"""))
         assertNotNull(state.insertWordImage(state.wordId(0), 0, png(8, 8)))

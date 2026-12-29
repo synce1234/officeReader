@@ -1215,7 +1215,6 @@ internal class ChartPainter(private val measurer: TextMeasurer, private val unit
             }
         }
 
-        /** The error bars of series [si]; [along] is where point i is on the other axis. */
         /** Error bars of points. */
         fun DrawScope.drawErrorBars(p: ChartPlot, si: Int, places: Places) {
             val ser = p.series[si]

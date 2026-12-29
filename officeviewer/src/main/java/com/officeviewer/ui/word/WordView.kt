@@ -78,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
 import com.officeviewer.internal.TextSearch
 import com.officeviewer.model.ImageData
@@ -415,11 +416,15 @@ private fun rangeBoxes(op: TextOp, range: IntRange): List<Rect> {
 internal fun findInPages(pages: List<Page>, folded: String): List<WordMatch> {
     val out = ArrayList<WordMatch>()
     pages.forEachIndexed { pi, page ->
+        // Where in [out] a match is, by its place in a paragraph: one from a text box to the next on the page is one match.
+        val known = HashMap<Pair<TextLayoutResult, Int>, Int>()
         for (op in page.ops) {
             if (op !is TextOp) continue
             for (range in TextSearch.findAll(op.layout.layoutInput.text.text, folded)) {
                 val rects = rangeBoxes(op, range)
-                if (rects.isNotEmpty()) out.add(WordMatch(pi, rects))
+                if (rects.isEmpty()) continue
+                val i = known.getOrPut(op.layout to range.first) { out.size }
+                if (i == out.size) out.add(WordMatch(pi, rects)) else out[i] = WordMatch(pi, out[i].rects + rects)
             }
         }
     }

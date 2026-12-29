@@ -23,6 +23,7 @@ import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
+import com.officeviewer.model.WordTextBox
 import com.officeviewer.model.drawings
 import org.w3c.dom.Document
 import org.w3c.dom.Element
@@ -572,7 +573,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     override fun insertImage(id: Int, at: Int, image: NewImage): WordEdit? {
         val p = editable(id) ?: return null
         val images = DocxImages(pkg, main)
-        val (roomW, roomH) = DocxImages.room(p)
+        val (roomW, roomH) = DocxImages.room(p, if (boxOf(p) == null) null else shownBox(document.blocks, id))
         val props = shownParagraph(document.blocks, id)?.props
         val indent = (props?.indentLeftPt ?: 0f).coerceAtLeast(0f) + (props?.indentRightPt ?: 0f).coerceAtLeast(0f)
         val (w, h) = image.fit((roomW - indent).coerceAtLeast(36f), roomH)
@@ -589,6 +590,16 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         when (b) {
             is WordParagraph -> b.takeIf { it.source == id } ?: b.drawings().firstNotNullOfOrNull { d -> d.layers.firstNotNullOfOrNull { shownParagraph(it.blocks, id) } }
             is WordTable -> b.rows.firstNotNullOfOrNull { r -> r.cells.firstNotNullOfOrNull { shownParagraph(it.blocks, id) } }
+        }
+    }
+
+    /** The text box that paragraph [id] is in, the innermost if it is in several. */
+    private fun shownBox(blocks: List<WordBlock>, id: Int): WordTextBox? = blocks.firstNotNullOfOrNull { b ->
+        when (b) {
+            is WordParagraph -> b.drawings().firstNotNullOfOrNull { d ->
+                d.layers.firstNotNullOfOrNull { l -> shownBox(l.blocks, id) ?: l.box?.takeIf { shownParagraph(l.blocks, id) != null } }
+            }
+            is WordTable -> b.rows.firstNotNullOfOrNull { r -> r.cells.firstNotNullOfOrNull { shownBox(it.blocks, id) } }
         }
     }
 

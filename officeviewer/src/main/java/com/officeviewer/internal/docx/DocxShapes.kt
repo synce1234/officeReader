@@ -545,9 +545,8 @@ internal class VmlShapes(private val kind: (String) -> XElement?, private val im
     companion object {
         private const val EMU = DocxShapes.EMU
 
-        /** The types of shapes that are a picture, and of those that have a path of their own. */
+        /** The types of shapes that are a picture. */
         private const val PICTURE = 75
-        private const val OWN = 0
 
         /** Shapes that go through points, which say where they are. */
         private val OPEN = setOf("polyline", "curve")

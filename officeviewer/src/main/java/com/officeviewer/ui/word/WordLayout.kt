@@ -800,12 +800,26 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
     }
 
     /** What is in each box of [chain]. The last has all that is left, as any box has. */
-    private fun through(chain: WordChain): List<Stack> = chains.getOrPut(chain) {
+    private fun through(chain: WordChain): List<Stack> {
+        fun fill(): List<Stack> {
+            val split = IdentityHashMap<WordParagraph, LinesByBox>()
+            val stacks = fill(chain, split)
+            // Paragraphs that go on in a box of another width are laid out in one piece, for searching and copying.
+            return if (split.isEmpty()) stacks else fill(chain, split)
+        }
+        // Page numbers may be others on the next page.
+        return if (hasFields(chain.blocks)) fill() else chains.getOrPut(chain) { fill() }
+    }
+
+    /** Fills the boxes of [chain]. How wide the lines are of paragraphs in boxes of several widths is in [split], or added to it. */
+    private fun fill(chain: WordChain, split: MutableMap<WordParagraph, LinesByBox>): List<Stack> {
         val blocks = ArrayDeque(chain.blocks)
+        // One layout for all boxes a paragraph is in.
+        val laid = IdentityHashMap<WordParagraph, Para>()
         // How many lines or rows of the first block are in boxes before, that were [before] wide.
         var done = 0
         var before = 0f
-        chain.boxes.mapIndexed { i, box ->
+        return chain.boxes.mapIndexed { i, box ->
             val width = (box.widthPt - box.insetLeftPt - box.insetRightPt).coerceAtLeast(12f)
             val bottom = if (i == chain.boxes.lastIndex) Float.MAX_VALUE else box.heightPt - box.insetTopPt - box.insetBottomPt + 0.01f
             val out = ArrayList<PageOp>()
@@ -814,15 +828,14 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             var yy = 0f
             val first = blocks.firstOrNull()
             if (done > 0 && before != width && first is WordParagraph) {
-                blocks[0] = first.from(measure(first, before).start(done))
-                done = 0
+                if (split.getOrPut(first) { LinesByBox(before) }.from(done, width)) laid.remove(first)
             }
             before = width
             while (blocks.isNotEmpty()) {
                 val b = blocks[0]
                 val from = done
                 if (b is WordParagraph) {
-                    val m = measure(b, width)
+                    val m = split[b]?.let { laid.getOrPut(b) { measurer.wrap(b, it.widest, doc.defaultTabPt, pageNumber, numPages, it) } } ?: measure(b, width)
                     if (from == 0 && (i == 0 || out.isNotEmpty())) yy += b.props.spaceBeforePt
                     var to = from
                     while (to < m.lineCount && yy + m.lineBottom(to) - m.lineTop(from) <= bottom) to++
@@ -1346,9 +1359,6 @@ internal abstract class Para(
     abstract fun lineTop(i: Int): Float
     abstract fun lineBottom(i: Int): Float
 
-    /** The place in the text where line [line] starts. */
-    abstract fun start(line: Int): Int
-
     /** Lines [fromLine] until [toLine], with the first of them at ([x], [y]). */
     abstract fun op(x: Float, y: Float, fromLine: Int, toLine: Int): PageOp
 
@@ -1362,26 +1372,6 @@ internal abstract class Para(
     /** Footnotes referred to from lines [from] until [to]. */
     fun notesIn(from: Int, to: Int): List<Int> =
         if (notes.isEmpty()) emptyList() else notes.filter { it.first in from until to }.map { it.second }
-}
-
-/** What is left of this paragraph from character [offset] of its text as it is laid out; it goes on without its label. */
-internal fun WordParagraph.from(offset: Int): WordParagraph {
-    var skip = offset - if (listLabelRun?.hidden == true) 0 else listLabel.orEmpty().length
-    val rest = ArrayList<WordInline>()
-    for (i in inlines) {
-        val length = when (i) {
-            is WordInline.Text -> if (i.props.hidden) 0 else i.text.length
-            is WordInline.NoteRef -> i.text.length
-            is WordInline.Floating -> 0
-            else -> 1
-        }
-        when {
-            skip <= 0 -> rest.add(i)
-            i is WordInline.Text && skip < length -> rest.add(WordInline.Text(i.text.substring(skip), i.props))
-        }
-        skip -= length
-    }
-    return WordParagraph(rest, props.copy(firstLinePt = 0f, spaceBeforePt = 0f), source = source)
 }
 
 /** Breaks a paragraph into lines [width] points wide; page fields show [pageNumber] and [numPages]. */
@@ -1429,7 +1419,6 @@ internal class TextParagraphMeasurer(private val measurer: TextMeasurer) : Parag
 
         override fun lineTop(i: Int) = layout.getLineTop(shown?.get(i) ?: i) / U + (raised[i] ?: 0f)
         override fun lineBottom(i: Int) = layout.getLineBottom(shown?.get(i) ?: i) / U
-        override fun start(line: Int) = layout.getLineStart(shown?.get(line) ?: line)
         override fun op(x: Float, y: Float, fromLine: Int, toLine: Int): TextOp {
             val rects = layout.placeholderRects
             fun spare(above: Int) = if (shown == null || above !in 1 until lineCount) 0f else (lineTop(above) - lineBottom(above - 1)) / 2

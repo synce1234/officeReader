@@ -72,7 +72,6 @@ class WordRelayoutTest {
             override val lineCount = count
             override fun lineTop(i: Int) = i * 12f
             override fun lineBottom(i: Int) = (i + 1) * 12f
-            override fun start(line: Int) = line * perLine
             override fun op(x: Float, y: Float, fromLine: Int, toLine: Int) =
                 RectOp(x, y, fromLine.toFloat(), toLine.toFloat(), shown.hashCode() + if (room == null) 0 else rows.subList(fromLine, toLine).hashCode())
         }
@@ -208,8 +207,11 @@ class WordRelayoutTest {
         assertEquals(listOf(55f, 55f, 55f), same.map { it.single().y })
         // In a narrower box what is left is broken into lines anew: 32 of 40 characters, 2 on a line.
         val narrow = inside(linked(listOf(para(1, "x".repeat(40), props = plain)), 200f to 40f, 110f to 60f))
-        assertEquals(listOf("x".repeat(40), "x".repeat(32)).map { it.hashCode() }, narrow.map { it.single().color })
-        assertEquals(0f to 17f, narrow[1].single().let { it.w to it.h })
+        assertEquals(listOf(0f to 2f, 2f to 19f), narrow.map { it.single().let { o -> o.w to o.h } })
+        // The number of the page a box is on, also where all pages have the same boxes.
+        val field = WordParagraph(listOf(WordInline.Field(FieldType.PAGE, RunProps())), plain)
+        val pages = WordLayoutEngine(measurer).layout(doc(listOf(para(1, "a"), para(2, "b", props = ParagraphProps(pageBreakBefore = true))), header = linked(listOf(field), 200f to 60f, 200f to 60f)))
+        assertEquals(listOf("[1]", "[2]"), pages.map { p -> listOf("[1]", "[2]").single { n -> p.ops.any { it is RectOp && it.color == n.hashCode() } } })
         // A single line is not left behind, and rows of tables stay whole.
         val few = inside(linked(listOf(para(1, "x".repeat(8), props = plain), para(2, "y".repeat(8), props = plain)), 200f to 60f, 200f to 60f))
         assertEquals(listOf(listOf("x".repeat(8)), listOf("y".repeat(8))).map { l -> l.map { it.hashCode() } }, few.map { ops -> ops.map { it.color } })

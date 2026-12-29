@@ -526,9 +526,7 @@ internal class WordEditor(private val edit: OfficeEditState) {
                     (n == text.length || offset == shown.length || same(text[n], shown[offset]))
                 ) return n
             }
-            // The rest of a paragraph that starts in another text box.
-            val before = text.length - shown.length
-            return if (before > 0 && shown.indices.all { same(text[before + it], shown[it]) }) before + offset else null
+            return null
         }
 
         /** [shown] and [offset] in it without what is not in the paragraph's text; see [GONE]. */

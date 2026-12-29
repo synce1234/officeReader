@@ -5,6 +5,7 @@ import com.officeviewer.internal.docx.DocxTextPatcher.W_NS
 import com.officeviewer.internal.edit.NewImage
 import com.officeviewer.internal.edit.OpcMedia
 import com.officeviewer.internal.edit.XmlDom
+import com.officeviewer.model.WordTextBox
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import kotlin.math.abs
@@ -80,16 +81,16 @@ internal class DocxImages(pkg: OpcPackage, main: String) : DocxParts(pkg, main) 
             return XmlDom.parse(xml.toByteArray()).documentElement
         }
 
-        /** The width and height, in points, that a picture in [p] has room for: its cell's or column's, on its section's page. */
-        fun room(p: Element): Pair<Float, Float> {
+        /** The width and height, in points, that a picture in [p] has room for: its cell's, that of the text box [box] it is in, or its column's on its section's page. */
+        fun room(p: Element, box: WordTextBox?): Pair<Float, Float> {
             var cell: Float? = null
-            var box: Pair<Float, Float>? = null
+            var inBox = false
             var top: Element = p
             while (true) {
                 val parent = top.parentNode as? Element ?: break
                 if (XmlDom.localNameOf(parent) == "body") break
-                if (cell == null && box == null && XmlDom.localNameOf(parent) == "tc") cell = cellWidth(parent)
-                if (box == null && XmlDom.localNameOf(parent) == DocxShapes.TEXT) box = boxSize(parent)
+                if (cell == null && !inBox && XmlDom.localNameOf(parent) == "tc") cell = cellWidth(parent)
+                if (XmlDom.localNameOf(parent) == DocxShapes.TEXT) inBox = true
                 top = parent
             }
             // A section's page is told of at its end: by its last paragraph, or for the last one by the body.
@@ -105,21 +106,10 @@ internal class DocxImages(pkg: OpcPackage, main: String) : DocxParts(pkg, main) 
             val columns = twips("cols", "num", 1).coerceAtLeast(1)
             width = (width - (columns - 1) * twips("cols", "space", 720)) / columns
             val height = twips("pgSz", "h", 15840) - abs(twips("pgMar", "top", 1440)) - abs(twips("pgMar", "bottom", 1440))
-            val w = box?.first ?: (width / 20f)
-            val h = box?.second ?: (height / 20f)
+            val w = box?.let { it.widthPt - it.insetLeftPt - it.insetRightPt } ?: (width / 20f)
+            val h = box?.let { it.heightPt - it.insetTopPt - it.insetBottomPt } ?: (height / 20f)
             // Leaves the line that holds the picture some room for its spacing.
             return minOf(w, cell ?: w).coerceAtLeast(36f) to (h * 0.9f).coerceAtLeast(36f)
-        }
-
-        /** The room in the text box with [content], in points, if it is a shape that says how large it is. */
-        private fun boxSize(content: Element): Pair<Float, Float>? {
-            val shape = content.parentNode?.parentNode as? Element ?: return null
-            val size = XmlDom.firstChild(shape, "spPr")?.let { XmlDom.firstChild(it, "xfrm") }?.let { XmlDom.firstChild(it, "ext") } ?: return null
-            val body = XmlDom.firstChild(shape, "bodyPr")
-            fun inset(name: String, usual: Float) = body?.getAttribute(name)?.toFloatOrNull() ?: usual
-            val w = (size.getAttribute("cx").toFloatOrNull() ?: return null) - inset("lIns", 91440f) - inset("rIns", 91440f)
-            val h = (size.getAttribute("cy").toFloatOrNull() ?: return null) - inset("tIns", 45720f) - inset("bIns", 45720f)
-            return w / 12700f to h / 12700f
         }
 
         private fun cellWidth(tc: Element): Float? {
