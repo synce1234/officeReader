@@ -3,6 +3,8 @@ package com.officeviewer
 import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.docx.DocxEditSession
 import com.officeviewer.internal.docx.DocxParser
+import com.officeviewer.internal.edit.WordFormat
+import com.officeviewer.internal.edit.WordTableEdit
 import com.officeviewer.model.Fill
 import com.officeviewer.model.GeomPath
 import com.officeviewer.model.HAlign
@@ -321,6 +323,126 @@ class DocxShapeTest {
         assertTrue(texts(own.blocks).containsAll(listOf("Một", "Hai")))
     }
 
+    private fun mc(choice: String, fallback: String) = """<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps">$choice</mc:Choice><mc:Fallback>$fallback</mc:Fallback></mc:AlternateContent>"""
+
+    /** A paragraph with [text] and a box with [inside], as Word saves it: a shape, and one of VML for older versions. */
+    private fun boxed(text: String, inside: String, old: String = inside): String {
+        val drawing = holding("", 200, 80, shape(0, 0, 200, 80, "ellipse", text = textBox(inside))).substringAfter("</w:r><w:r>").substringBeforeLast("</w:r>")
+        val vml = """<w:pict><v:oval id="o1" style="position:absolute;width:200pt;height:80pt" fillcolor="#abcdef"><v:textbox><w:txbxContent>$old</w:txbxContent></v:textbox></v:oval></w:pict>"""
+        return "<w:p><w:r><w:t>$text</w:t></w:r><w:r>${mc(drawing, vml)}</w:r></w:p>"
+    }
+
+    private inner class Editing(body: String) {
+        val file = docx(body)
+        val state = OfficeEditState(enabled = true, commentAuthor = "Lan").apply {
+            val baseline = File.createTempFile("base_", ".docx", tmp.root)
+            file.copyTo(baseline, overwrite = true)
+            attach(DocxEditSession(baseline), file = file, uri = null, fileName = file.name, overwriteAllowed = true, appCacheDir = tmp.root)
+        }
+        val doc get() = state.document as WordDocument
+        fun texts() = texts(doc.blocks)
+
+        private fun all(blocks: List<WordBlock>): List<WordParagraph> = blocks.withTextBoxes().flatMap { b ->
+            when (b) {
+                is WordParagraph -> listOf(b)
+                is WordTable -> b.rows.flatMap { r -> r.cells.flatMap { all(it.blocks) } }
+            }
+        }
+
+        fun find(text: String) = all(doc.blocks).first { it.plain() == text }
+        fun id(text: String) = find(text).source!!
+
+        fun saved(): String {
+            val out = File.createTempFile("out_", ".docx", tmp.root)
+            assertEquals(SaveResult.Saved, runBlocking { state.saveTo(out, tmp.root) })
+            assertEquals("as it was shown", texts(), texts(open(out).blocks))
+            return ZipFile(out).use { z -> z.getInputStream(z.getEntry("word/document.xml")).readBytes().decodeToString() }
+        }
+
+        /** What the texts of the boxes in the saved file say, in both versions. */
+        fun boxes(): List<List<String>> = Regex("<w:txbxContent>(.*?)</w:txbxContent>").findAll(saved()).map { m ->
+            Regex("<w:p[ >].*?</w:p>").findAll(m.groupValues[1]).map { p -> Regex("<w:t(?: [^>]*)?>(.*?)</w:t>").findAll(p.value).joinToString("") { it.groupValues[1] } }.toList()
+        }.toList()
+    }
+
+    @Test
+    fun editsTextInABoxInBothItsVersions() {
+        val e = Editing(boxed("Ngoài", p("Một") + p("Hai")) + p("Sau"))
+        val before = e.doc.floating().single().drawing!!.layers.single().shapes
+        assertNotNull(e.state.setParagraphText(e.id("Một"), "Một\nrưỡi".replace("\n", " ")))
+        assertEquals(listOf("Ngoài", "Một rưỡi", "Hai", "Sau"), e.texts())
+        assertTrue("the shape is not read again", before === e.doc.floating().single().drawing!!.layers.single().shapes)
+        assertEquals(listOf("Một rưỡi", "Hai").let { listOf(it, it) }, e.boxes())
+        assertTrue(e.saved().let { "prst=\"ellipse\"" in it && "fillcolor=\"#abcdef\"" in it })
+
+        assertNotNull(e.state.mergeWithPrevious(e.id("Hai")))
+        assertEquals(listOf("Một rưỡiHai").let { listOf(it, it) }, e.boxes())
+        assertNull("the first of a box has none before it", e.state.mergeWithPrevious(e.id("Một rưỡiHai")))
+        assertNotNull(e.state.formatText(e.id("Một rưỡiHai"), 0, 3, WordFormat(bold = true)))
+        assertEquals(2, Regex("<w:b/>").findAll(e.saved()).count())
+        repeat(3) { assertTrue(e.state.undo()) }
+        assertEquals(listOf("Một", "Hai").let { listOf(it, it) }, e.boxes())
+        repeat(3) { assertTrue(e.state.redo()) }
+        assertEquals(listOf("Một rưỡiHai").let { listOf(it, it) }, e.boxes())
+        assertEquals(2, Regex("<w:b/>").findAll(e.saved()).count())
+    }
+
+    @Test
+    fun editingAroundABoxKeepsItsParagraphs() {
+        val e = Editing(boxed("Ngoài", p("Một") + p("Hai")) + p("Sau"))
+        val one = e.id("Một")
+        assertNotNull(e.state.setParagraphText(e.id("Ngoài"), "Bên ngoài\uFFFC"))
+        assertEquals(one, e.id("Một"))
+        assertNotNull(e.state.setParagraphText(one, "Mới"))
+        repeat(2) { assertTrue(e.state.undo()) }
+        assertEquals(listOf("Ngoài", "Một", "Hai", "Sau"), e.texts())
+        assertNotNull(e.state.setParagraphText(one, "Khác"))
+        assertEquals(listOf("Ngoài", "Khác", "Hai", "Sau"), e.texts())
+        assertEquals(listOf("Khác", "Hai").let { listOf(it, it) }, e.boxes())
+    }
+
+    @Test
+    fun editsTablesInBoxesAndBoxesOfOldFiles() {
+        val table = """<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc>${p("Ô")}</w:tc></w:tr></w:tbl>"""
+        val e = Editing(boxed("Ngoài", table + p("Cuối")))
+        assertNotNull(e.state.setParagraphText(e.id("Ô"), "Ô mới"))
+        assertNotNull(e.state.editWordTable(e.id("Ô mới"), WordTableEdit.ROW_BELOW))
+        assertEquals(listOf("Ngoài", "Ô mới", "", "Cuối"), e.texts())
+        assertEquals("both versions have the new row", 4, Regex("<w:tr[ >]").findAll(e.saved()).count())
+        assertEquals(e.boxes()[0], e.boxes()[1])
+
+        val old = Editing("""<w:p><w:r><w:pict><v:rect style="width:100pt;height:50pt"><v:textbox><w:txbxContent>${p("Cũ")}</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>""")
+        assertNotNull(old.state.setParagraphText(old.id("Cũ"), "Vẫn cũ"))
+        assertEquals(listOf(listOf("Vẫn cũ")), old.boxes())
+    }
+
+    @Test
+    fun boxesWhoseVersionsDifferAndLockedOnesAreOnlyShown() {
+        val differ = Editing("<w:p><w:r>${mc(holding("", 200, 80, shape(0, 0, 200, 80, "rect", text = textBox(p("Một")))).substringAfter("</w:r><w:r>").substringBeforeLast("</w:r>"), """<w:pict><v:rect style="width:9pt;height:9pt"><v:textbox><w:txbxContent>${p("Một")}</w:txbxContent></v:textbox></v:rect><v:rect style="width:9pt;height:9pt"><v:textbox><w:txbxContent>${p("Hai")}</w:txbxContent></v:textbox></v:rect></w:pict>""")}</w:r></w:p>")
+        assertNull(differ.find("Một").source)
+        val locked = Editing("""<w:p><w:sdt><w:sdtPr><w:lock w:val="sdtContentLocked"/></w:sdtPr><w:sdtContent>${boxed("x", p("Khoá")).removePrefix("<w:p>").removeSuffix("</w:p>")}</w:sdtContent></w:sdt></w:p>""")
+        assertNull(locked.find("Khoá").source)
+    }
+
+    @Test
+    fun tracksChangesInABox() {
+        val e = Editing(boxed("Ngoài", p("Một") + p("Hai")))
+        e.state.trackChanges = true
+        assertNotNull(e.state.setParagraphText(e.id("Một"), "Một rưỡi"))
+        assertNotNull(e.state.setParagraphText(e.id("Ngoài"), "Bên ngoài\uFFFC"))
+        assertEquals("each version has the same changes", 2, Regex("rưỡi</w:t></w:r></w:ins>").findAll(e.saved()).count())
+        val made = e.doc.changes
+        assertTrue(made.any { it.paragraph == e.doc.blocks.withTextBoxes().filterIsInstance<WordParagraph>()[1].source })
+        assertTrue(e.state.resolveChanges(made, accept = false))
+        assertEquals(emptyList<Any>(), e.doc.changes)
+        assertEquals(listOf("Ngoài", "Một", "Hai"), e.texts())
+        assertEquals(listOf("Một", "Hai").let { listOf(it, it) }, e.boxes())
+        assertTrue(e.state.undo())
+        assertEquals(made.size, e.doc.changes.size)
+        // Word has no comments in text boxes.
+        assertNull(e.state.addWordComment(e.doc.blocks.withTextBoxes().filterIsInstance<WordParagraph>()[2].source!!, 0, 2, "Xem lại"))
+    }
+
     /** The first WordArt of [doc]: its box and what it says, in what look. */
     private fun art(doc: WordDocument): Triple<WordTextBox, List<String>, RunProps> {
         val layer = (doc.blocks[0] as WordParagraph).drawings().single().layers.single { it.box?.art != null }
@@ -399,7 +521,6 @@ class DocxShapeTest {
         fun doc() = state.document as WordDocument
         fun id(text: String) = doc().blocks.filterIsInstance<WordParagraph>().first { it.plain() == text }.source!!
         val before = doc().floating().single().drawing!!.layers.single().shapes
-        assertTrue("text in a box is only shown", doc().floating().single().drawing!!.layers.single().blocks.all { (it as WordParagraph).source == null })
         assertNotNull(state.setParagraphText(id("Ngoài hộp"), "Bên ngoài"))
         assertEquals(listOf("Bên ngoài", "Trong hộp", "Dòng hai", "Sau"), texts(doc().blocks))
         assertTrue("the shape is not read again", before === doc().floating().single().drawing!!.layers.single().shapes)

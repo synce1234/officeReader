@@ -18,6 +18,7 @@ import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
+import com.officeviewer.model.withTextBoxes
 import com.officeviewer.model.Workbook
 import com.officeviewer.model.source
 import com.officeviewer.ui.OfficeEditState
@@ -225,6 +226,18 @@ class ImageInsertTest {
         assertSameParts(file, save(state, "docx"))
         state.redo()
         assertEquals(listOf("Trước |[75x30]|sau"), shapes(readDocx(save(state, "docx"))))
+    }
+
+    @Test
+    fun aPictureInATextBoxFitsTheBox() {
+        val a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+        val wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+        val wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+        val shape = """<wps:wsp xmlns:wps="$wps"><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>ab</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr lIns="127000" rIns="127000"/></wps:wsp>"""
+        val state = open(docx("""<w:p><w:r><w:drawing><wp:inline xmlns:wp="$wp"><wp:extent cx="1270000" cy="1270000"/><wp:docPr id="1" name="x"/><a:graphic xmlns:a="$a"><a:graphicData uri="$wps">$shape</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"""))
+        val inside = (state.document as WordDocument).blocks.withTextBoxes()[1] as WordParagraph
+        assertNotNull(state.insertWordImage(inside.source!!, 1, png(400, 200)))
+        assertEquals("80 points between the insets", "a|[80x40]|b", shape(readDocx(save(state, "docx")).blocks.withTextBoxes()[1] as WordParagraph))
     }
 
     @Test

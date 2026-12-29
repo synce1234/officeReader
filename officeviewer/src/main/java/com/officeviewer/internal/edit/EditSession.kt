@@ -349,6 +349,9 @@ internal interface WordEditSession : EditSession {
     /** Whether a paragraph is in a table's cell. */
     fun inTable(id: Int): Boolean
 
+    /** Whether paragraph [id] is in a text box. */
+    fun inTextBox(id: Int): Boolean
+
     /**
      * Changes the rows or columns of the table a paragraph is in, at that paragraph's cell; null when that
      * cannot be done, such as deleting a locked content control.

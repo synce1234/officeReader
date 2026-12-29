@@ -411,6 +411,7 @@ class DocxTextEditTest {
         assertEquals(3, WordEditor.caretIn("Mở thêm", "•\uFFFCMở thêm", 5))
         assertEquals(7, WordEditor.caretIn("Mở thêm", "•\uFFFCMở thêm", 9))
         assertEquals(2, WordEditor.caretIn("a\tb", "A\uFFFCB", 2))
+        assertEquals("a part of it in the next of linked boxes", 10, WordEditor.caretIn("Khi hộp này đầy", "này đầy", 2))
         assertNull(WordEditor.caretIn("Xem \uFFFC nhé", "Xem Hình 12 nhé", 15))
     }
 }

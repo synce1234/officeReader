@@ -560,7 +560,11 @@ internal class DocxParser(
         private val noteMark: String? = null,
         private val noteBack: String? = null,
         private val trackComments: Boolean = false,
+        private val trackChanges: Boolean = trackComments,
     ) {
+        /** Reads a text box here: Word has changes in those of the body, but no comments. */
+        private fun inBox() = Reader(part, trackChanges = trackChanges)
+
         private val fieldStack = ArrayList<FieldState>()
         private var pendingBreak = false
         /** The paragraph being read, as an editing session names it. */
@@ -569,7 +573,7 @@ internal class DocxParser(
         private fun change(e: XElement, lineEnd: Boolean = false): WordChange {
             val kind = if (e.name in DocxRevisions.INSERTED) ChangeKind.INSERTED else ChangeKind.DELETED
             val text = if (lineEnd) "" else textIn(e.children, withDeleted = kind == ChangeKind.DELETED)
-            return made(e, kind, text, lineEnd).also { if (trackComments && e !in folded) changes.add(it) }
+            return made(e, kind, text, lineEnd).also { if (trackChanges && e !in folded) changes.add(it) }
         }
 
         private fun made(e: XElement, kind: ChangeKind, text: String, lineEnd: Boolean = false, formats: List<FormatDetail> = emptyList()) = WordChange(
@@ -600,13 +604,13 @@ internal class DocxParser(
             private val at = changes.size
 
             init {
-                if (trackComments) changes.add(change)
+                if (trackChanges) changes.add(change)
                 formattings.add(this)
             }
 
             fun joins(other: WordChange) = change.author == other.author && change.date == other.date && change.formats == other.formats
 
-            fun finished(): WordChange = change.copy(text = text.toString(), more = more).also { if (trackComments) changes[at] = it }
+            fun finished(): WordChange = change.copy(text = text.toString(), more = more).also { if (trackChanges) changes[at] = it }
         }
 
         /** The formatting changes of the paragraph being read, and the one that goes on if the next run has it too. */
@@ -1147,7 +1151,7 @@ internal class DocxParser(
             val texts = DocxShapes.texts(e)
             val key = StringBuilder(part).append("#shapes#").append(size).also { e.describe(it, DocxShapes.TEXT) }.toString()
             val layers = drawingCache.getOrPut(key) { runCatching { DocxShapes.layers(read()) }.getOrDefault(emptyList()) } as List<DocxShapes.Layer>
-            fun blocks(i: Int) = Reader(part).blocks(texts[i].children, null)
+            fun blocks(i: Int) = inBox().blocks(texts[i].children, null)
             val shown = layers.mapNotNullTo(HashSet()) { it.text }
             for (i in texts.indices) if (i !in shown) extra.addAll(blocks(i))
             if (layers.isEmpty()) return null
@@ -1233,7 +1237,7 @@ internal class DocxParser(
                 )
             }
             // What is not a shape, such as a control, may have text too.
-            for (other in e.children) if (other.name !in VmlShapes.SHAPES) DocxShapes.texts(other).forEach { extra.addAll(Reader(part).blocks(it.children, null)) }
+            for (other in e.children) if (other.name !in VmlShapes.SHAPES) DocxShapes.texts(other).forEach { extra.addAll(inBox().blocks(it.children, null)) }
         }
 
         private fun vmlWrap(shape: XElement, style: Map<String, String>): TextWrap? {
@@ -1287,7 +1291,7 @@ internal class DocxParser(
 
             /** Lists the changes that start with [e]. */
             fun reach(e: XElement) {
-                if (trackComments) listed[e]?.let { changes.addAll(it) }
+                if (trackChanges) listed[e]?.let { changes.addAll(it) }
             }
 
             private fun sameHand(a: XElement, b: XElement) = a.attr("author") == b.attr("author") && a.attr("date") == b.attr("date")

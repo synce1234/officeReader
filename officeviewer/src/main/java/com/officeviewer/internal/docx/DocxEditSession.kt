@@ -23,6 +23,7 @@ import com.officeviewer.model.WordChange
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
+import com.officeviewer.model.drawings
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -41,8 +42,9 @@ import java.util.Locale
  * bytes laid over the package. On save only the parts that changed are written; every other part, and
  * every paragraph not edited, stays as it was.
  *
- * Paragraphs of the body, its tables and its unlocked content controls can be edited; headers, notes,
- * text boxes and the inside of fields that span paragraphs (a table of contents) cannot.
+ * Paragraphs of the body, its tables, text boxes and unlocked content controls can be edited; headers,
+ * notes and the inside of fields that span paragraphs (a table of contents) cannot. Word saves a text box
+ * in two versions, one for older programs: what is done to the text of the one read is done to the other.
  */
 internal class DocxEditSession(private val workingFile: File) : WordEditSession {
 
@@ -66,9 +68,15 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     private val inField = HashSet<Int>()
 
     /** What the reader is given for a paragraph, kept as long as the paragraph is not changed. */
-    private class Converted(val xml: XElement, val fieldBegins: Int, val fieldEnds: Int)
+    private class Converted(val xml: XElement, val fieldBegins: Int, val fieldEnds: Int) {
+        /** Paragraphs in its text boxes that a field runs through. */
+        val inField = ArrayList<Int>()
+    }
 
     private val converted = IdentityHashMap<Element, Converted>()
+
+    /** The element each part of what was converted last stands for. */
+    private val origin = IdentityHashMap<XElement, Element>()
 
     /** Names the DOM's present state; 0 is the file as it was opened. */
     private var state = 0
@@ -302,23 +310,24 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
             chosen.add(e)
             holders.add(p)
         }
-        // What is in the cells first: that leaves the tables around it in place.
-        val inText = if (chosen.isEmpty()) null else resolveText(chosen, holders, accept)
-        val inTables = if (ofTables.isEmpty()) null else resolveTables(ofTables, accept)
-        if (inText == null || inTables == null) return inText ?: inTables
+        // What is in text boxes first, and in the cells before their tables: that leaves what is around it in place.
+        fun depth(e: Node) = generateSequence(e.parentNode) { it.parentNode }.count { it is Element && XmlDom.localNameOf(it) == DocxShapes.TEXT }
+        fun at(depth: Int, all: Set<Element>) = java.util.Collections.newSetFromMap(IdentityHashMap<Element, Boolean>()).apply { all.filterTo(this) { depth(it) == depth } }
+        val edits = (chosen + ofTables).map { depth(it) }.distinct().sortedDescending().flatMap { d ->
+            val text = at(d, chosen)
+            val tables = at(d, ofTables)
+            listOfNotNull(
+                if (text.isEmpty()) null else resolveText(text, at(d, holders), accept),
+                if (tables.isEmpty()) null else resolveTables(tables, accept),
+            )
+        }
+        if (edits.size < 2) return edits.firstOrNull()
         return WordEdit(
             object : EditCommand {
-                override fun undo() {
-                    inTables.command.undo()
-                    inText.command.undo()
-                }
-
-                override fun redo() {
-                    inText.command.redo()
-                    inTables.command.redo()
-                }
+                override fun undo() = edits.asReversed().forEach { it.command.undo() }
+                override fun redo() = edits.forEach { it.command.redo() }
             },
-            (inText.paragraphs + inTables.paragraphs).filter { it in current }.distinct(),
+            edits.flatMap { it.paragraphs }.filter { it in current }.distinct(),
         )
     }
 
@@ -491,6 +500,9 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     override fun inTable(id: Int): Boolean = editable(id)?.let { cellOf(it) } != null
 
     @Synchronized
+    override fun inTextBox(id: Int): Boolean = editable(id)?.let { boxOf(it) } != null
+
+    @Synchronized
     override fun editTable(id: Int, how: WordTableEdit): WordEdit? {
         val p = editable(id) ?: return null
         val cell = cellOf(p) ?: return null
@@ -575,7 +587,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
 
     private fun shownParagraph(blocks: List<WordBlock>, id: Int): WordParagraph? = blocks.firstNotNullOfOrNull { b ->
         when (b) {
-            is WordParagraph -> b.takeIf { it.source == id }
+            is WordParagraph -> b.takeIf { it.source == id } ?: b.drawings().firstNotNullOfOrNull { d -> d.layers.firstNotNullOfOrNull { shownParagraph(it.blocks, id) } }
             is WordTable -> b.rows.firstNotNullOfOrNull { r -> r.cells.firstNotNullOfOrNull { shownParagraph(it.blocks, id) } }
         }
     }
@@ -585,7 +597,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     @Synchronized
     override fun addComment(id: Int, from: Int, to: Int, text: String, author: String): WordEdit? {
         val p = editable(id) ?: return null
-        if (text.isBlank()) return null
+        if (text.isBlank() || boxOf(p) != null) return null
         val comments = DocxComments(pkg, main)
         val new = newAnnotationId(comments.ids())
         val now = DocxRangePatcher.comment(p, from, to, new, comments.style("annotation reference")) ?: return null
@@ -654,6 +666,9 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     private inner class Swap(val old: List<Node>, val new: List<Node>) {
         private val parent: Node = old[0].parentNode
 
+        /** The text box it is in, if any. */
+        val box: Element? get() = if (parent is Element && XmlDom.localNameOf(parent) == DocxShapes.TEXT) parent else boxOf(parent)
+
         // Undo and redo run in order, so the tree around is then as it was, and this node still follows.
         private var anchor: Node? = null
 
@@ -665,6 +680,8 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         fun revert() = put(new, old)
 
         private fun put(out: List<Node>, into: List<Node>) {
+            // A paragraph is read with the text boxes in it.
+            for (e in generateSequence(parent) { it.parentNode }) if (e is Element) converted.remove(e)
             for (n in out) {
                 parent.removeChild(n)
                 if (n is Element) for (e in descendants(n)) idOf[e]?.let { current.remove(it) }
@@ -702,12 +719,16 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
             document = read()
             if (swaps.isNotEmpty()) lastTouched = touched.firstNotNullOfOrNull { idOf[it] } ?: otherwise
         }
+        for (s in swaps) keepBoxIds(s.old, s.new)
+        var others: List<Swap>? = null
         fun forward() {
             swaps.forEach { it.apply() }
+            others?.forEach { it.apply() } ?: run { others = swaps.flatMap { updateOther(it) } }
             show(newParts, to, swaps.flatMap { it.new }, null)
             if (lastTouched == null) lastTouched = shown.firstNotNullOfOrNull { idOf[it] }
         }
         fun back() {
+            others.orEmpty().asReversed().forEach { it.revert() }
             swaps.asReversed().forEach { it.revert() }
             show(oldParts, from, swaps.flatMap { it.old }, before)
         }
@@ -720,6 +741,93 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
             shown.mapNotNull { idOf[it] },
             caret,
         )
+    }
+
+    // ------------------------------------------------------------------ text boxes
+
+    /** The content of the text box that [e] is in, or null. */
+    private fun boxOf(e: Node): Element? =
+        generateSequence(e.parentNode) { it.parentNode }.firstOrNull { it is Element && XmlDom.localNameOf(it) == DocxShapes.TEXT } as Element?
+
+    /** The contents of the text boxes in [e] that have any, but for those in others. */
+    private fun boxesIn(e: Element): List<Element> = XmlDom.childElements(e).flatMap { c ->
+        if (XmlDom.localNameOf(c) != DocxShapes.TEXT) boxesIn(c) else if (XmlDom.childElements(c).isEmpty()) emptyList() else listOf(c)
+    }
+
+    /** What stands for [box] in other versions of its shape, each null when it cannot be told; those without text are left out. */
+    private fun versionsOf(box: Element): List<Element?> {
+        val up = generateSequence<Node>(box) { it.parentNode }.takeWhile { it === box || XmlDom.localNameOf(it) != DocxShapes.TEXT }.toList()
+        val i = up.indexOfFirst { XmlDom.localNameOf(it) == "AlternateContent" }
+        if (i < 1) return emptyList()
+        val mine = up[i - 1] as Element
+        val boxes = boxesIn(mine)
+        val at = boxes.indexOfFirst { it === box }
+        return XmlDom.childElements(up[i]).filter { it !== mine }.mapNotNull { version ->
+            boxesIn(version).ifEmpty { null }?.let { listOf(if (it.size == boxes.size) it.getOrNull(at) else null) }
+        }.flatten()
+    }
+
+    /** Gives the other versions of the text boxes that [swap], just made, is in the same text; returns how. */
+    private fun updateOther(swap: Swap): List<Swap> {
+        val out = ArrayList<Swap>()
+        var box = swap.box
+        while (box != null) {
+            val now = generateSequence(box.firstChild) { it.nextSibling }.toList()
+            for (other in versionsOf(box)) {
+                if (other == null) continue
+                val old = generateSequence(other.firstChild) { it.nextSibling }.toList()
+                out.add(Swap(old, now.map { it.cloneNode(true) }).also { it.apply() })
+            }
+            box = boxOf(box)
+        }
+        return out
+    }
+
+    /** Paragraphs of the text boxes in [new] go on as those in [old], where all of them are still there. */
+    private fun keepBoxIds(old: List<Node>, new: List<Node>) {
+        fun paragraphs(nodes: List<Node>) = nodes.filterIsInstance<Element>().flatMap { e ->
+            boxesIn(e).flatMap { b -> descendants(b).filter { XmlDom.localNameOf(it) == "p" } }
+        }
+        val from = paragraphs(old)
+        val to = if (from.isEmpty()) return else paragraphs(new)
+        if (from.size == to.size) for (i in from.indices) if (to[i] !in idOf) idOf[from[i]]?.let { idOf[to[i]] = it }
+    }
+
+    /** Names the paragraphs of the text boxes in [host], what paragraph [p] was converted to, that can be edited. */
+    private fun nameBoxes(p: Element, host: Converted) {
+        for (x in host.xml.descendants(DocxShapes.TEXT)) {
+            val box = origin[x] ?: continue
+            val open = generateSequence<Node>(box) { it.parentNode }.takeWhile { it !== p }.none { e ->
+                val name = XmlDom.localNameOf(e)
+                name in DocxRevisions.DELETED || name == "sdt" && DocxTextPatcher.isLocked(e as Element) ||
+                    name == DocxShapes.TEXT && null in versionsOf(e as Element)
+            }
+            if (!open) continue
+            var depth = 0
+            fun visit(parent: XElement) {
+                for (c in parent.children) {
+                    val e = origin[c] ?: continue
+                    when (c.name) {
+                        "p" -> {
+                            val id = idOf.getOrPut(e) { nextId++ }
+                            current[id] = e
+                            c.editId = id
+                            nameChanges(e, c)
+                            val before = depth
+                            for (f in c.descendants("fldChar")) when (f.attr("fldCharType")) {
+                                "begin" -> depth++
+                                "end" -> depth = (depth - 1).coerceAtLeast(0)
+                            }
+                            if (before > 0 || depth > 0) host.inField.add(id)
+                        }
+                        "tbl", "tr", "tc", "sdtContent", "customXml", "ins", "moveTo" -> visit(c)
+                        "sdt" -> if (!DocxTextPatcher.isLocked(e)) visit(c)
+                        in DocxTable.PROPERTIES -> for (m in c.children) if (m.name in DocxTable.CHANGES) origin[m]?.let { name(it, m) }
+                    }
+                }
+            }
+            visit(x)
+        }
     }
 
     // ------------------------------------------------------------------ reading the DOM
@@ -772,8 +880,11 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
             convert(p).also {
                 it.xml.editId = id
                 nameChanges(p, it.xml)
+                nameBoxes(p, it)
+                origin.clear()
             }
         }
+        inField.addAll(c.inField)
         val open = fieldDepth > 0
         fieldDepth = (fieldDepth + c.fieldBegins - c.fieldEnds).coerceAtLeast(0)
         if (open || fieldDepth > 0) inField.add(id)
@@ -784,11 +895,11 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
         x.editId = changeIds.getOrPut(change) { changeIds.size }.also { changeOf[it] = change }
     }
 
-    /** Names the changes of paragraph [e] in [x], what it was converted to. Those in a locked control or a text box have to stay. */
+    /** Names the changes of paragraph [e] in [x], what it was converted to. Those in a locked control have to stay; those in text boxes are named with their own paragraphs. */
     private fun nameChanges(e: Element, x: XElement) {
         val name = XmlDom.localNameOf(e)
         if (name == "r") {
-            // What else a run holds may be a text box, whose changes have to stay.
+            // What else a run holds may be a text box, which has paragraphs of its own.
             val change = XmlDom.firstChild(e, "rPr")?.let { XmlDom.firstChild(it, "rPrChange") } ?: return
             x.child("rPr")?.child("rPrChange")?.let { nameChanges(change, it) }
             return
@@ -806,6 +917,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     }
 
     private fun convert(e: Element): Converted {
+        origin.clear()
         val xml = if (XmlDom.localNameOf(e) == "AlternateContent") {
             shell(e).also { it.children.addAll(plain(e)) }
         } else {
@@ -823,6 +935,7 @@ internal class DocxEditSession(private val workingFile: File) : WordEditSession 
     /** [e] as [Xml.parse] reads it. */
     private fun plain(e: Element): List<XElement> {
         val out = shell(e)
+        origin[out] = e
         val children = XmlDom.childElements(e)
         for (c in children) out.children.addAll(plain(c))
         if (children.isEmpty()) out.text = e.textContent.orEmpty()

@@ -358,6 +358,10 @@ internal class WordEditor(private val edit: OfficeEditState) {
     fun startComment() {
         flush()
         val id = active ?: return
+        if (edit.inTextBox(id)) {
+            notice = strings.textBoxNoComments
+            return
+        }
         val range = target(touching = true) ?: typed().indices
         viewing = null
         draftText.setTextAndPlaceCursorAtEnd("")
@@ -522,7 +526,9 @@ internal class WordEditor(private val edit: OfficeEditState) {
                     (n == text.length || offset == shown.length || same(text[n], shown[offset]))
                 ) return n
             }
-            return null
+            // The rest of a paragraph that starts in another text box.
+            val before = text.length - shown.length
+            return if (before > 0 && shown.indices.all { same(text[before + it], shown[it]) }) before + offset else null
         }
 
         /** [shown] and [offset] in it without what is not in the paragraph's text; see [GONE]. */

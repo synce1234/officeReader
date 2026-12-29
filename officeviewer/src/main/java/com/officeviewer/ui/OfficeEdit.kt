@@ -476,6 +476,9 @@ class OfficeEditState(enabled: Boolean = true, commentAuthor: String = "") {
     /** Moves a Word list paragraph in or out by levels; null when nothing changed. */
     internal fun moveListLevel(id: Int, by: Int): WordEdit? = applyWordEdit { it.moveListLevel(id, by) }
 
+    /** Whether paragraph [id] is in a text box, where Word has no comments. */
+    internal fun inTextBox(id: Int): Boolean = wordSession?.inTextBox(id) == true
+
     internal fun inWordTable(id: Int): Boolean = wordSession?.inTable(id) == true
 
     /** Changes the rows or columns of the table a Word paragraph is in; null when that cannot be done. */
