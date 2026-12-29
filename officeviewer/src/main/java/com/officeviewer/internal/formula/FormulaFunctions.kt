@@ -59,7 +59,7 @@ internal object FormulaFunctions {
         "SUBTOTAL" to 2..MANY, "SUMPRODUCT" to 1..MANY,
         "COUNTIF" to 2..2, "COUNTIFS" to 2..MANY, "SUMIF" to 2..3, "SUMIFS" to 3..MANY, "AVERAGEIF" to 2..3, "AVERAGEIFS" to 3..MANY,
         "MAXIFS" to 3..MANY, "MINIFS" to 3..MANY,
-        "VLOOKUP" to 3..4, "HLOOKUP" to 3..4, "LOOKUP" to 2..3, "XLOOKUP" to 3..6, "INDEX" to 2..3, "MATCH" to 2..3,
+        "VLOOKUP" to 3..4, "HLOOKUP" to 3..4, "LOOKUP" to 2..3, "XLOOKUP" to 3..6, "INDEX" to 2..3, "MATCH" to 2..3, "XMATCH" to 2..4,
         "OFFSET" to 3..5, "INDIRECT" to 1..2, "ROW" to 0..1, "COLUMN" to 0..1, "ROWS" to 1..1, "COLUMNS" to 1..1,
         "CONCAT" to 1..MANY, "CONCATENATE" to 1..MANY, "TEXTJOIN" to 3..MANY, "NETWORKDAYS" to 2..3, "WORKDAY" to 2..3,
         "FILTER" to 2..3, "SORT" to 1..4, "SORTBY" to 2..MANY, "UNIQUE" to 1..3, "SEQUENCE" to 1..4, "RANDARRAY" to 0..5, "TRANSPOSE" to 1..1,
@@ -70,12 +70,12 @@ internal object FormulaFunctions {
     val CALLING = mapOf("MAP" to 2..MANY, "REDUCE" to 3..3, "SCAN" to 3..3, "BYROW" to 2..2, "BYCOL" to 2..2, "MAKEARRAY" to 3..3)
 
     /** How many arguments each function takes. */
-    val ARGUMENTS: Map<String, IntRange> = SINGLE + TESTS + OTHERS + CALLING
+    val ARGUMENTS: Map<String, IntRange> = SINGLE + TESTS + OTHERS + CALLING + FormulaShapes.ARGUMENTS
 
     /** Excel's other functions, to tell them from words that are none. */
     val NOT_SUPPORTED: Set<String> = (
         "ADDRESS AREAS CELL INFO TYPE ERROR.TYPE HYPERLINK FORMULATEXT ISFORMULA ISREF SHEET SHEETS " +
-            "XMATCH AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
+            "AGGREGATE FREQUENCY GROWTH TREND LINEST LOGEST " +
             "FORECAST FORECAST.LINEAR SLOPE INTERCEPT CORREL RSQ PEARSON COVAR COVARIANCE.P COVARIANCE.S PERCENTILE PERCENTILE.INC PERCENTILE.EXC " +
             "QUARTILE QUARTILE.INC QUARTILE.EXC PERCENTRANK MODE MODE.SNGL MODE.MULT AVERAGEA MAXA MINA STDEVA STDEVPA VARA VARPA AVEDEV DEVSQ " +
             "GEOMEAN HARMEAN TRIMMEAN KURT SKEW RANK.AVG NORMDIST NORMINV NORMSDIST NORMSINV NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV " +
@@ -84,7 +84,7 @@ internal object FormulaFunctions {
             "GCD LCM ROMAN ARABIC BASE DECIMAL SINH COSH TANH ASINH ACOSH ATANH ATAN2 SEC CSC COT SQRTPI MULTINOMIAL FACTDOUBLE SERIESSUM " +
             "SUMX2MY2 SUMX2PY2 SUMXMY2 MMULT MINVERSE MDETERM CEILING.MATH FLOOR.MATH PDURATION RRI ACCRINT DATEVALUE TIMEVALUE WEEKNUM ISOWEEKNUM " +
             "NETWORKDAYS.INTL WORKDAY.INTL NUMBERVALUE DOLLAR FIXED UNICHAR UNICODE ASC DBCS PHONETIC BAHTTEXT LENB LEFTB RIGHTB " +
-            "MIDB FINDB SEARCHB TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOROW TOCOL TAKE DROP EXPAND CHOOSECOLS CHOOSEROWS WRAPROWS WRAPCOLS " +
+            "MIDB FINDB SEARCHB TEXTBEFORE TEXTAFTER TEXTSPLIT " +
             "DSUM DCOUNT DCOUNTA DGET DMAX DMIN DAVERAGE DPRODUCT DSTDEV DVAR GETPIVOTDATA CUBEVALUE CUBEMEMBER CUBESET RTD WEBSERVICE FILTERXML " +
             "ENCODEURL IMAGE CONVERT BIN2DEC BIN2HEX BIN2OCT DEC2BIN DEC2HEX DEC2OCT HEX2BIN HEX2DEC HEX2OCT OCT2BIN OCT2DEC OCT2HEX BITAND BITOR " +
             "BITXOR BITLSHIFT BITRSHIFT DELTA GESTEP ERF ERFC COMPLEX IMREAL IMAGINARY GAMMA GAMMALN"
@@ -360,6 +360,18 @@ internal object FormulaFunctions {
             is Grid -> x
             else -> ArrayGrid(1, 1, 1, 1, arrayOf(x))
         }
+
+        /** The same where an error is a value like others. */
+        private fun any(i: Int): Grid = raw(i).let { it as? Grid ?: ArrayGrid(1, 1, 1, 1, arrayOf(it)) }
+
+        /** How many rows, columns or values are asked for; null when that is left out. */
+        private fun size(i: Int): Double? = if (omitted(i)) null else truncate(Values.number(one(i)))
+
+        /** The numbers of rows or columns that the arguments after the first have, each of which may be several. */
+        private fun chosenLines(): List<Double> = (1 until args.size).flatMap { i ->
+            grid(i).let { g -> List(g.rows * g.cols) { truncate(Values.number(Values.checked(g.get(it / g.cols, it % g.cols)))) } }
+        }
+
         private fun cells(i: Int): AreaGrid = Values.checked(raw(i)) as? AreaGrid ?: throw Fail(VALUE)
 
         /** A single value for a function that would give a reference for each of several. */
@@ -493,6 +505,7 @@ internal object FormulaFunctions {
                 else if (down) g.get(i, g.cols - 1) else g.get(g.rows - 1, i)
             }
             "XLOOKUP" -> xlookup()
+            "XMATCH" -> arrays { grid(1) }.let { g -> if (g.rows > 1 && g.cols > 1) VALUE else found(g, 2, 3).let { if (it < 0) NA else it + 1.0 } }
             "INDEX" -> index()
             "OFFSET" -> offset()
             "INDIRECT" -> {
@@ -546,6 +559,15 @@ internal object FormulaFunctions {
             "SORT" -> arrays { FormulaArrays.sort(grid(0), if (omitted(1)) null else grid(1), if (omitted(2)) null else grid(2), !omitted(3) && Values.truth(v(3))) }
             "SORTBY" -> arrays { FormulaArrays.sortBy(grid(0), (1 until args.size step 2).map { grid(it) to if (omitted(it + 1)) 1.0 else v(it + 1) }) }
             "UNIQUE" -> arrays { FormulaArrays.unique(grid(0), !omitted(1) && Values.truth(v(1)), !omitted(2) && Values.truth(v(2))) }
+            "VSTACK" -> arrays { FormulaShapes.stack(args.indices.map { any(it) }) }
+            "HSTACK" -> arrays { FormulaArrays.transpose(FormulaShapes.stack(args.indices.map { FormulaArrays.transpose(any(it)) })) }
+            "TOCOL", "TOROW" -> arrays { FormulaShapes.toCol(any(0), size(1)?.toInt() ?: 0, !omitted(2) && Values.truth(one(2))) }.let { if (name == "TOROW") FormulaArrays.transpose(it) else it }
+            "TAKE", "DROP" -> arrays { FormulaShapes.cut(grid(0), size(1), size(2), drop = name == "DROP") }
+            "EXPAND" -> arrays { FormulaShapes.expand(grid(0), size(1), size(2), if (omitted(3)) NA else one(3)) }
+            "CHOOSEROWS" -> arrays { FormulaShapes.chooseRows(grid(0), chosenLines()) }
+            "CHOOSECOLS" -> arrays { FormulaArrays.transpose(FormulaShapes.chooseRows(FormulaArrays.transpose(grid(0)), chosenLines())) }
+            "WRAPROWS" -> arrays { FormulaShapes.wrapRows(grid(0), size(1) ?: 0.0, if (omitted(2)) NA else one(2)) }
+            "WRAPCOLS" -> arrays { FormulaArrays.transpose(FormulaShapes.wrapRows(grid(0), size(1) ?: 0.0, if (omitted(2)) NA else one(2))) }
             "SEQUENCE" -> arrays { FormulaArrays.sequence(n(0, 1.0), n(1, 1.0), n(2, 1.0), n(3, 1.0)) }
             "RANDARRAY" -> arrays { FormulaArrays.random(n(0, 1.0), n(1, 1.0), n(2, 0.0), n(3, 1.0), !omitted(4) && Values.truth(v(4))) }
             "NPV" -> FormulaFinance.npv(n(0), numbers(1 until args.size))
@@ -706,14 +728,19 @@ internal object FormulaFunctions {
             return found
         }
 
-        private fun xlookup(): Any? {
+        /**
+         * Where in the row or column [g] the first argument is, as XLOOKUP and XMATCH look for it; -1 when it is nowhere.
+         * How to compare and which way to go are the arguments at [modeAt] and [searchAt].
+         */
+        private fun found(g: Grid, modeAt: Int, searchAt: Int): Int {
             val x = v(0)
-            val g = arrays { grid(1) }
-            if (g.rows > 1 && g.cols > 1) throw Fail(VALUE)
-            val down = g.cols == 1
-            val line = Line(g, down, 0)
-            val mode = if (args.size > 4) n(4).toInt() else 0
-            val back = args.size > 5 && n(5).toInt() in listOf(-1, -2)
+            val line = Line(g, g.cols == 1, 0)
+            val mode = truncate(n(modeAt, 0.0)).toInt()
+            // 3 is for regular expressions, of which Excel has its own kind.
+            if (mode == 3) throw NoValue()
+            val search = truncate(n(searchAt, 1.0)).toInt()
+            if (mode !in -1..2 || abs(search) !in 1..2) throw Fail(VALUE)
+            val back = search < 0
             var i = if (mode != 2 && !back) exactly(x, line, wild = false) else {
                 val c = if (mode == 2 && x is String) Criteria("=$x") else null
                 val order = if (back) (line.used - 1 downTo 0) else (0 until line.used)
@@ -727,6 +754,14 @@ internal object FormulaFunctions {
                     if (i < 0 || Values.compare(y, line.get(i)) * mode < 0) i = k
                 }
             }
+            return i
+        }
+
+        private fun xlookup(): Any? {
+            val g = arrays { grid(1) }
+            if (g.rows > 1 && g.cols > 1) throw Fail(VALUE)
+            val down = g.cols == 1
+            val i = found(g, 4, 5)
             if (i < 0) return if (args.size > 3) raw(3) else NA
             val r = arrays { grid(2) }
             if ((if (down) r.rows else r.cols) != (if (down) g.rows else g.cols)) throw Fail(VALUE)

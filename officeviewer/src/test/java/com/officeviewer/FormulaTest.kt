@@ -795,6 +795,51 @@ class FormulaTest {
     }
 
     @Test
+    fun arraysArePutTogetherAndCut() {
+        // As on Microsoft's pages of these functions
+        val state = open(
+            book(
+                TestSheet(
+                    "S", false, "A1" to "Ben", "B1" to "Peter", "C1" to "Mary", "D1" to "Sam", "A2" to "John", "B2" to "Hillary", "C2" to "Jenny", "D2" to "James", "A3" to "Agnes", "B3" to "Harry", "C3" to "Felicity",
+                    "F1" to "1", "G1" to "2", "H1" to "3", "F2" to "4", "G2" to "5", "H2" to "6", "F3" to "7", "G3" to "8", "H3" to "9",
+                ),
+            ),
+        )
+        fun all(formula: String): String {
+            state.set("A20", "=$formula")
+            return state.all("A20").also { state.set("A20", "") }
+        }
+        val wrong = listOf(
+            "XMATCH(4,{5,4,3,2,1})" to "2", "XMATCH(4.5,{5,4,3,2,1},1)" to "1", "XMATCH(4.5,{5,4,3,2,1},-1)" to "2", "XMATCH(\"h*\",B1:B3,2)" to "2", "XMATCH(\"h*\",B1:B3,2,-1)" to "3", "XMATCH(9,F1:H1)" to "#N/A",
+            "XMATCH(1,F1:H3)" to "#VALUE!", "INDEX(F1:H3,XMATCH(4,F1:F3),XMATCH(3,F1:H1))" to "6", "XMATCH({3;1},F1:H1)" to "3;1", "XMATCH(1,F1:H1,5)" to "#VALUE!",
+            "TOCOL(A1:D3)" to "Ben;Peter;Mary;Sam;John;Hillary;Jenny;James;Agnes;Harry;Felicity;0", "TOCOL(A1:D3,1)" to "Ben;Peter;Mary;Sam;John;Hillary;Jenny;James;Agnes;Harry;Felicity",
+            "TOCOL(A1:D3,1,TRUE)" to "Ben;John;Agnes;Peter;Hillary;Harry;Mary;Jenny;Felicity;Sam;James", "TOROW(F1:G2)" to "1,2,4,5", "TOCOL({1,#N/A,3},2)" to "1;3", "TOCOL(Z1:Z3,1)" to "#CALC!", "TOCOL(F:G,1)" to "1;2;4;5;7;8", "TOROW(F1:G2,4)" to "#VALUE!",
+            "TAKE(F1:H3,2)" to "1,2,3;4,5,6", "TAKE(F1:H3,,2)" to "1,2;4,5;7,8", "TAKE(F1:H3,-2)" to "4,5,6;7,8,9", "TAKE(F1:H3,2,2)" to "1,2;4,5", "TAKE(F1:H3,9,-1)" to "3;6;9", "TAKE(F1:H3,0)" to "#CALC!", "ROW(TAKE(F1:H3,-1,1))" to "3",
+            "DROP(F1:H3,2)" to "7,8,9", "DROP(F1:H3,,2)" to "3;6;9", "DROP(F1:H3,-2)" to "1,2,3", "DROP(F1:H3,2,2)" to "9", "DROP(F1:H3,3)" to "#CALC!", "DROP(F1:H3*2,1,-1)" to "8,10;14,16", "TAKE(F:F,2)" to "1;4",
+            "CHOOSECOLS(F1:H2,1,3,3,1)" to "1,3,3,1;4,6,6,4", "CHOOSECOLS(F1:H2,-1,-2)" to "3,2;6,5", "CHOOSEROWS(F1:H3,{3,1})" to "7,8,9;1,2,3", "CHOOSEROWS(F1:H3,-1)" to "7,8,9", "CHOOSECOLS(F1:H2,4)" to "#VALUE!", "CHOOSEROWS(F1:H2,0)" to "#VALUE!",
+            "WRAPROWS({\"A\",\"B\",\"C\",\"D\",\"E\",\"F\",\"G\"},3)" to "A,B,C;D,E,F;G,#N/A,#N/A", "WRAPROWS({1,2,3,4,5},3,\"x\")" to "1,2,3;4,5,x", "WRAPCOLS({\"A\",\"B\",\"C\",\"D\",\"E\",\"F\",\"G\"},3)" to "A,D,G;B,E,#N/A;C,F,#N/A",
+            "WRAPROWS(F1:H2,2)" to "#VALUE!", "WRAPROWS(F1:H1,0)" to "#NUM!", "WRAPROWS(F1:H1,4,0)" to "1,2,3,0",
+            "EXPAND(F1:G2,3,3)" to "1,2,#N/A;4,5,#N/A;#N/A,#N/A,#N/A", "EXPAND(F1:G2,3,3,\"-\")" to "1,2,-;4,5,-;-,-,-", "EXPAND(F1:G2,,3,0)" to "1,2,0;4,5,0", "EXPAND(F1:G2,1)" to "#VALUE!",
+            "VSTACK(F1:H1,F3:H3)" to "1,2,3;7,8,9", "VSTACK(F1:G1,F3:H3,\"x\")" to "1,2,#N/A;7,8,9;x,#N/A,#N/A", "HSTACK(F1:G2,H3)" to "1,2,9;4,5,#N/A", "IFERROR(HSTACK(F1:G2,H3),\"\")" to "1,2,9;4,5,", "VSTACK(1/0,2)" to "#DIV/0!;2",
+            "SORT(UNIQUE(VSTACK(F1:F3,F1:F2)),,-1)" to "7;4;1", "SUM(TAKE(SORT(TOCOL(F1:H3),,-1),3))" to "24", "BYROW(F1:H3,TAKE)" to "#VALUE!",
+        ).mapNotNull { (formula, text) -> all(formula).let { if (it == text) null else "$formula: $it, not $text" } }
+        assertEquals("", wrong.joinToString("\n"))
+
+        state.set("A10", "=VSTACK(F1:H1,TAKE(F1:H3,-1))")
+        state.set("F1", "10")
+        assertEquals("10,2,3;7,8,9", state.all("A10"))
+        val saved = save(state)
+        assertTrue(cellXml(saved, 0, "A10"), "ref=\"A10:C11\"" in cellXml(saved, 0, "A10") && ">_xlfn.VSTACK(F1:H1,_xlfn.TAKE(F1:H3,-1))<" in cellXml(saved, 0, "A10"))
+        open(saved).let {
+            it.set("G3", "0")
+            assertEquals("10,2,3;7,0,9", it.all("A10"))
+        }
+        // Too many values: none is made up.
+        state.set("L1", "=VSTACK(A:A,B:B)")
+        assertEquals("=VSTACK(A:A,B:B)", state.show("L1"))
+    }
+
+    @Test
     fun namesOfFunctionsStandForLambdas() {
         val file = book(
             TestSheet("S", false, "A1" to "1", "B1" to "2", "C1" to "3", "A2" to "4", "B2" to "5", "C2" to "6", "A5" to "=_xlfn.BYROW(A1:C2,_xleta.SUM)|9", "F1" to "x"),
