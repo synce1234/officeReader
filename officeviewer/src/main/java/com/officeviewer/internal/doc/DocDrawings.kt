@@ -141,6 +141,8 @@ internal class DocDrawings(
         distances = DISTANCES.map { (id, usual) -> whole.shape.property(id)?.coerceIn(0, MAX_DISTANCE) ?: usual },
         order = n.order,
         outline = n.shape.wrapOutline,
+        // The high half says which bits of the low one count.
+        inCell = (whole.shape.property(GROUP_FLAGS) ?: 0) and IN_CELL != IN_CELL_GIVEN,
     )
 
     // ---------------------------------------------------------------- shapes
@@ -268,6 +270,12 @@ internal class DocDrawings(
     }
 
     private companion object {
+        private const val GROUP_FLAGS = 0x03BF
+
+        /** Whether a shape is placed in its table cell, and whether it says so; it is when it does not. */
+        private const val IN_CELL = 0x80008000.toInt()
+        private const val IN_CELL_GIVEN = 0x80000000.toInt()
+
         const val ANCHOR = 26
         const val ENTRY = 4 + ANCHOR
         const val MAX_DEPTH = 32

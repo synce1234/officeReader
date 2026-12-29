@@ -370,4 +370,14 @@ class DocFloatingTest {
         assertEquals(180f, e.xf.rotation)
         assertEquals("at the other end of the group", listOf(75, 75), listOf(layer.xPt + (e.xf.x + e.xf.w / 2) / 12700, layer.yPt + (e.xf.y + e.xf.h / 2) / 12700).map { Math.round(it) })
     }
+
+    @Test
+    fun saysWhetherItIsPlacedInItsCell() {
+        for ((flags, inCell) in listOf(null to true, 0x80008000.toInt() to true, 0x80000000.toInt() to false, 0x8000 to true)) {
+            val d = drawing()
+            val more = listOfNotNull(flags?.let { 0x03BF to it }).toTypedArray()
+            val f = d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, PICTURE_FRAME, 0x4104 to d.picture(png), *more)).floats().single()
+            assertEquals(inCell, f.inCell)
+        }
+    }
 }

@@ -1105,6 +1105,9 @@ internal class DocxParser(
         ): WordInline.Floating {
             val ph = anchor.child("positionH")
             val pv = anchor.child("positionV")
+            // Word 2013 and later take no notice of an object that is not to be in its cell, nor does any of one placed by its line.
+            val inCell = anchor.attr("layoutInCell").let { it == null || it.isTrue() } || compatibilityMode > 14 ||
+                ph?.attr("relativeFrom") == "character" || pv?.attr("relativeFrom") == "line"
             return WordInline.Floating(
                 image = image,
                 widthPt = w,
@@ -1122,6 +1125,7 @@ internal class DocxParser(
                 drawing = drawing,
                 order = anchor.attr("relativeHeight")?.trim()?.toLongOrNull() ?: 0,
                 look = look,
+                inCell = inCell,
             )
         }
 
@@ -1203,6 +1207,7 @@ internal class DocxParser(
                         drawing = drawing.takeIf { picture == null },
                         order = order,
                         look = look,
+                        inCell = shape.attr("allowincell") !in setOf("f", "false") || compatibilityMode > 14,
                     ),
                 )
             }

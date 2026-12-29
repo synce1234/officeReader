@@ -522,7 +522,7 @@ internal class DocxExporter private constructor(private val doc: WordDocument, p
                 (if (align != null) "<wp:align>$align</wp:align>" else "<wp:posOffset>${offset.roundToLong()}</wp:posOffset>") + "</wp:position$axis>"
             val (left, top, right, bottom) = place.distances
             """<wp:anchor distT="$top" distB="$bottom" distL="$left" distR="$right" simplePos="0" relativeHeight="${place.order + 1}" """ +
-                """behindDoc="${if (place.behindText) 1 else 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>""" +
+                """behindDoc="${if (place.behindText) 1 else 0}" locked="0" layoutInCell="${if (place.inCell) 1 else 0}" allowOverlap="1"><wp:simplePos x="0" y="0"/>""" +
                 position("H", place.hRelative, place.hAlign, place.xPt * EMU_PER_PT + margins.left) +
                 position("V", place.vRelative, place.vAlign, place.yPt * EMU_PER_PT + margins.top) +
                 extent + wrap(place) + content + "</wp:anchor>"

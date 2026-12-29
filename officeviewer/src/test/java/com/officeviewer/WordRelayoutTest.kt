@@ -84,7 +84,7 @@ class WordRelayoutTest {
     private fun picture(rnd: Random) = WordInline.Floating(
         null, rnd.nextInt(20, 400).toFloat(), rnd.nextInt(10, 390).toFloat(), rnd.nextInt(-50, 400).toFloat(), rnd.nextInt(-80, 200).toFloat(),
         listOf("page", "margin", "column").random(rnd), listOf("page", "margin", "paragraph", "paragraph").random(rnd),
-        listOf(null, "left", "center", "right").random(rnd), listOf(null, null, "top", "bottom").random(rnd), rnd.nextBoolean(),
+        listOf(null, "left", "center", "right").random(rnd), listOf(null, null, "top", "bottom").random(rnd), rnd.nextBoolean(), inCell = rnd.nextInt(4) > 0,
         wrap = if (rnd.nextInt(6) == 0) null else TextWrap(TextWrap.Kind.entries.random(rnd), TextWrap.Sides.entries.random(rnd), 9f, 0f, 9f, rnd.nextInt(9).toFloat(), outline = if (rnd.nextBoolean()) null else List(rnd.nextInt(3, 9)) { WrapPoint(rnd.nextFloat(), rnd.nextFloat() * 1.2f) }),
     )
 
@@ -94,6 +94,51 @@ class WordRelayoutTest {
         val box = WordTextBox(0f, 0f, p.widthPt, p.heightPt, listOf(0f, 90f).random(rnd), anchor = VAlign.entries.random(rnd))
         val drawing = WordDrawing(listOf(WordShapes(0f, 0f, Diagram(p.widthPt * 12700, p.heightPt * 12700, emptyList()), box, listOf(para(-9, "hộp ".repeat(rnd.nextInt(9)))))))
         return WordInline.Floating(null, p.widthPt, p.heightPt, p.xPt, p.yPt, p.hRelative, p.vRelative, p.hAlign, p.vAlign, p.behindText, wrap = p.wrap, drawing = drawing, order = rnd.nextInt(3).toLong())
+    }
+
+    /** The text of the page starts at 72; the table has columns of 100 and 200 points, with 10 to the left and 20 to the right of text. */
+    @Test
+    fun objectsOfACellAreWhereTheyAreInIt() {
+        fun at(h: String, v: String, hAlign: String? = null, vAlign: String? = null, inCell: Boolean = true, wide: Boolean = false, nested: Boolean = false): Pair<Float, Float> {
+            val f = WordInline.Floating(null, 30f, 20f, 5f, 7f, h, v, hAlign, vAlign, false, inCell = inCell)
+            val plain = ParagraphProps()
+            fun cell(vararg b: WordBlock, span: Int = 1) = WordTableCell(b.toList(), gridSpan = span, shading = 0xFFFF0000.toInt(), marginLeftPt = 10f, marginRightPt = 20f)
+            val holder = para(2, "b", f, props = plain)
+            val inside: WordBlock = if (nested) WordTable(listOf(WordTableRow(listOf(cell(para(3, "c", props = plain)), cell(holder)))), listOf(40f, 80f)) else holder
+            val row = WordTableRow(if (wide) listOf(cell(para(1, "a", props = plain), inside, span = 2)) else listOf(cell(para(0, "x", props = plain)), cell(para(1, "a", props = plain), inside)))
+            val table = WordTable(listOf(WordTableRow(listOf(cell(para(5, "y", props = plain), span = 2))), row), listOf(100f, 200f))
+            val page = WordLayoutEngine(measurer).layout(doc(listOf(table))).single()
+            assertTrue("over the cell", page.ops.last() is ImageOp)
+            return page.ops.filterIsInstance<ImageOp>().single().let { it.x - 72f to it.y - 72f }
+        }
+        // The second row is at 12, and the paragraph with the object at 24.
+        assertEquals("the text of the cell", 115f to 31f, at("column", "paragraph"))
+        assertEquals("the cell", 105f to 19f, at("page", "page"))
+        assertEquals("margins are those of the cell", 115f to 19f, at("margin", "margin"))
+        assertEquals("aligned in it, but at its top", 250f to 12f, at("column", "margin", "right", "bottom"))
+        assertEquals("middle of all of it", 185f to 24f, at("page", "paragraph", "center", "center"))
+        assertEquals("of joined cells", 250f to 31f, at("column", "paragraph", "right", wide = true))
+        assertEquals("of the inner table", 165f to 31f, at("column", "paragraph", nested = true))
+        assertEquals("by the page when the file says so", 5f to 31f, at("column", "paragraph", inCell = false))
+        assertEquals(5f - 72f to 7f - 72f, at("page", "page", inCell = false))
+    }
+
+    @Test
+    fun objectsOfACellGoWithItsRowToTheNextPageAndIntoTheHeader() {
+        val f = WordInline.Floating(null, 30f, 20f, 5f, 7f, "column", "paragraph", null, null, false)
+        val plain = ParagraphProps()
+        fun cell(b: WordBlock) = WordTableCell(listOf(b), marginLeftPt = 10f, marginRightPt = 0f)
+        fun table(rows: Int) = WordTable(List(rows) { r -> WordTableRow(listOf(cell(para(r, "x", props = plain)), cell(if (r == rows - 1) para(r + 100, "a", f, props = plain) else para(r + 100, "a", props = plain)))) }, listOf(100f, 200f))
+        val rows = (small.contentHeightPt / 12f).toInt() + 3
+        val pages = WordLayoutEngine(measurer).layout(doc(listOf(table(rows))))
+        assertEquals(listOf(0, 1), pages.map { p -> p.ops.count { it is ImageOp } })
+        val image = pages[1].ops.filterIsInstance<ImageOp>().single()
+        assertEquals(small.marginLeftPt + 115f, image.x, 0.01f)
+        assertEquals("in the third row there", small.marginTopPt + 24f + 7f, image.y, 0.01f)
+
+        val header = WordLayoutEngine(measurer).layout(doc(listOf(para(1, "b")), header = listOf(table(1)))).single().ops.filterIsInstance<ImageOp>().single()
+        assertEquals(small.marginLeftPt + 115f, header.x, 0.01f)
+        assertEquals(small.headerDistancePt + 7f, header.y, 0.01f)
     }
 
     @Test

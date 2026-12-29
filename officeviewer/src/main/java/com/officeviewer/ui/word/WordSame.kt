@@ -51,7 +51,7 @@ private fun WordInline.sameAs(o: WordInline): Boolean = this === o || when (this
     is WordInline.Floating -> o is WordInline.Floating && image === o.image && chart === o.chart && diagram === o.diagram &&
         widthPt == o.widthPt && heightPt == o.heightPt && xPt == o.xPt && yPt == o.yPt &&
         hRelative == o.hRelative && vRelative == o.vRelative && hAlign == o.hAlign && vAlign == o.vAlign && behindText == o.behindText && wrap == o.wrap &&
-        order == o.order && look == o.look && (if (drawing == null || o.drawing == null) drawing === o.drawing else drawing.sameAs(o.drawing))
+        order == o.order && look == o.look && inCell == o.inCell && (if (drawing == null || o.drawing == null) drawing === o.drawing else drawing.sameAs(o.drawing))
     is WordInline.DrawingObject -> o is WordInline.DrawingObject && widthPt == o.widthPt && heightPt == o.heightPt && drawing.sameAs(o.drawing)
 }
 

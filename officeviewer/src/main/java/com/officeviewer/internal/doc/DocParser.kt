@@ -905,7 +905,7 @@ internal class DocParser(
             val place = p.placement
             return WordInline.Floating(
                 null, p.widthPt, p.heightPt, place.xPt, place.yPt, place.hRelative, place.vRelative, place.hAlign, place.vAlign, place.behindText,
-                wrap = place.textWrap(), drawing = drawing, order = place.order.toLong(),
+                wrap = place.textWrap(), drawing = drawing, order = place.order.toLong(), inCell = place.inCell,
             ).also { f -> f.content = WordInline.DrawingObject(drawing, p.widthPt, p.heightPt).also { it.placement = place } }
         }
         val picture = Picture(p.image, p.widthPt, p.heightPt, p.shape)
@@ -922,7 +922,7 @@ internal class DocParser(
             place.xPt, place.yPt, place.hRelative, place.vRelative, place.hAlign, place.vAlign, place.behindText,
             (content as? WordInline.ChartObject)?.chart, (content as? WordInline.DiagramObject)?.diagram,
             (content as? WordInline.Image)?.look?.turn(place.textWrap(), p.widthPt, p.heightPt) ?: place.textWrap(), order = place.order.toLong(),
-            look = (content as? WordInline.Image)?.look ?: PictureLook.PLAIN,
+            look = (content as? WordInline.Image)?.look ?: PictureLook.PLAIN, inCell = place.inCell,
         ).also { it.content = content }
     }
 

@@ -227,7 +227,10 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
     private var pageNumber = 1
     private var numPages = 1
 
-    private class Floating(val f: WordInline.Floating, val paraTop: Float)
+    /** An object that text does not go around, of a paragraph at [paraTop]. [placed] is what draws it when its place is known, as that in a cell is. */
+    private class Floating(val f: WordInline.Floating, val paraTop: Float, val placed: ImageOp? = null) {
+        fun moved(dx: Float, dy: Float) = Floating(f, paraTop + dy, placed?.moved(dx, dy))
+    }
 
     /** Laid-out blocks; [notes] are the footnotes they refer to, and [zones] is what text goes around in them. */
     private class Stack(val ops: List<PageOp>, val floats: List<Floating>, val height: Float, val notes: List<Int> = emptyList(), val zones: List<Zone> = emptyList())
@@ -656,7 +659,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                 }
                 s.ops.forEach { add(it.moved(pg.marginLeftPt, top)) }
                 for (f in s.floats.sortedBy { it.f.order }) {
-                    apart(resolveFloat(f.f, top + f.paraTop)) { op -> if (f.f.behindText && op !is TextOp) extraBehind.add(op) else add(op) }
+                    apart(f.placed?.moved(pg.marginLeftPt, top) ?: resolveFloat(f.f, top + f.paraTop)) { op -> if (f.f.behindText && op !is TextOp) extraBehind.add(op) else add(op) }
                 }
             }
             if (doc.header.isNotEmpty()) place(fixedHeader ?: headerStack(), pg.headerDistancePt)
@@ -859,7 +862,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
             row.ops.forEach { ops.add(it.moved(pg.marginLeftPt, y)) }
             addNotes(row.notes)
             row.floats.forEach { f ->
-                draw(resolveFloat(f.f, y + f.paraTop), f.f.behindText)
+                draw(f.placed?.moved(pg.marginLeftPt, y) ?: resolveFloat(f.f, y + f.paraTop), f.f.behindText)
             }
             y += row.height
             pageHasContent = true
@@ -942,7 +945,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                 add(moved.with(Stance(op.stance.order, moved.stance.turn ?: turn)))
             }
             text.ops.forEach(::place)
-            for (f in text.floats) apart(inColumn(f.f, f.paraTop, width), ::place)
+            for (f in text.floats) apart(f.placed ?: inColumn(f.f, f.paraTop, width), ::place)
         }
     }
 
@@ -1025,7 +1028,7 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                 is WordTable -> for (row in layoutTable(b, width)) {
                     yy = below(zones, yy, row.height, row.left, row.right)
                     row.ops.forEach { out.add(it.moved(0f, yy)) }
-                    row.floats.forEach { floats.add(Floating(it.f, yy + it.paraTop)) }
+                    row.floats.forEach { floats.add(it.moved(0f, yy)) }
                     notes.addAll(row.notes)
                     yy += row.height
                 }
@@ -1132,10 +1135,30 @@ internal class WordLayoutEngine(private val measurer: ParagraphMeasurer) {
                     VAlign.TOP -> 0f
                 }
                 content.ops.forEach { out.add(it.moved(x + b.cell.marginLeftPt, dy)) }
-                content.floats.forEach { floats.add(Floating(it.f, dy + it.paraTop)) }
+                content.floats.forEach { floats.add(inCell(it.moved(x + b.cell.marginLeftPt, dy), b.cell, x, b.w)) }
             }
             RowBox(h, out + borders, floats, rowBoxes.flatMap { it.content?.notes.orEmpty() }, xOff, xOff + tableW)
         }
+    }
+
+    /**
+     * [f] where [cell], [width] wide with its left edge at [x], puts it. As Word does, "page" is the cell and all else its
+     * text, down from the top of the cell only "margin" and "page" are; an alignment there is always at the top.
+     */
+    private fun inCell(f: Floating, cell: WordTableCell, x: Float, width: Float): Floating {
+        val o = f.f
+        if (f.placed != null || !o.inCell) return f
+        val whole = o.hRelative == "page"
+        val left = if (whole) x else x + cell.marginLeftPt
+        val room = (if (whole) width else width - cell.marginLeftPt - cell.marginRightPt) - o.widthPt
+        val at = when (o.hAlign) {
+            "left" -> left
+            "center" -> left + room / 2
+            "right" -> left + room
+            else -> left + o.xPt
+        }
+        val top = if (o.vRelative == "paragraph" || o.vRelative == "line") f.paraTop else 0f
+        return Floating(o, f.paraTop, o.op(at - o.look.roomLeftPt, top + (if (o.vAlign == null) o.yPt else 0f) - o.look.roomTopPt))
     }
 
     private fun edge(out: MutableList<PageOp>, line: BorderLine?, x1: Float, y1: Float, x2: Float, y2: Float) {

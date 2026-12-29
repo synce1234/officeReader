@@ -233,6 +233,8 @@ sealed interface WordInline {
         val order: Long = 0,
         /** How [image] is shown. The size and the place are those before it is turned. */
         val look: PictureLook = PictureLook.PLAIN,
+        /** In a cell of a table, its place is counted from the cell; otherwise from the page, as outside of tables. */
+        val inCell: Boolean = true,
     ) : WordInline {
         /** What floats, as it would be in the text flow, with its placement; only there when read from an old file. */
         internal var content: WordInline? = null
@@ -343,6 +345,8 @@ internal class WordPlacement(
     /** What has a higher one is drawn over what has a lower one. */
     val order: Int,
     val outline: List<WrapPoint>? = null,
+    /** See [WordInline.Floating.inCell]. */
+    val inCell: Boolean = true,
 ) {
     enum class Wrap { NONE, TOP_AND_BOTTOM, SQUARE, TIGHT, THROUGH }
 

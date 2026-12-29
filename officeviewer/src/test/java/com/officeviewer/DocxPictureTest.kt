@@ -126,4 +126,19 @@ class DocxPictureTest {
         val xml = ZipFile(out).use { z -> z.getInputStream(z.getEntry("word/document.xml")).readBytes().decodeToString() }
         assertTrue(xml, "Chữ mới" in xml)
     }
+
+    @Test
+    fun saysWhetherItIsPlacedInItsCell() {
+        fun inCell(said: String, h: String = "column", mode: Int = 14): Boolean {
+            val anchor = """<w:drawing><wp:anchor behindDoc="0" $said><wp:positionH relativeFrom="$h"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="${emu(100)}" cy="${emu(40)}"/><wp:wrapNone/><wp:docPr id="1" name="a"/>${picture("")}</wp:anchor></w:drawing>"""
+            return (open(docx(anchor, mode)) as WordInline.Floating).inCell
+        }
+        assertTrue(inCell(""))
+        assertTrue(inCell("""layoutInCell="1""""))
+        assertEquals(false, inCell("""layoutInCell="0""""))
+        assertTrue("since Word 2013 it always is", inCell("""layoutInCell="0"""", mode = 15))
+        assertTrue(inCell("""layoutInCell="0"""", h = "character"))
+        val vml = { more: String -> """<w:pict><v:shape type="#_x0000_t75" style="position:absolute;width:100pt;height:40pt" xmlns:o="urn:schemas-microsoft-com:office:office" $more><v:imagedata r:id="rId7"/></v:shape></w:pict>""" }
+        assertEquals(listOf(true, false), listOf("", """o:allowincell="f"""").map { (open(docx(vml(it), 12)) as WordInline.Floating).inCell })
+    }
 }
