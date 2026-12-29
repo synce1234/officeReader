@@ -3,6 +3,7 @@ package com.officeviewer.ui.word
 import com.officeviewer.model.WordBlock
 import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordLink
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
@@ -56,7 +57,10 @@ private fun WordInline.sameAs(o: WordInline): Boolean = this === o || when (this
 }
 
 private fun WordDrawing.sameAs(o: WordDrawing): Boolean = this === o ||
-    sameLists(layers, o.layers) { a, b -> a.shapes === b.shapes && a.xPt == b.xPt && a.yPt == b.yPt && a.box == b.box && sameBlocks(a.blocks, b.blocks) }
+    sameLists(layers, o.layers) { a, b -> a.shapes === b.shapes && a.xPt == b.xPt && a.yPt == b.yPt && a.box == b.box && sameBlocks(a.blocks, b.blocks) && sameLinks(a.link, b.link) }
+
+private fun sameLinks(a: WordLink?, b: WordLink?): Boolean = a === b ||
+    (a != null && b != null && a.index == b.index && a.chain.boxes == b.chain.boxes && sameBlocks(a.chain.blocks, b.chain.blocks))
 
 private inline fun <T> sameLists(a: List<T>, b: List<T>, same: (T, T) -> Boolean): Boolean {
     if (a.size != b.size) return false

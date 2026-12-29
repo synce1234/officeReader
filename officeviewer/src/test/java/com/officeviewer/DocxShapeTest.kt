@@ -292,6 +292,35 @@ class DocxShapeTest {
         assertEquals(listOf(50 to 0, 100 to 50), ends(shapes[2].geometry.paths.single()))
     }
 
+    private fun WordDocument.links() = blocks.filterIsInstance<WordParagraph>().flatMap { it.drawings() }.flatMap { d -> d.layers.mapNotNull { it.link } }
+
+    @Test
+    fun textOfLinkedBoxesIsThatOfTheFirst() {
+        val first = shape(0, 0, 200, 80, "rect", text = """<wps:txbx id="3"><w:txbxContent>${p("Đoạn một")}${p("Đoạn hai")}</w:txbxContent></wps:txbx><wps:bodyPr/>""")
+        val next = shape(0, 0, 100, 60, "rect", text = """<wps:linkedTxbx id="3" seq="1"/><wps:bodyPr lIns="0"/>""")
+        val alone = shape(0, 0, 100, 60, "rect", text = """<wps:txbx id="4"><w:txbxContent>${p("Riêng")}</w:txbxContent></wps:txbx><wps:bodyPr/>""")
+        val doc = open(docx(holding("A", 200, 80, first) + holding("B", 100, 60, next) + holding("C", 100, 60, alone)))
+        assertEquals(listOf("A", "Đoạn một", "Đoạn hai", "B", "C", "Riêng"), texts(doc.blocks))
+        val (a, b) = doc.links()
+        assertEquals("a box with a number may be the only one with it", 2, doc.links().size)
+        assertTrue(a.chain === b.chain)
+        assertEquals(listOf(0, 1), listOf(a.index, b.index))
+        assertEquals(listOf(200f to 7.2f, 100f to 0f), a.chain.boxes.map { it.widthPt to it.insetLeftPt })
+        assertEquals(listOf("Đoạn một", "Đoạn hai"), texts(a.chain.blocks))
+    }
+
+    @Test
+    fun oldVmlBoxesAreLinkedByName() {
+        fun box(id: String, next: String?, inside: String) = """<w:p><w:r><w:pict><v:rect id="$id" style="width:100pt;height:50pt"><v:textbox${next?.let { """ style="mso-next-textbox:#$it"""" }.orEmpty()}><w:txbxContent>$inside</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>"""
+        val doc = open(docx(box("s1", "s2", p("Chữ")) + box("s2", "s3", "<w:p/>") + box("s3", null, "")))
+        assertEquals(listOf(0, 1, 2), doc.links().map { it.index })
+        assertEquals(3, doc.links()[0].chain.boxes.size)
+        // One that goes on in a box with text of its own, or in itself, is left as it is.
+        val own = open(docx(box("s1", "s2", p("Một")) + box("s2", "s2", p("Hai"))))
+        assertEquals(emptyList<Any>(), own.links())
+        assertTrue(texts(own.blocks).containsAll(listOf("Một", "Hai")))
+    }
+
     /** The first WordArt of [doc]: its box and what it says, in what look. */
     private fun art(doc: WordDocument): Triple<WordTextBox, List<String>, RunProps> {
         val layer = (doc.blocks[0] as WordParagraph).drawings().single().layers.single { it.box?.art != null }

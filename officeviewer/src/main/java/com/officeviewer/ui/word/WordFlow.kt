@@ -262,7 +262,7 @@ private fun FlowObjects(p: WordParagraph) {
     }
     val charts = p.inlines.count { it is WordInline.ChartObject || (it is WordInline.Floating && it.chart != null) }
     val diagrams = p.inlines.count { it is WordInline.DiagramObject || (it is WordInline.Floating && it.diagram != null) }
-    val drawings = p.drawings().count { d -> d.pictures().isEmpty() && d.layers.all { it.blocks.isEmpty() } }
+    val drawings = p.drawings().count { d -> d.pictures().isEmpty() && d.layers.all { it.blocks.isEmpty() && it.link == null } }
     if (charts > 0) Text(officeStrings().chartInPages, fontSize = 13.sp, color = Color(0xFF707070))
     if (diagrams > 0) Text(officeStrings().diagramInPages, fontSize = 13.sp, color = Color(0xFF707070))
     if (drawings > 0) Text(officeStrings().drawingInPages, fontSize = 13.sp, color = Color(0xFF707070))

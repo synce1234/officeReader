@@ -118,7 +118,9 @@ class DocShapeTest {
         val text = d.text("Phần đầu phần sau", breaks = listOf(9))
         d.place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, TEXT_BOX, TEXT to text))
         d.place(Anchor(8, 1027, 0, 0, 2000, 1000, flags()), shape(1027, TEXT_BOX, TEXT to text + 1))
-        assertEquals(listOf(listOf(listOf("Phần đầu ")), listOf(listOf("phần sau"))), floats(d.read().blocks).map { it.drawing!!.texts() })
+        val texts = listOf(listOf(listOf("Phần đầu ")), listOf(listOf("phần sau")))
+        assertEquals(texts, floats(d.read().blocks).map { it.drawing!!.texts() })
+        assertEquals("in a converted copy", texts, floats((OfficeReader.read(d.converted()) as WordDocument).blocks).map { it.drawing!!.texts() })
     }
 
     @Test

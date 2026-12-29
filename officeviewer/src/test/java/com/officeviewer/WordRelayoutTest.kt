@@ -9,9 +9,11 @@ import com.officeviewer.model.RunProps
 import com.officeviewer.model.TextWrap
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordChain
 import com.officeviewer.model.WordDocument
 import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordLink
 import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordShapes
@@ -70,6 +72,7 @@ class WordRelayoutTest {
             override val lineCount = count
             override fun lineTop(i: Int) = i * 12f
             override fun lineBottom(i: Int) = (i + 1) * 12f
+            override fun start(line: Int) = line * perLine
             override fun op(x: Float, y: Float, fromLine: Int, toLine: Int) =
                 RectOp(x, y, fromLine.toFloat(), toLine.toFloat(), shown.hashCode() + if (room == null) 0 else rows.subList(fromLine, toLine).hashCode())
         }
@@ -178,6 +181,50 @@ class WordRelayoutTest {
         assertEquals("in the middle", 74f, text(ops(0f, VAlign.CENTER)).y, 0.01f)
         assertEquals("at the bottom", 93f, text(ops(0f, VAlign.BOTTOM)).y, 0.01f)
         assertEquals(Stance(0, Turn(90f, 200f, 80f)), text(ops(90f, VAlign.TOP)).stance)
+    }
+
+    /** Edit sessions give the same shapes for each version of a document. */
+    private val diagrams = HashMap<Pair<Float, Float>, Diagram>()
+
+    /** Boxes with room for lines of 4 or 2 characters, that [blocks] run through, each in a paragraph of its own. */
+    private fun linked(blocks: List<WordBlock>, vararg sizes: Pair<Float, Float>): List<WordBlock> {
+        val boxes = sizes.map { (w, h) -> WordTextBox(0f, 0f, w, h, 0f, 10f, 5f, 10f, 5f) }
+        val chain = WordChain(blocks, boxes)
+        return boxes.mapIndexed { i, box ->
+            val shapes = WordShapes(0f, 0f, diagrams.getOrPut(box.widthPt to box.heightPt) { Diagram(box.widthPt * 12700, box.heightPt * 12700, emptyList()) }, box, if (i == 0) blocks else emptyList())
+            shapes.link = WordLink(chain, i)
+            val f = WordInline.Floating(null, box.widthPt, box.heightPt, 100f, 50f, "page", "page", null, null, false, drawing = WordDrawing(listOf(shapes)))
+            para(100 + i, "a", f, props = ParagraphProps(pageBreakBefore = i > 0))
+        }
+    }
+
+    @Test
+    fun textRunsThroughLinkedBoxes() {
+        fun inside(blocks: List<WordBlock>) = WordLayoutEngine(measurer).layout(doc(blocks)).map { p -> p.ops.filterIsInstance<RectOp>().drop(1) }
+        val plain = ParagraphProps()
+        // 11 lines: 4, 4 and the rest, each part from the top of its box.
+        val same = inside(linked(listOf(para(1, "x".repeat(40), props = plain)), 200f to 60f, 200f to 60f, 200f to 60f))
+        assertEquals(listOf(listOf(0f to 4f), listOf(4f to 8f), listOf(8f to 11f)), same.map { ops -> ops.map { it.w to it.h } })
+        assertEquals(listOf(55f, 55f, 55f), same.map { it.single().y })
+        // In a narrower box what is left is broken into lines anew: 32 of 40 characters, 2 on a line.
+        val narrow = inside(linked(listOf(para(1, "x".repeat(40), props = plain)), 200f to 40f, 110f to 60f))
+        assertEquals(listOf("x".repeat(40), "x".repeat(32)).map { it.hashCode() }, narrow.map { it.single().color })
+        assertEquals(0f to 17f, narrow[1].single().let { it.w to it.h })
+        // A single line is not left behind, and rows of tables stay whole.
+        val few = inside(linked(listOf(para(1, "x".repeat(8), props = plain), para(2, "y".repeat(8), props = plain)), 200f to 60f, 200f to 60f))
+        assertEquals(listOf(listOf("x".repeat(8)), listOf("y".repeat(8))).map { l -> l.map { it.hashCode() } }, few.map { ops -> ops.map { it.color } })
+        val table = WordTable(List(3) { r -> WordTableRow(listOf(WordTableCell(listOf(para(r, "xxxx", props = plain)), marginLeftPt = 0f, marginRightPt = 0f)), 24f) }, listOf(180f))
+        assertEquals(listOf(2, 1), inside(linked(listOf(table), 200f to 60f, 200f to 60f)).map { it.size })
+        // Boxes that hold nothing more are empty.
+        assertEquals(listOf(1, 0), inside(linked(listOf(para(1, "x", props = plain)), 200f to 60f, 200f to 60f)).map { it.size })
+    }
+
+    @Test
+    fun editingTextOfLinkedBoxesLaysOutAllOfThem() {
+        val engine = WordLayoutEngine(measurer)
+        fun version(n: Int) = doc(linked(listOf(para(1, "x".repeat(n))), 200f to 60f, 200f to 60f))
+        engine.layout(version(20))
+        for (n in listOf(24, 10, 30)) assertEquals(fresh(version(n)), shown(engine.layout(version(n))))
     }
 
     @Test

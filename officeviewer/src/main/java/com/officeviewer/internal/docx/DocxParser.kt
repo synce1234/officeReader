@@ -45,6 +45,7 @@ import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
 import com.officeviewer.model.WordNote
 import com.officeviewer.model.WordParagraph
+import com.officeviewer.model.WordShapes
 import com.officeviewer.model.WordTable
 import com.officeviewer.model.WordTableCell
 import com.officeviewer.model.WordTableRow
@@ -62,6 +63,8 @@ internal class DocxParser(
     private val theme = Theme.parse(pkg.xml(pkg.relByType(main, "/theme")))
     private val styles = Styles(pkg.xml(pkg.relByType(main, "/styles")))
     private val numbering = Numbering(pkg.xml(pkg.relByType(main, "/numbering")))
+    /** The text boxes of each part that say something of others. */
+    private val linked = LinkedHashMap<String, MutableList<Pair<BoxLink, WordShapes>>>()
     private val shapeTypes = HashMap<String, Map<String, XElement>>()
     private val settings = pkg.xml(pkg.relByType(main, "/settings"))
 
@@ -85,12 +88,15 @@ internal class DocxParser(
         footnotes.numbering(settings?.child("footnotePr"), sectPr?.child("footnotePr"))
         endnotes.numbering(settings?.child("endnotePr"), sectPr?.child("endnotePr"))
         val blocks = Reader(main, trackComments = true).blocks(body.children, null)
+        val header = headerFooter(sectPr, "headerReference")
+        val footer = headerFooter(sectPr, "footerReference")
+        linked.values.forEach(DocxShapes::link)
         return WordDocument(
             format = OfficeFormat.DOCX,
             page = page,
             blocks = blocks,
-            header = headerFooter(sectPr, "headerReference"),
-            footer = headerFooter(sectPr, "footerReference"),
+            header = header,
+            footer = footer,
             defaultTabPt = defaultTab,
             footnotes = footnotes.notes,
             endnotes = endnotes.notes,
@@ -1145,7 +1151,9 @@ internal class DocxParser(
             val shown = layers.mapNotNullTo(HashSet()) { it.text }
             for (i in texts.indices) if (i !in shown) extra.addAll(blocks(i))
             if (layers.isEmpty()) return null
-            return DocxShapes.drawing(layers) { i, color -> blocks(i).let { if (color == null) it else colored(it, color) } }
+            val drawing = DocxShapes.drawing(layers) { i, color -> blocks(i).let { if (color == null) it else colored(it, color) } }
+            layers.forEachIndexed { i, l -> l.link?.let { linked.getOrPut(part) { ArrayList() }.add(it to drawing.layers[i]) } }
+            return drawing
         }
 
         /** [blocks] with text of [color] where they do not say. */

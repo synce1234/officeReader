@@ -28,8 +28,10 @@ import com.officeviewer.model.Transform
 import com.officeviewer.model.VAlign
 import com.officeviewer.model.WordArt
 import com.officeviewer.model.WordBlock
+import com.officeviewer.model.WordChain
 import com.officeviewer.model.WordDrawing
 import com.officeviewer.model.WordInline
+import com.officeviewer.model.WordLink
 import com.officeviewer.model.WordParagraph
 import com.officeviewer.model.WordShapes
 import com.officeviewer.model.WordTextBox
@@ -50,6 +52,7 @@ internal class DrawnShape(
     val textColor: Int? = null,
     /** What is in [box] when that is not the text of a text box but said by the shape itself. */
     val own: List<WordBlock>? = null,
+    val link: BoxLink? = null,
 ) {
     /** This shape in a group that is itself turned or mirrored, as [group] says. */
     fun turnedWith(group: Transform): DrawnShape {
@@ -60,8 +63,17 @@ internal class DrawnShape(
         val turn = b.rotation - was.rotation - (if (was.flipV) 180f else 0f) + now.xf.rotation + (if (now.xf.flipV) 180f else 0f)
         val dx = (now.xf.x + now.xf.w / 2 - was.x - was.w / 2) / DocxShapes.EMU
         val dy = (now.xf.y + now.xf.h / 2 - was.y - was.h / 2) / DocxShapes.EMU
-        return DrawnShape(now, b.copy(xPt = b.xPt + dx, yPt = b.yPt + dy, rotation = turn), text, textColor, own)
+        return DrawnShape(now, b.copy(xPt = b.xPt + dx, yPt = b.yPt + dy, rotation = turn), text, textColor, own, link)
     }
+}
+
+/** What a text box says of the boxes its text runs through. */
+internal sealed interface BoxLink {
+    /** The box is number [seq] of those with [id]; the first, which has the text, is 0. */
+    data class Numbered(val id: String, val seq: Int) : BoxLink
+
+    /** The text of the box, which has [name], goes on in that called [next]. */
+    data class Named(val name: String, val next: String?) : BoxLink
 }
 
 /** What the shapes of drawings in Word documents have in common, in whatever way a file holds them. */
@@ -69,7 +81,7 @@ internal object DocxShapes {
     const val EMU = 12700f
 
     /** What is drawn without text between two text boxes, or up to one, with where that is among those of the drawing. */
-    class Layer(val shapes: WordShapes, val text: Int?, val textColor: Int?, val own: List<WordBlock>? = null)
+    class Layer(val shapes: WordShapes, val text: Int?, val textColor: Int?, val own: List<WordBlock>? = null, val link: BoxLink? = null)
 
     /** Puts shapes with no text between them together. */
     fun layers(shapes: List<DrawnShape>): List<Layer> {
@@ -77,7 +89,7 @@ internal object DocxShapes {
         val group = ArrayList<SlideElement>()
         fun end(last: DrawnShape?) {
             if (group.isEmpty()) return
-            out.add(Layer(together(group.toList(), last?.box), last?.text, last?.textColor, last?.own))
+            out.add(Layer(together(group.toList(), last?.box), last?.text, last?.textColor, last?.own, last?.link))
             group.clear()
         }
         for (s in shapes) {
@@ -95,6 +107,35 @@ internal object DocxShapes {
             if (inside == null) l.shapes else with(l.shapes) { WordShapes(xPt, yPt, this.shapes, box, inside) }
         },
     )
+
+    /**
+     * Links the boxes in [found], those of one part in the order of the file, that text runs through. A box that should go on
+     * from another but has text of its own keeps that.
+     */
+    fun link(found: List<Pair<BoxLink, WordShapes>>) {
+        fun chain(shapes: List<WordShapes>) {
+            if (shapes.size < 2 || shapes.any { it.box == null } || shapes.drop(1).any { s -> !isEmpty(s.blocks) }) return
+            val chain = WordChain(shapes[0].blocks, shapes.map { it.box!! })
+            shapes.forEachIndexed { i, s -> s.link = WordLink(chain, i) }
+        }
+        val numbered = LinkedHashMap<String, MutableMap<Int, WordShapes>>()
+        val named = LinkedHashMap<String, Pair<String?, WordShapes>>()
+        for ((link, shapes) in found) when (link) {
+            is BoxLink.Numbered -> numbered.getOrPut(link.id) { HashMap() }.putIfAbsent(link.seq, shapes)
+            is BoxLink.Named -> named.putIfAbsent(link.name, link.next to shapes)
+        }
+        for (boxes in numbered.values) if (0 in boxes) chain(boxes.toSortedMap().values.toList())
+        val later = named.values.mapNotNullTo(HashSet()) { it.first }
+        for ((name, start) in named) {
+            if (name in later || start.first == null) continue
+            val seen = LinkedHashSet<String>()
+            var at: String? = name
+            while (at != null && at in named && seen.add(at)) at = named.getValue(at).first
+            chain(seen.map { named.getValue(it).second })
+        }
+    }
+
+    private fun isEmpty(blocks: List<WordBlock>) = blocks.all { b -> b is WordParagraph && b.inlines.all { it is WordInline.Text && it.text.isBlank() } }
 
     /** What shapes of old files that are letters themselves say. */
     @Suppress("LongParameterList")
@@ -211,7 +252,8 @@ internal object DocxShapes {
         val texts = texts(root)
         return PptxParser.wordShapes(pkg, part, root, theme, w, h).map { s ->
             val text = s.source.child("txbx")?.child(TEXT)?.let { t -> texts.indexOfFirst { it === t } }
-            if (text == null) return@map DrawnShape(s.element)
+            val next = s.source.child("linkedTxbx")
+            if (text == null && next == null) return@map DrawnShape(s.element)
             val body = s.source.child("bodyPr")
             fun inset(name: String, usual: Float) = (body?.floatAttr(name) ?: usual) / EMU
             val anchor = when (body?.attr("anchor")) {
@@ -226,7 +268,8 @@ internal object DocxShapes {
             }
             val geometry = (s.element as? ShapeElement)?.geometry ?: Geometry()
             val box = box(s.element.xf, geometry, listOf(inset("lIns", 91440f), inset("tIns", 45720f), inset("rIns", 91440f), inset("bIns", 45720f)), anchor, turned).copy(art = art(body?.child("prstTxWarp")))
-            DrawnShape(s.element, box, text, PptxParser.textColor(s.source, theme))
+            val link = (next ?: s.source.child("txbx"))?.attr("id")?.let { id -> BoxLink.Numbered(id, if (next == null) 0 else next.intAttr("seq") ?: 1) }
+            DrawnShape(s.element, box, text, PptxParser.textColor(s.source, theme), emptyList<WordBlock>().takeIf { text == null }, link)
         }
     }
 
@@ -433,11 +476,12 @@ internal class VmlShapes(private val kind: (String) -> XElement?, private val im
         val insets = box.attr("inset").orEmpty().split(',')
         fun inset(i: Int, usual: Float) = insets.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { DocxParser.cssLength(it) } ?: usual
         val style = DocxParser.parseCssStyle(box.attr("style"))
+        val link = e.attr("id")?.let { BoxLink.Named(it, style["mso-next-textbox"]?.removePrefix("#")) }
         val turned = if (style["layout-flow"]?.startsWith("vertical") != true) 0 else if (style["mso-layout-flow-alt"] == "bottom-to-top") -1 else 1
         val anchor = DocxParser.parseCssStyle(e.attr("style"))["v-text-anchor"].orEmpty().let {
             if (it.startsWith("middle")) VAlign.CENTER else if (it.startsWith("bottom")) VAlign.BOTTOM else VAlign.TOP
         }
-        out.add(DrawnShape(element, DocxShapes.box(t, geometry, listOf(inset(0, 7.2f), inset(1, 3.6f), inset(2, 7.2f), inset(3, 3.6f)), anchor, turned), text))
+        out.add(DrawnShape(element, DocxShapes.box(t, geometry, listOf(inset(0, 7.2f), inset(1, 3.6f), inset(2, 7.2f), inset(3, 3.6f)), anchor, turned), text, link = link))
     }
 
     private fun line(e: XElement): LineStyle? = if (isOff(e.attr("stroked")) || isOff(e.child("stroke")?.attr("on"))) null else LineStyle(

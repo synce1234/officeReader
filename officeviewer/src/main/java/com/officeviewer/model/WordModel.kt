@@ -248,7 +248,15 @@ class WordDrawing(val layers: List<WordShapes>)
  * Some shapes of a drawing, with their top left at ([xPt], [yPt]), and the text of the last of them: [blocks], in [box].
  * The text of [shapes] themselves is always empty.
  */
-class WordShapes(val xPt: Float, val yPt: Float, val shapes: Diagram, val box: WordTextBox? = null, val blocks: List<WordBlock> = emptyList())
+class WordShapes(val xPt: Float, val yPt: Float, val shapes: Diagram, val box: WordTextBox? = null, val blocks: List<WordBlock> = emptyList()) {
+    /** The boxes that text runs through from the first to the next, and which of them this is; only the first has [blocks]. */
+    internal var link: WordLink? = null
+}
+
+/** Text boxes that [blocks] fill one after the other. */
+internal class WordChain(val blocks: List<WordBlock>, val boxes: List<WordTextBox>)
+
+internal class WordLink(val chain: WordChain, val index: Int)
 
 /** Room for text, turned [rotation] degrees clockwise about its middle. Its size and insets are those before that. */
 data class WordTextBox(
