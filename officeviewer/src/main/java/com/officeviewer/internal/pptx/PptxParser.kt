@@ -8,6 +8,8 @@ import com.officeviewer.internal.Theme
 import com.officeviewer.internal.chart.ChartParts
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.docx.Numbering
+import com.officeviewer.internal.shape.PresetShapes
+import com.officeviewer.internal.shape.ShapeGuides
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.LinkTarget
@@ -291,7 +293,7 @@ internal class PptxParser(
             else -> styleFill(style, colors)
         }
         val line = lineOf(spPr?.child("ln") ?: lay?.path("spPr", "ln") ?: mas?.path("spPr", "ln"), style, colors)
-        val geometry = geometry(spPr) ?: geometry(lay?.child("spPr")) ?: Geometry()
+        val geometry = geometry(spPr, t) ?: geometry(lay?.child("spPr"), t) ?: Geometry()
         val text = e.child("txBody")?.let { textBody(it, e, lay, mas, ctx, style, part = part) }
         // SmartArt shapes may place and rotate text independently via dsp:txXfrm.
         val txT = e.child("txXfrm")?.let { transform(it, xf) }
@@ -315,7 +317,7 @@ internal class PptxParser(
                 val style = e.child("style")
                 val t = transform(spPr?.child("xfrm"), xf) ?: frame ?: return
                 val fill = if (hasFill(spPr)) fill(spPr!!, part, ctx.colors) else styleFill(style, ctx.colors)
-                out.add(WordShape(ShapeElement(t, geometry(spPr) ?: Geometry(), fill, lineOf(spPr?.child("ln"), style, ctx.colors), null), e))
+                out.add(WordShape(ShapeElement(t, geometry(spPr, t) ?: Geometry(), fill, lineOf(spPr?.child("ln"), style, ctx.colors), null), e))
             }
             "pic" -> picture(e, part, ctx, xf)?.let { out.add(WordShape(it, e)) }
             "wgp", "grpSp" -> {
@@ -346,7 +348,7 @@ internal class PptxParser(
             cropRight = crop("r"),
             cropBottom = crop("b"),
             line = lineOf(spPr?.child("ln"), e.child("style"), ctx.colors),
-            geometry = geometry(spPr) ?: Geometry(),
+            geometry = geometry(spPr, t) ?: Geometry(),
         )
     }
 
@@ -544,7 +546,8 @@ internal class PptxParser(
         return refColor?.let { LineStyle(6350f * refIdx, it) }
     }
 
-    private fun geometry(spPr: XElement?): Geometry? {
+    /** The outline [spPr] says for a shape at [at]. */
+    private fun geometry(spPr: XElement?, at: Transform): Geometry? {
         spPr ?: return null
         spPr.child("prstGeom")?.let { pg ->
             val adj = HashMap<String, Float>()
@@ -555,37 +558,29 @@ internal class PptxParser(
             return Geometry(pg.attr("prst") ?: "rect", adj)
         }
         val cg = spPr.child("custGeom") ?: return null
+        val guides = ShapeGuides(at.w.toDouble(), at.h.toDouble())
+        for (list in listOf("avLst", "gdLst")) cg.child(list)?.children("gd")?.forEach { guides.add(it.attr("name") ?: "", it.attr("fmla") ?: "") }
         val paths = cg.child("pathLst")?.children("path")?.map { p ->
-            fun num(e: XElement?, a: String) = e?.attr(a)?.toFloatOrNull() ?: 0f
+            fun num(e: XElement, a: String) = e.attr(a)?.let { guides[it].toFloat() } ?: 0f
             val cmds = ArrayList<PathCommand>()
             for (c in p.children) {
-                val pts = c.children("pt")
+                val v = c.children("pt").flatMap { listOf(num(it, "x"), num(it, "y")) }
                 when (c.name) {
-                    "moveTo" -> pts.firstOrNull()?.let { cmds.add(PathCommand.MoveTo(num(it, "x"), num(it, "y"))) }
-                    "lnTo" -> pts.firstOrNull()?.let { cmds.add(PathCommand.LineTo(num(it, "x"), num(it, "y"))) }
-                    "cubicBezTo" -> if (pts.size >= 3) {
-                        cmds.add(
-                            PathCommand.CubicTo(
-                                num(pts[0], "x"), num(pts[0], "y"), num(pts[1], "x"), num(pts[1], "y"),
-                                num(pts[2], "x"), num(pts[2], "y"),
-                            ),
-                        )
-                    }
-                    "quadBezTo" -> if (pts.size >= 2) {
-                        cmds.add(PathCommand.QuadTo(num(pts[0], "x"), num(pts[0], "y"), num(pts[1], "x"), num(pts[1], "y")))
-                    }
-                    "arcTo" -> cmds.add(
-                        PathCommand.ArcTo(num(c, "wR"), num(c, "hR"), num(c, "stAng") / 60000f, num(c, "swAng") / 60000f),
-                    )
+                    "moveTo" -> if (v.size >= 2) cmds.add(PathCommand.MoveTo(v[0], v[1]))
+                    "lnTo" -> if (v.size >= 2) cmds.add(PathCommand.LineTo(v[0], v[1]))
+                    "cubicBezTo" -> if (v.size >= 6) cmds.add(PathCommand.CubicTo(v[0], v[1], v[2], v[3], v[4], v[5]))
+                    "quadBezTo" -> if (v.size >= 4) cmds.add(PathCommand.QuadTo(v[0], v[1], v[2], v[3]))
+                    "arcTo" -> cmds.add(PathCommand.ArcTo(num(c, "wR"), num(c, "hR"), num(c, "stAng") / 60000f, num(c, "swAng") / 60000f))
                     "close" -> cmds.add(PathCommand.Close)
                 }
             }
             GeomPath(
-                w = p.floatAttr("w") ?: 0f,
-                h = p.floatAttr("h") ?: 0f,
+                w = p.floatAttr("w")?.takeIf { it > 0f } ?: at.w,
+                h = p.floatAttr("h")?.takeIf { it > 0f } ?: at.h,
                 commands = cmds,
                 filled = p.attr("fill") != "none",
                 stroked = p.attr("stroke") != "0" && p.attr("stroke") != "false",
+                shade = PresetShapes.shade(p.attr("fill")),
             )
         } ?: emptyList()
         return Geometry("custom", emptyMap(), paths)

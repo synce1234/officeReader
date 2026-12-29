@@ -215,6 +215,8 @@ class GeomPath(
     val commands: List<PathCommand>,
     val filled: Boolean = true,
     val stroked: Boolean = true,
+    /** How much lighter its fill is than that of the shape, up to 1; below 0 it is darker. */
+    val shade: Float = 0f,
 )
 
 sealed interface PathCommand {

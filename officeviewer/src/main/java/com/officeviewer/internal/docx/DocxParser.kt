@@ -62,6 +62,7 @@ internal class DocxParser(
     private val theme = Theme.parse(pkg.xml(pkg.relByType(main, "/theme")))
     private val styles = Styles(pkg.xml(pkg.relByType(main, "/styles")))
     private val numbering = Numbering(pkg.xml(pkg.relByType(main, "/numbering")))
+    private val shapeTypes = HashMap<String, Map<String, XElement>>()
     private val settings = pkg.xml(pkg.relByType(main, "/settings"))
 
     /** Word version the file was laid out for: 12 = 2007, 14 = 2010, 15 = 2013 and later. */
@@ -1173,12 +1174,22 @@ internal class DocxParser(
             }
         }
 
+        /** The type of VML shapes with [id], which is anywhere in the part. */
+        private fun shapeType(id: String): XElement? = shapeTypes.getOrPut(part) {
+            val out = HashMap<String, XElement>()
+            fun walk(e: XElement) {
+                if (e.name == "shapetype") e.attr("id")?.let { if (it !in out) out[it] = e } else e.children.forEach(::walk)
+            }
+            pkg.xml(part)?.let(::walk)
+            out
+        }[id]
+
         private fun vml(e: XElement, out: MutableList<WordInline>, extra: MutableList<WordBlock>) {
             for (shape in e.children) {
                 if (shape.name !in VmlShapes.SHAPES) continue
                 val style = parseCssStyle(shape.attr("style"))
                 // Read even when the shapes are known, for where they are.
-                val drawn = runCatching { VmlShapes(::image).read(shape) }.getOrNull()
+                val drawn = runCatching { VmlShapes(::shapeType, ::image).read(shape) }.getOrNull()
                 val drawing = shapes(shape, "", extra) { drawn?.shapes.orEmpty() }
                 if (drawing == null || drawn == null) continue
                 // A picture alone stays one.

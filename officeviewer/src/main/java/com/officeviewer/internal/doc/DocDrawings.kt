@@ -5,6 +5,7 @@ import com.officeviewer.internal.diagram.OfficeArt
 import com.officeviewer.internal.docx.DocxShapes
 import com.officeviewer.internal.docx.DrawnShape
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.internal.shape.OldShapes
 import com.officeviewer.model.Geometry
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.PageSetup
@@ -155,7 +156,7 @@ internal class DocDrawings(
     private fun isTurned(n: Node): Boolean =
         n.area != null && (n.shape.rotation != 0f || n.shape.flips.first || n.shape.flips.second || n.children.any { isTurned(it) })
 
-    private fun isLeftOut(type: Int) = type == PICTURE_FRAME || OfficeArt.isWordArt(type)
+    private fun isLeftOut(type: Int) = type == PICTURE_FRAME || OldShapes.isWordArt(type)
 
     /** [shape] at [box] in EMU, as its file says. */
     private fun turned(shape: OfficeArt.Shape, box: Box) = Transform(box.x * EMU, box.y * EMU, box.w * EMU, box.h * EMU, shape.rotation, shape.flips.first, shape.flips.second)
@@ -192,12 +193,11 @@ internal class DocDrawings(
         if (isLeftOut(s.type)) return null
         val own = s.properties()
         val all = usual + own
-        val path = s.path
-        val preset = OfficeArt.preset(s.type)
-        val adjust = if (preset == "roundRect") own[0x0147]?.let { mapOf("adj" to (it / 21600f * 100000f).coerceIn(0f, 50000f)) }.orEmpty() else emptyMap()
-        val geometry = if (path != null) Geometry("custom", paths = listOf(path)) else Geometry(preset, adjust)
+        val paths = s.paths(at.w, at.h)
+        val geometry = if (paths.isNotEmpty()) Geometry("custom", paths = paths) else OldShapes.geometry(s.type, s.adjust, at.w, at.h)
+        val preset = geometry.preset
         // Of a shape of its own kind whose path is not read only the text is shown.
-        val known = path != null || s.type != 0
+        val known = paths.isNotEmpty() || s.type != 0
         val fill = if (!known || OfficeArt.isLine(preset)) null else OfficeArt.fill(own, all, usual[0x01BF], SCHEME, true, ::image)
         val line = if (!known) null else OfficeArt.line(own, all, usual[0x01FF], SCHEME, true)
         val element = ShapeElement(at, geometry, fill, line, null)

@@ -807,7 +807,7 @@ internal class SlideSceneBuilder(private val measurer: TextMeasurer) {
                 is PictureElement -> {
                     images.add(el.image)
                     if (el.geometry.preset != "rect" || el.geometry.paths.isNotEmpty()) {
-                        SlideGeometry.build(el.geometry, el.xf.w / EMU_PT, el.xf.h / EMU_PT).fill?.let { picClips[el] = it }
+                        SlideGeometry.build(el.geometry, el.xf.w / EMU_PT, el.xf.h / EMU_PT).filled()?.let { picClips[el] = it }
                     }
                 }
                 is TableElement -> rows[el] = layoutTable(el, texts)
@@ -1065,20 +1065,24 @@ private class SlidePainter(
         inBox(el.xf, mirror = true) { w, h ->
             val sp = scene.shapes[el] ?: SlideGeometry.build(el.geometry, w, h)
             val fill = el.fill
-            val fillPath = sp.fill
-            if (fill != null && fillPath != null) drawFill(fill, fillPath, w, h)
-            el.line?.let { ln ->
-                val lw = max(ln.widthEmu / EMU_PT, px)
+            val line = el.line
+            val lw = max((line?.widthEmu ?: 0f) / EMU_PT, px)
+            val stroke = Stroke(
+                width = lw,
+                cap = StrokeCap.Butt,
+                join = StrokeJoin.Miter,
+                pathEffect = if (line?.dashed == true) slideDash(lw * 4, lw * 3) else null,
+            )
+            val opacity = if (fill is Fill.Solid) Color(fill.color).alpha else 1f
+            for (p in sp.parts) {
+                if (fill != null && p.filled) {
+                    drawFill(fill, p.path, w, h)
+                    if (p.shade != 0f) drawPath(p.path, (if (p.shade > 0f) Color.White else Color.Black).copy(alpha = abs(p.shade) * opacity))
+                }
+                if (line != null && p.stroked) drawPath(p.path, Color(line.color), style = stroke)
+            }
+            line?.let { ln ->
                 val color = Color(ln.color)
-                drawPath(
-                    sp.stroke, color,
-                    style = Stroke(
-                        width = lw,
-                        cap = StrokeCap.Butt,
-                        join = StrokeJoin.Miter,
-                        pathEffect = if (ln.dashed) slideDash(lw * 4, lw * 3) else null,
-                    ),
-                )
                 if (ln.headArrow) sp.start?.let { arrow(it.first, it.second, lw, color) }
                 if (ln.tailArrow) sp.end?.let { arrow(it.first, it.second, lw, color) }
             }

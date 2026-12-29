@@ -4,7 +4,9 @@ import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.docx.DocxEditSession
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.model.Fill
+import com.officeviewer.model.GeomPath
 import com.officeviewer.model.HAlign
+import com.officeviewer.model.PathCommand
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.TextWrap
 import com.officeviewer.model.VAlign
@@ -200,6 +202,88 @@ class DocxShapeTest {
         assertEquals(10f to 10f, inline.drawing.middle(0))
         assertEquals(60f to 10f, inline.drawing.middle(1))
         assertTrue(inline.drawing.shapes()[1].line!!.tailArrow)
+    }
+
+    /** Where [path] goes, in hundredths of its size: the ends of its lines and curves. */
+    private fun ends(path: GeomPath): List<Pair<Int, Int>?> = path.commands.map { c ->
+        fun at(x: Float, y: Float) = Math.round(x / path.w * 100) to Math.round(y / path.h * 100)
+        when (c) {
+            is PathCommand.MoveTo -> at(c.x, c.y)
+            is PathCommand.LineTo -> at(c.x, c.y)
+            is PathCommand.CubicTo -> at(c.x3, c.y3)
+            is PathCommand.QuadTo -> at(c.x2, c.y2)
+            is PathCommand.ArcTo -> null
+            PathCommand.Close -> null
+        }
+    }
+
+    @Test
+    fun readsPathsWithGuides() {
+        val custom = """<wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(200)}" cy="${emu(100)}"/></a:xfrm><a:custGeom><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst>""" +
+            """<a:gdLst><a:gd name="x1" fmla="*/ w adj 100000"/><a:gd name="y1" fmla="+- b 0 hd4"/><a:gd name="turn" fmla="+- cd4 0 0"/></a:gdLst><a:pathLst><a:path fill="darken"><a:moveTo><a:pt x="x1" y="t"/></a:moveTo><a:lnTo><a:pt x="r" y="y1"/></a:lnTo><a:arcTo wR="wd2" hR="100" stAng="0" swAng="turn"/><a:close/></a:path></a:pathLst></a:custGeom></wps:spPr></wps:wsp>"""
+        val g = open(docx(holding("a", 200, 100, custom))).floating().single().drawing!!.shapes().single().geometry
+        val path = g.paths.single()
+        assertEquals(emu(200).toFloat() to emu(100).toFloat(), path.w to path.h)
+        assertEquals(PathCommand.MoveTo(emu(50).toFloat(), 0f), path.commands[0])
+        assertEquals(PathCommand.LineTo(emu(200).toFloat(), emu(75).toFloat()), path.commands[1])
+        assertEquals(PathCommand.ArcTo(emu(100).toFloat(), 100f, 0f, 90f), path.commands[2])
+        assertTrue(path.filled && path.shade < 0)
+    }
+
+    private fun vml(shapes: String): List<ShapeElement> =
+        (open(docx("<w:p><w:r><w:pict>$shapes</w:pict></w:r></w:p>")).blocks[0] as WordParagraph).inlines.filterIsInstance<WordInline.DrawingObject>().flatMap { it.drawing.shapes() }
+
+    @Test
+    fun readsVmlPaths() {
+        val size = "style=\"width:100pt;height:100pt\""
+        fun one(attributes: String, inner: String = "") = vml("<v:shape $size $attributes>$inner</v:shape>").single()
+
+        // Numbers left out are 0, "r" goes on from where it is; each part up to "e" is on its own.
+        val lines = one("""coordsize="200,200" path="m,l,100r100,nsxem100,100l200,200nfe" fillcolor="red"""")
+        assertEquals(listOf(listOf(0 to 0, 0 to 50, 50 to 50, null), listOf(50 to 50, 100 to 100)), lines.geometry.paths.map(::ends))
+        assertEquals(listOf(true to false, false to true), lines.geometry.paths.map { it.filled to it.stroked })
+        assertEquals(0xFFFF0000.toInt(), (lines.fill as Fill.Solid).color)
+
+        // The outer circle of a ring, from quarters that turn one way and the other.
+        val ring = one("""coordsize="21600,21600" path="m,10800qy10800,,21600,10800,10800,21600,,10800xe"""")
+        assertEquals(listOf(0 to 50, 50 to 0, 100 to 50, 50 to 100, 0 to 50, null), ends(ring.geometry.paths.single()))
+        val quarter = ring.geometry.paths.single().commands[1] as PathCommand.CubicTo
+        assertEquals("starts upwards", 0f, quarter.x1)
+        assertEquals("ends to the right", 0f, quarter.y2)
+
+        // Turned from the left over the top to the right: angles go against the clock, the second is how far.
+        val arch = one("""coordsize="21600,21600" path="al10800,10800,10800,10800,-11796480,-11796480e"""")
+        assertEquals(listOf(0 to 50, 50 to 0, 100 to 50), ends(arch.geometry.paths.single()))
+        // The same with a box around the circle and lines to its ends; the other way it goes under.
+        assertEquals(listOf(0 to 50, 50 to 0, 100 to 50), ends(one("""coordsize="100,100" path="wr0,0,100,100,0,50,100,50e"""").geometry.paths.single()))
+        assertEquals(listOf(0 to 50, 50 to 100, 100 to 50), ends(one("""coordsize="100,100" path="ar0,0,100,100,0,50,100,50e"""").geometry.paths.single()))
+    }
+
+    @Test
+    fun readsVmlPathsWithFormulas() {
+        val formulas = """<v:formulas><v:f eqn="val #0"/><v:f eqn="sum 21600 0 @0"/><v:f eqn="prod @0 1 2"/><v:f eqn="if @2 width 0"/></v:formulas>"""
+        val type = """<v:shapetype id="_x0000_t999" coordsize="21600,21600" adj="5400" path="m@0,l@1,,@3,21600,@2,10800xe">$formulas</v:shapetype>"""
+        val size = "style=\"width:100pt;height:50pt\""
+        val shapes = vml("""$type<v:shape type="#_x0000_t999" $size/><v:shape type="#_x0000_t999" $size adj="10800"/>""")
+        assertEquals(listOf(25 to 0, 75 to 0, 100 to 100, 13 to 50, null), ends(shapes[0].geometry.paths.single()))
+        assertEquals(listOf(50 to 0, 50 to 0, 100 to 100, 25 to 50, null), ends(shapes[1].geometry.paths.single()))
+        // A usual shape stays one, with what it is adjusted to.
+        val arrow = vml("""<v:shape type="#_x0000_t13" $size adj="10800,2700"/>""").single().geometry
+        assertEquals("rightArrow" to emptyList<GeomPath>(), arrow.preset to arrow.paths)
+        // Three quarters of the height, and a head as long as the shape is high.
+        assertEquals(mapOf("adj1" to 75000f, "adj2" to 100000f), arrow.adjust)
+    }
+
+    @Test
+    fun readsVmlLinesWithPointsOfTheirOwn() {
+        val shapes = vml(
+            """<v:group style="width:100pt;height:100pt" coordsize="100,100"><v:polyline points="10,20,30,60,50,20" filled="f"/><v:curve from="0,0" control1="0,50" control2="100,50" to="100,100"/>""" +
+                """<v:arc style="left:20;top:20;width:40;height:40" startangle="0" endangle="90"/></v:group>""",
+        )
+        assertEquals(40f to 40f, shapes[0].xf.w / 12700 to shapes[0].xf.h / 12700)
+        assertEquals(listOf(0 to 0, 50 to 100, 100 to 0), ends(shapes[0].geometry.paths.single()))
+        assertEquals(listOf(0 to 0, 100 to 100), ends(shapes[1].geometry.paths.single()))
+        assertEquals(listOf(50 to 0, 100 to 50), ends(shapes[2].geometry.paths.single()))
     }
 
     @Test

@@ -2,11 +2,13 @@ package com.officeviewer.internal.diagram
 
 import com.officeviewer.internal.Colors
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.internal.shape.OldFormula
+import com.officeviewer.internal.shape.OldPath
+import com.officeviewer.internal.shape.OldSpace
 import com.officeviewer.model.Fill
 import com.officeviewer.model.GeomPath
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.LineStyle
-import com.officeviewer.model.PathCommand
 import com.officeviewer.model.PictureLook
 import com.officeviewer.model.Transform
 import com.officeviewer.model.WrapPoint
@@ -32,11 +34,15 @@ internal object OfficeArt {
     private const val OUTLINE = 0x0383
     private const val VERTICES = 0x0145
     private const val SEGMENTS = 0x0146
+    private const val ADJUST = 0x0147
+    private const val ADJUSTS = 8
+    private const val LIMO = 0x0153
+    private const val FORMULAS = 0x0156
+
+    /** What formulas call the value of the first of them. */
+    private const val FIRST_VALUE = 0x0400
     private const val TEXT = 0x0080
     private const val CLIENT_TEXT = 0xF00D
-
-    /** The most commands a path of a shape may have. */
-    private const val MAX_COMMANDS = 20_000
 
     /** An array starts with how many there are, for how many there is room, and the size of one. */
     private const val ARRAY_HEADER = 6
@@ -116,7 +122,7 @@ internal object OfficeArt {
             }
         }
 
-        /** What the shape is: see [preset]. */
+        /** What the shape is: see [OldShapes]. */
         val type: Int get() = record(SHAPE_ID, 8)?.let { LE.u16(data, it.start) ushr 4 } ?: 0
 
         /** Whether it is mirrored, from left to right and from top to bottom. */
@@ -134,57 +140,101 @@ internal object OfficeArt {
         /** All its properties by their numbers; those too long for the table with their size. */
         fun properties(): Map<Int, Int> = tableOfProperties(records(data, from, to).filter { it.type in TABLES })
 
-        /** The path of a shape that is none of the usual ones; null when it has none or it says things that are not read. */
-        val path: GeomPath? get() {
-            val points = points(VERTICES)?.takeIf { it.size >= 2 } ?: return null
-            // Points may come from formulas.
-            if (points.any { (x, y) -> x ushr 16 == 0x8000 || y ushr 16 == 0x8000 }) return null
-            val left = (property(0x0140) ?: 0).toFloat()
-            val top = (property(0x0141) ?: 0).toFloat()
+        /** What it is adjusted to, null where that is as usual. */
+        val adjust: List<Int?> get() = properties().let { all -> List(ADJUSTS) { all[ADJUST + it] } }
+
+        /** What its formulas give when it is in [space]. */
+        private fun values(space: OldSpace): List<Double> {
+            val formulas = longValue(FORMULAS)?.takeIf { it.size >= ARRAY_HEADER } ?: return emptyList()
+            val adjust = adjust
+            val out = ArrayList<Double>()
+            for (i in 0 until minOf(LE.u16(formulas, 0), (formulas.size - ARRAY_HEADER) / 8, OldFormula.MOST)) {
+                val at = ARRAY_HEADER + i * 8
+                val kind = LE.u16(formulas, at)
+                fun p(n: Int): Double {
+                    val v = LE.u16(formulas, at + 2 * n)
+                    if (kind and (0x1000 shl n) == 0) return v.toDouble()
+                    return when (v) {
+                        in ADJUST until ADJUST + ADJUSTS -> (adjust[v - ADJUST] ?: 0).toDouble()
+                        in FIRST_VALUE until FIRST_VALUE + OldFormula.MOST -> out.getOrNull(v - FIRST_VALUE) ?: 0.0
+                        else -> OldFormula.named(v, space) ?: 0.0
+                    }
+                }
+                out.add(OldFormula.result(OldFormula.NAMES.getOrNull(kind and 0x1FFF).orEmpty(), p(1), p(2), p(3)))
+            }
+            return out
+        }
+
+        /** The paths of a shape of [toW] by [toH] EMU that is none of the usual ones; empty when it has none or they are broken. */
+        fun paths(toW: Float, toH: Float): List<GeomPath> {
+            val points = points(VERTICES)?.takeIf { it.size >= 2 } ?: return emptyList()
+            val left = property(0x0140) ?: 0
+            val top = property(0x0141) ?: 0
             val w = (property(0x0142) ?: 21600) - left
             val h = (property(0x0143) ?: 21600) - top
-            if (w <= 0 || h <= 0) return null
-            fun x(i: Int) = points[i].first - left
-            fun y(i: Int) = points[i].second - top
-            val out = ArrayList<PathCommand>()
+            if (w <= 0 || h <= 0) return emptyList()
+            val limo = property(LIMO)?.takeIf { it != Int.MIN_VALUE }?.let { x -> property(LIMO + 1)?.takeIf { it != Int.MIN_VALUE }?.let { x.toDouble() to it.toDouble() } }
+            val space = OldSpace(left.toDouble(), top.toDouble(), w.toDouble(), h.toDouble(), toW.toDouble(), toH.toDouble(), limo)
+            val values = values(space)
+            // Points may come from formulas.
+            fun value(v: Int) = if (v ushr 16 == 0x8000) values.getOrNull(v and 0xFFFF) ?: 0.0 else v.toDouble()
+            val all = points.map { (x, y) -> value(x) to value(y) }
+            val path = OldPath(space)
             val segments = longValue(SEGMENTS)?.takeIf { it.size >= ARRAY_HEADER }
             if (segments == null) {
-                out.add(PathCommand.MoveTo(x(0), y(0)))
-                for (i in 1 until points.size) out.add(PathCommand.LineTo(x(i), y(i)))
-                if ((property(0x0144) ?: 1) and 1 != 0) out.add(PathCommand.Close)
-                return GeomPath(w, h, out)
+                path.move(all[0].first, all[0].second)
+                for (i in 1 until all.size) path.line(all[i].first, all[i].second)
+                if ((property(0x0144) ?: 1) and 1 != 0) path.close()
+                return path.paths()
             }
-            var at = 0
-            var filled = true
-            var stroked = true
+            return try {
+                segments(segments, all.iterator(), path)
+                path.paths()
+            } catch (_: NoSuchElementException) {
+                // Points that are not there.
+                emptyList()
+            } catch (_: IllegalArgumentException) {
+                emptyList()
+            }
+        }
+
+        /** Adds what [segments] do with [points] to [path]. */
+        private fun segments(segments: ByteArray, points: Iterator<Pair<Double, Double>>, path: OldPath) {
             for (i in 0 until minOf(LE.u16(segments, 0), (segments.size - ARRAY_HEADER) / 2)) {
                 val s = LE.u16(segments, ARRAY_HEADER + i * 2)
                 val count = s and 0x1FFF
                 when (s ushr 13) {
-                    0 -> repeat(count.coerceAtLeast(1)) {
-                        if (at >= points.size) return null
-                        out.add(PathCommand.LineTo(x(at), y(at++)))
-                    }
+                    0 -> repeat(count.coerceAtLeast(1)) { points.next().let { (x, y) -> path.line(x, y) } }
                     1 -> repeat(count.coerceAtLeast(1)) {
-                        if (at + 3 > points.size) return null
-                        out.add(PathCommand.CubicTo(x(at), y(at), x(at + 1), y(at + 1), x(at + 2), y(at + 2)))
-                        at += 3
+                        val (a, b, c) = List(3) { points.next() }
+                        path.curve(a.first, a.second, b.first, b.second, c.first, c.second)
                     }
-                    2 -> {
-                        if (at >= points.size) return null
-                        out.add(PathCommand.MoveTo(x(at), y(at++)))
-                    }
-                    3 -> out.add(PathCommand.Close)
-                    4 -> Unit
-                    else -> when (s ushr 8 and 0x1F) {
-                        in 1..9 -> return null
-                        10 -> filled = false
-                        11 -> stroked = false
-                    }
+                    2 -> points.next().let { (x, y) -> path.move(x, y) }
+                    3 -> path.close()
+                    4 -> path.end()
+                    5 -> escape(s ushr 8 and 0x1F, s and 0xFF, points, path)
                 }
-                if (out.size > MAX_COMMANDS) return null
             }
-            return if (out.firstOrNull() is PathCommand.MoveTo) GeomPath(w, h, out, filled, stroked) else null
+        }
+
+        /** Adds what the segment of [kind] (MSOPATHESCAPE) does with [count] of [points] to [path]. */
+        private fun escape(kind: Int, count: Int, points: Iterator<Pair<Double, Double>>, path: OldPath) {
+            when (kind) {
+                1, 2 -> repeat(count / 3) {
+                    val (middle, size, turn) = List(3) { points.next() }
+                    path.angles(middle.first, middle.second, size.first, size.second, turn.first, turn.second, joined = kind == 1)
+                }
+                in 3..6 -> repeat(count / 4) {
+                    val (a, b, from, to) = List(4) { points.next() }
+                    path.arc(a.first, a.second, b.first, b.second, from.first, from.second, to.first, to.second, clockwise = kind >= 5, joined = kind == 3 || kind == 5)
+                }
+                7, 8 -> path.quadrants(kind == 7, List(count) { points.next() })
+                9 -> path.quadratics(List(count) { points.next() })
+                10 -> path.noFill()
+                11 -> path.noLine()
+                // Colors, which are not shown.
+                0x15, 0x16 -> points.next()
+            }
         }
 
         /** The value of property [wanted] that is too long for the table of properties. */
@@ -225,148 +275,6 @@ internal object OfficeArt {
             return null
         }
     }
-
-    /** Whether shapes of type [spt] are letters bent along lines, which are not drawn. */
-    fun isWordArt(spt: Int) = spt in 24..31 || spt in 136..175
-
-    /** The name DrawingML has for a shape of type [spt]; "rect" for those that are not told apart. */
-    fun preset(spt: Int): String = PRESETS[spt] ?: "rect"
-
-    private val PRESETS = mapOf(
-        2 to "roundRect",
-        3 to "ellipse",
-        4 to "diamond",
-        5 to "triangle",
-        6 to "rtTriangle",
-        7 to "parallelogram",
-        8 to "trapezoid",
-        9 to "hexagon",
-        10 to "octagon",
-        11 to "plus",
-        12 to "star5",
-        13 to "rightArrow",
-        14 to "rightArrow",
-        15 to "homePlate",
-        16 to "cube",
-        17 to "wedgeRoundRectCallout",
-        18 to "star16",
-        19 to "arc",
-        20 to "line",
-        21 to "plaque",
-        22 to "can",
-        23 to "donut",
-        32 to "straightConnector1",
-        33 to "bentConnector2",
-        34 to "bentConnector3",
-        35 to "bentConnector4",
-        36 to "bentConnector5",
-        37 to "curvedConnector2",
-        38 to "curvedConnector3",
-        39 to "curvedConnector4",
-        40 to "curvedConnector5",
-        41 to "callout1",
-        42 to "callout2",
-        43 to "callout3",
-        44 to "accentCallout1",
-        45 to "accentCallout2",
-        46 to "accentCallout3",
-        47 to "borderCallout1",
-        48 to "borderCallout2",
-        49 to "borderCallout3",
-        50 to "accentBorderCallout1",
-        51 to "accentBorderCallout2",
-        52 to "accentBorderCallout3",
-        53 to "ribbon",
-        54 to "ribbon2",
-        55 to "chevron",
-        56 to "pentagon",
-        57 to "noSmoking",
-        58 to "star8",
-        59 to "star16",
-        60 to "star32",
-        61 to "wedgeRectCallout",
-        62 to "wedgeRoundRectCallout",
-        63 to "wedgeEllipseCallout",
-        64 to "wave",
-        65 to "foldedCorner",
-        66 to "leftArrow",
-        67 to "downArrow",
-        68 to "upArrow",
-        69 to "leftRightArrow",
-        70 to "upDownArrow",
-        71 to "irregularSeal1",
-        72 to "irregularSeal2",
-        73 to "lightningBolt",
-        74 to "heart",
-        76 to "quadArrow",
-        77 to "leftArrowCallout",
-        78 to "rightArrowCallout",
-        79 to "upArrowCallout",
-        80 to "downArrowCallout",
-        81 to "leftRightArrowCallout",
-        82 to "upDownArrowCallout",
-        83 to "quadArrowCallout",
-        84 to "bevel",
-        85 to "leftBracket",
-        86 to "rightBracket",
-        87 to "leftBrace",
-        88 to "rightBrace",
-        89 to "leftUpArrow",
-        90 to "bentUpArrow",
-        91 to "bentArrow",
-        92 to "star24",
-        93 to "stripedRightArrow",
-        94 to "notchedRightArrow",
-        95 to "blockArc",
-        96 to "smileyFace",
-        97 to "verticalScroll",
-        98 to "horizontalScroll",
-        99 to "circularArrow",
-        100 to "circularArrow",
-        101 to "uturnArrow",
-        102 to "curvedRightArrow",
-        103 to "curvedLeftArrow",
-        104 to "curvedUpArrow",
-        105 to "curvedDownArrow",
-        106 to "cloudCallout",
-        107 to "ellipseRibbon",
-        108 to "ellipseRibbon2",
-        109 to "flowChartProcess",
-        110 to "flowChartDecision",
-        111 to "flowChartInputOutput",
-        112 to "flowChartPredefinedProcess",
-        113 to "flowChartInternalStorage",
-        114 to "flowChartDocument",
-        115 to "flowChartMultidocument",
-        116 to "flowChartTerminator",
-        117 to "flowChartPreparation",
-        118 to "flowChartManualInput",
-        119 to "flowChartManualOperation",
-        120 to "flowChartConnector",
-        121 to "flowChartPunchedCard",
-        122 to "flowChartPunchedTape",
-        123 to "flowChartSummingJunction",
-        124 to "flowChartOr",
-        125 to "flowChartCollate",
-        126 to "flowChartSort",
-        127 to "flowChartExtract",
-        128 to "flowChartMerge",
-        129 to "flowChartOfflineStorage",
-        130 to "flowChartOnlineStorage",
-        131 to "flowChartMagneticTape",
-        132 to "flowChartMagneticDisk",
-        133 to "flowChartMagneticDrum",
-        134 to "flowChartDisplay",
-        135 to "flowChartDelay",
-        176 to "flowChartAlternateProcess",
-        177 to "flowChartOffpageConnector",
-        183 to "sun",
-        184 to "moon",
-        185 to "bracketPair",
-        186 to "bracePair",
-        187 to "star4",
-        188 to "doubleWave",
-    )
 
     fun isLine(preset: String) = preset == "line" || preset == "straightConnector1" || preset.startsWith("bentConnector") || preset.startsWith("curvedConnector")
 

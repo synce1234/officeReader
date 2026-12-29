@@ -192,6 +192,67 @@ class DocShapeTest {
         assertTrue(broken.geometry.paths.isEmpty() && broken.fill == null && broken.line == null)
     }
 
+    /** The shape of [type] with [properties], 100 by 50 points. */
+    private fun DocDrawing.one(type: Int, vararg properties: Pair<Int, Int>, complex: ByteArray = ByteArray(0)): ShapeElement =
+        place(Anchor(3, 1026, 0, 0, 2000, 1000, flags()), shape(1026, type, *properties, complex = complex)).float().drawing!!.elements().single() as ShapeElement
+
+    private fun formula(kind: Int, a: Int, b: Int, c: Int, calculated: Int = 0) = shorts(kind or (calculated shl 13), a, b, c)
+
+    /** A quarter of a circle from a formula, and lines to points from formulas of the adjust value. */
+    private fun ownShape(vararg adjust: Pair<Int, Int>): ShapeElement {
+        val points = shorts(6, 6, 8) + ints(0x80000000.toInt(), 0, 100, 0x80000001.toInt(), 50, 50, 50, 50, 0, 90 * 65536, 0, 0)
+        val kinds = shorts(7, 7, 2) + shorts(0x4000, 0x0001, 0x8000, 0xA203, 0xAA00, 0x8000, 0x8000)
+        // The adjust value, and the width without the value of the first formula.
+        val guides = shorts(2, 2, 8) + formula(0, 0x0147, 0, 0, calculated = 1) + formula(0, 0x0142, 0, 0x0400, calculated = 5)
+        return drawing().one(
+            0, 0x0142 to 100, 0x0143 to 100, *adjust, 0xC145 to points.size, 0xC146 to kinds.size, 0xC156 to guides.size, complex = points + kinds + guides,
+        )
+    }
+
+    @Test
+    fun ownShapesWithFormulasAndArcsAreRead() {
+        val (lines, arc) = ownShape(0x0147 to 30).geometry.paths
+        assertEquals(listOf(PathCommand.MoveTo(30f, 0f), PathCommand.LineTo(100f, 70f)), lines.commands)
+        assertEquals(PathCommand.MoveTo(100f, 50f), arc.commands[0])
+        val end = arc.commands[1] as PathCommand.CubicTo
+        assertEquals("against the clock, to the top", 50 to 0, Math.round(end.x3) to Math.round(end.y3))
+        assertEquals(listOf(true, false), listOf(lines.filled, arc.filled))
+        // Without a value of its own it is 0.
+        assertEquals(PathCommand.MoveTo(0f, 0f), ownShape().geometry.paths[0].commands[0])
+    }
+
+    @Test
+    fun usualShapesAreAdjusted() {
+        fun g(type: Int, vararg adjust: Int) = drawing().one(type, *adjust.mapIndexed { i, v -> 0x0147 + i to v }.toTypedArray()).geometry
+        // The numbers of MSOSPT in MS-ODRAW.
+        assertEquals(listOf("callout1", "leftRightUpArrow", "actionButtonBlank", "actionButtonMovie"), listOf(178, 182, 189, 200).map { g(it).preset })
+        // Of a shape twice as wide as high a quarter of the width is half the shorter side.
+        assertEquals(mapOf("adj" to 50000f), g(7, 5400).adjust)
+        assertEquals(mapOf("adj1" to 50000f, "adj2" to 100000f), g(13, 10800, 5400).adjust)
+        // The tip of a balloon is measured from the middle.
+        assertEquals(mapOf("adj1" to -50000f, "adj2" to 100000f), g(61, 0, 32400).adjust)
+        // Half a ring, a quarter of the size thick.
+        assertEquals(mapOf("adj1" to 180 * 60000f, "adj2" to 0f, "adj3" to 25000f), g(95, 180 * 65536, 5400).adjust)
+        // The long side is at the top.
+        assertEquals(listOf(PathCommand.MoveTo(0f, 0f), PathCommand.LineTo(21600f, 0f), PathCommand.LineTo(16200f, 21600f)), g(8, 5400).paths.single().commands.take(3))
+    }
+
+    @Test
+    fun convertedOwnShapesKeepTheirPaths() {
+        val d = drawing()
+        val points = shorts(3, 3, 8) + ints(0, 0, 100, 0x80000000.toInt(), 0, 100)
+        val guides = shorts(1, 1, 8) + formula(1, 0x0147, 1, 3, calculated = 1)
+        d.place(
+            Anchor(3, 1026, 0, 0, 2000, 1000, flags()),
+            shape(1026, 0, 0x0142 to 100, 0x0143 to 100, 0x0147 to 100, 0xC145 to points.size, 0xC156 to guides.size, complex = points + guides),
+        )
+        val path = (floats((OfficeReader.read(d.converted()) as WordDocument).blocks).single().drawing!!.elements().single() as ShapeElement).geometry.paths.single()
+        val to = path.commands[1] as PathCommand.LineTo
+        // A third of the way down, though the numbers of the file are whole ones.
+        assertEquals(1f / 3, to.y / path.h, 0.001f)
+        assertEquals(1f, to.x / path.w, 0.001f)
+    }
+
     private fun DocDrawing.converted(): File =
         tmp.root.resolve("shapes.docx").also { OfficeWriter.convert(write(tmp.root.resolve("shapes.doc")), it) }
 

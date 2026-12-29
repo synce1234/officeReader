@@ -1,6 +1,7 @@
 package com.officeviewer.internal.export
 
 import com.officeviewer.internal.export.PackageWriter.Companion.hex
+import com.officeviewer.internal.shape.PresetShapes
 import com.officeviewer.model.Fill
 import com.officeviewer.model.GeomPath
 import com.officeviewer.model.Geometry
@@ -9,6 +10,7 @@ import com.officeviewer.model.PathCommand
 import com.officeviewer.model.PictureElement
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.Transform
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -40,20 +42,35 @@ internal class DrawingXml(private val pkg: PackageWriter, private val media: Str
     }
 
     private fun path(p: GeomPath): String {
-        fun pt(x: Float, y: Float) = """<a:pt x="${x.roundToInt()}" y="${y.roundToInt()}"/>"""
+        // Numbers are whole ones there: small spaces with others are made larger.
+        val size = max(p.w, p.h)
+        val scale = if (size <= 0f || size >= FINE || p.commands.all(::isWhole) && isWhole(p.w, p.h)) 1f else FINE / size
+        fun whole(v: Float) = (v * scale).roundToInt()
+        fun pt(x: Float, y: Float) = """<a:pt x="${whole(x)}" y="${whole(y)}"/>"""
         val commands = p.commands.joinToString("") { c ->
             when (c) {
                 is PathCommand.MoveTo -> "<a:moveTo>${pt(c.x, c.y)}</a:moveTo>"
                 is PathCommand.LineTo -> "<a:lnTo>${pt(c.x, c.y)}</a:lnTo>"
                 is PathCommand.CubicTo -> "<a:cubicBezTo>${pt(c.x1, c.y1)}${pt(c.x2, c.y2)}${pt(c.x3, c.y3)}</a:cubicBezTo>"
                 is PathCommand.QuadTo -> "<a:quadBezTo>${pt(c.x1, c.y1)}${pt(c.x2, c.y2)}</a:quadBezTo>"
-                is PathCommand.ArcTo -> """<a:arcTo wR="${c.wR.roundToInt()}" hR="${c.hR.roundToInt()}" stAng="${(c.startAngle * 60000).roundToInt()}" swAng="${(c.sweepAngle * 60000).roundToInt()}"/>"""
+                is PathCommand.ArcTo -> """<a:arcTo wR="${whole(c.wR)}" hR="${whole(c.hR)}" stAng="${(c.startAngle * 60000).roundToInt()}" swAng="${(c.sweepAngle * 60000).roundToInt()}"/>"""
                 PathCommand.Close -> "<a:close/>"
             }
         }
-        val how = (if (p.filled) "" else """ fill="none"""") + if (p.stroked) "" else """ stroke="0""""
-        return """<a:path w="${p.w.roundToInt()}" h="${p.h.roundToInt()}"$how>$commands</a:path>"""
+        val how = (if (p.filled) PresetShapes.mode(p.shade)?.let { """ fill="$it"""" }.orEmpty() else """ fill="none"""") + if (p.stroked) "" else """ stroke="0""""
+        return """<a:path w="${whole(p.w)}" h="${whole(p.h)}"$how>$commands</a:path>"""
     }
+
+    private fun isWhole(c: PathCommand): Boolean = when (c) {
+        is PathCommand.MoveTo -> isWhole(c.x, c.y)
+        is PathCommand.LineTo -> isWhole(c.x, c.y)
+        is PathCommand.CubicTo -> isWhole(c.x1, c.y1, c.x2, c.y2, c.x3, c.y3)
+        is PathCommand.QuadTo -> isWhole(c.x1, c.y1, c.x2, c.y2)
+        is PathCommand.ArcTo -> isWhole(c.wR, c.hR)
+        PathCommand.Close -> true
+    }
+
+    private fun isWhole(vararg v: Float) = v.all { it % 1f == 0f }
 
     fun fill(f: Fill, part: String): String = when (f) {
         is Fill.Solid -> "<a:solidFill>${color(f.color)}</a:solidFill>"
@@ -81,5 +98,10 @@ internal class DrawingXml(private val pkg: PackageWriter, private val media: Str
     fun color(c: Int): String {
         val alpha = c ushr 24
         return if (alpha == 0xFF) """<a:srgbClr val="${hex(c)}"/>""" else """<a:srgbClr val="${hex(c)}"><a:alpha val="${alpha * 100000 / 255}"/></a:srgbClr>"""
+    }
+
+    private companion object {
+        /** How large the space of a path is at least. */
+        const val FINE = 100_000f
     }
 }

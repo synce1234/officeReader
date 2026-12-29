@@ -13,6 +13,7 @@ import com.officeviewer.internal.doc.Blip
 import com.officeviewer.internal.docx.DocxParser
 import com.officeviewer.internal.ole.CompoundFile
 import com.officeviewer.internal.ole.LE
+import com.officeviewer.internal.shape.OldShapes
 import com.officeviewer.internal.xml.Xml
 import com.officeviewer.model.Bullet
 import com.officeviewer.model.ChartElement
@@ -802,15 +803,15 @@ internal class PptParser(
         }
 
         val text = textBody(sp, all, ctx)
-        val preset = OfficeArt.preset(spt)
+        val shape = OfficeArt.Shape(doc, sp.body, sp.end)
+        val paths = shape.paths(xf.w, xf.h)
+        val geometry = if (paths.isNotEmpty()) Geometry("custom", paths = paths) else OldShapes.geometry(spt, shape.adjust, xf.w, xf.h)
+        val preset = geometry.preset
         val fill = if (OfficeArt.isLine(preset)) null else fill(own, all, ctx.scheme, !plain)
         val line = line(own, all, ctx.scheme, !plain)
         val blank = text == null || text.paragraphs.all { p -> p.runs.all { it.text.isBlank() } }
         if (fill == null && line == null && blank) return
-        val adjust = own[0x0147]?.let { v ->
-            if (preset == "roundRect") mapOf("adj" to (v / 21600f * 100000f).coerceIn(0f, 50000f)) else null
-        } ?: emptyMap()
-        out.add(ShapeElement(xf, Geometry(preset, adjust), fill, line, text).also { it.isTitle = !blank && textGroupOf(sp, ctx)?.type in TITLE_TYPES })
+        out.add(ShapeElement(xf, geometry, fill, line, text).also { it.isTitle = !blank && textGroupOf(sp, ctx)?.type in TITLE_TYPES })
     }
 
     /** SmartArt found on the slide being read, when a copy is being made. */

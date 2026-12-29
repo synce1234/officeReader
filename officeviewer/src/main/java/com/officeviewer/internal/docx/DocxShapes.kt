@@ -5,12 +5,18 @@ import com.officeviewer.internal.OpcPackage
 import com.officeviewer.internal.Theme
 import com.officeviewer.internal.diagram.OfficeArt
 import com.officeviewer.internal.pptx.PptxParser
+import com.officeviewer.internal.shape.Arcs
+import com.officeviewer.internal.shape.OldShapes
+import com.officeviewer.internal.shape.OldSpace
+import com.officeviewer.internal.shape.VmlPath
 import com.officeviewer.internal.xml.XElement
 import com.officeviewer.model.Diagram
 import com.officeviewer.model.Fill
+import com.officeviewer.model.GeomPath
 import com.officeviewer.model.Geometry
 import com.officeviewer.model.ImageData
 import com.officeviewer.model.LineStyle
+import com.officeviewer.model.PathCommand
 import com.officeviewer.model.PictureElement
 import com.officeviewer.model.ShapeElement
 import com.officeviewer.model.SlideElement
@@ -182,8 +188,8 @@ internal object DocxShapes {
     }
 }
 
-/** Reads shapes in the older way of saying them, VML. [image] finds a picture by its relationship. */
-internal class VmlShapes(private val image: (String?) -> ImageData?) {
+/** Reads shapes in the older way of saying them, VML. [image] finds a picture by its relationship, [kind] a shape type by its id. */
+internal class VmlShapes(private val kind: (String) -> XElement?, private val image: (String?) -> ImageData?) {
     private lateinit var texts: List<XElement>
     private val out = ArrayList<DrawnShape>()
 
@@ -204,6 +210,15 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
             w = abs(x2 - x1)
             h = abs(y2 - y1)
             add(shape, Transform(0f, 0f, w * EMU, h * EMU, flipH = x2 < x1, flipV = y2 < y1))
+        } else if (shape.name in OPEN) {
+            val points = points(shape) { DocxParser.cssLength(it) }
+            if (points.size < 2) return null
+            val b = bounds(points)
+            x += b.x
+            y += b.y
+            w = b.w
+            h = b.h
+            add(shape, Transform(0f, 0f, w * EMU, h * EMU), points)
         } else {
             if (w == null || h == null || w <= 0f || h <= 0f) return null
             add(shape, place(style, 0f, 0f, w * EMU, h * EMU))
@@ -227,7 +242,95 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
         return Transform(x, y, w, h, rotation, 'x' in flip, 'y' in flip)
     }
 
-    private fun add(e: XElement, t: Transform) {
+    /** The points of [e], a curve or lines from one point to the next; [length] reads their numbers. */
+    private fun points(e: XElement, length: (String) -> Float?): List<Pair<Float, Float>> =
+        (if (e.name == "curve") listOf("from", "control1", "control2", "to").joinToString(",") { e.attr(it) ?: "0,0" } else e.attr("points").orEmpty())
+            .split(',', ' ').filter { it.isNotBlank() }.map { length(it.trim()) ?: 0f }.chunked(2).filter { it.size == 2 }.take(MAX_POINTS).map { it[0] to it[1] }
+
+    private fun bounds(points: List<Pair<Float, Float>>): Transform {
+        val x = points.minOf { it.first }
+        val y = points.minOf { it.second }
+        return Transform(x, y, points.maxOf { it.first } - x, points.maxOf { it.second } - y)
+    }
+
+    /** The path through [points], as [e] says. */
+    private fun through(e: XElement, points: List<Pair<Float, Float>>): GeomPath {
+        val b = bounds(points)
+        val p = points.map { (x, y) -> x - b.x to y - b.y }
+        val commands = ArrayList<PathCommand>()
+        commands.add(PathCommand.MoveTo(p[0].first, p[0].second))
+        if (e.name == "curve") {
+            commands.add(PathCommand.CubicTo(p[1].first, p[1].second, p[2].first, p[2].second, p[3].first, p[3].second))
+        } else {
+            for (i in 1 until p.size) commands.add(PathCommand.LineTo(p[i].first, p[i].second))
+        }
+        return GeomPath(b.w, b.h, commands)
+    }
+
+    /** The outline of [e], of type [spt], at [t]; null when it is not known. [points] are those it has when it goes from one to the next. */
+    private fun geometry(e: XElement, spt: Int?, t: Transform, points: List<Pair<Float, Float>>?): Geometry? {
+        when (e.name) {
+            "roundrect" -> return Geometry("roundRect", e.attr("arcsize")?.let { mapOf("adj" to fraction(it) * 100000f) }.orEmpty())
+            "oval" -> return Geometry("ellipse")
+            "line" -> return Geometry("line")
+            "rect" -> return Geometry("rect")
+            "arc" -> return arc(e)
+        }
+        if (points != null) return Geometry("custom", paths = listOf(through(e, points)))
+        val type = e.attr("type")?.removePrefix("#")?.let(kind)
+        fun said(name: String) = e.attr(name) ?: type?.attr(name)
+        fun inner(name: String) = e.child(name) ?: type?.child(name)
+        val own = e.attr("path") ?: e.child("path")?.attr("v")
+        val adjust = adjust(e)
+        val usual = spt != null && OldShapes.isUsual(spt)
+        // One of the usual shapes, unless it is adjusted in a way only its path tells.
+        if (own == null && usual && (adjust.all { it == null } || OldShapes.isAdjusted(spt!!))) return OldShapes.geometry(spt!!, adjust, t.w, t.h)
+        val path = (own ?: type?.attr("path") ?: type?.child("path")?.attr("v")).takeUnless { spt != null && OldShapes.isWordArt(spt) }
+        val (left, top) = numbers(said("coordorigin"), 0f)
+        val (w, h) = numbers(said("coordsize"), 1000f)
+        val paths = if (path == null || w <= 0f || h <= 0f) {
+            emptyList()
+        } else {
+            val limo = inner("path")?.attr("limo")?.let { numbers(it, 0f) }?.let { (x, y) -> x.toDouble() to y.toDouble() }
+            val space = OldSpace(left.toDouble(), top.toDouble(), w.toDouble(), h.toDouble(), t.w.toDouble(), t.h.toDouble(), limo)
+            val typeAdjust = type?.let { adjust(it) }.orEmpty()
+            val values = List(max(adjust.size, typeAdjust.size)) { adjust.getOrNull(it) ?: typeAdjust.getOrNull(it) }
+            runCatching { VmlPath.read(path, space, inner("formulas")?.children("f")?.map { it.attr("eqn").orEmpty() }.orEmpty(), values) }.getOrDefault(emptyList())
+        }
+        if (paths.isEmpty()) return if (usual) OldShapes.geometry(spt!!, emptyList(), t.w, t.h) else null
+        val filled = !isOff(inner("path")?.attr("fillok"))
+        val stroked = !isOff(inner("path")?.attr("strokeok"))
+        return Geometry("custom", paths = paths.map { GeomPath(it.w, it.h, it.commands, it.filled && filled, it.stroked && stroked) })
+    }
+
+    private fun adjust(e: XElement): List<Int?> = e.attr("adj")?.split(',')?.map { it.trim().toFloatOrNull()?.roundToInt() }.orEmpty()
+
+    /** A part of an oval; its angles start at the top. */
+    private fun arc(e: XElement): Geometry {
+        fun angle(name: String, usual: Float) = (e.attr(name)?.trim()?.let { if (it.endsWith("fd")) it.dropLast(2).toFloatOrNull()?.div(65536) else it.toFloatOrNull() } ?: usual)
+        val from = angle("startangle", 0f)
+        val sweep = ((angle("endangle", 90f) - from) % 360 + 360) % 360
+        val a = Math.toRadians(from - 90.0)
+        val x = 50 + 50 * cos(a)
+        val y = 50 + 50 * sin(a)
+        val curves = Arcs.curves(50.0, 50.0, 50.0, 50.0, from - 90.0, if (sweep == 0f) 360.0 else sweep.toDouble())
+        return Geometry(
+            "custom",
+            paths = listOf(GeomPath(100f, 100f, listOf(PathCommand.MoveTo(x.toFloat(), y.toFloat())) + curves.map { c -> PathCommand.CubicTo(c[0].toFloat(), c[1].toFloat(), c[2].toFloat(), c[3].toFloat(), c[4].toFloat(), c[5].toFloat()) })),
+        )
+    }
+
+    /** A part of something: a number up to 1, percents, or 65536ths. */
+    private fun fraction(s: String): Float {
+        val v = s.trim()
+        return when {
+            v.endsWith("f") -> (v.dropLast(1).toFloatOrNull() ?: 0f) / 65536f
+            v.endsWith("%") -> (v.dropLast(1).toFloatOrNull() ?: 0f) / 100f
+            else -> v.toFloatOrNull() ?: 0f
+        }
+    }
+
+    private fun add(e: XElement, t: Transform, points: List<Pair<Float, Float>>? = null) {
         if (DocxParser.parseCssStyle(e.attr("style"))["visibility"] == "hidden") return
         if (e.name == "group") {
             val (ox, oy) = numbers(e.attr("coordorigin"), 0f)
@@ -236,6 +339,14 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
             val sy = t.h / (ch.takeIf { it != 0f } ?: 1000f)
             for (c in e.children) {
                 if (c.name !in SHAPES) continue
+                if (c.name in OPEN) {
+                    val own = points(c) { it.toFloatOrNull() }
+                    if (own.size < 2) continue
+                    val b = bounds(own)
+                    val inner = Transform((b.x - ox) * sx + t.x, (b.y - oy) * sy + t.y, b.w * sx, b.h * sy)
+                    add(c, if (t.rotation == 0f && !t.flipH && !t.flipV) inner else inner.turnedWith(t), own)
+                    continue
+                }
                 val style = DocxParser.parseCssStyle(c.attr("style"))
                 fun at(name: String) = style[name]?.takeWhile { it.isDigit() || it == '.' || it == '-' }?.toFloatOrNull() ?: 0f
                 val inner = if (c.name == "line") {
@@ -250,26 +361,18 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
             return
         }
         val type = e.attr("type")?.substringAfter("_t", "")?.toIntOrNull()
-        val geometry = Geometry(
-            when {
-                e.name == "roundrect" -> "roundRect"
-                e.name == "oval" -> "ellipse"
-                e.name == "line" -> "line"
-                type != null -> OfficeArt.preset(type)
-                else -> "rect"
-            },
-        )
+        val outline = geometry(e, type, t, points)
+        val geometry = outline ?: Geometry()
         val picture = e.child("imagedata")?.let { image(it.relAttr("id") ?: it.attr("id")) }
-        // The path of a shape of its own kind is not read: only its text is shown.
-        val known = e.name != "shape" || (type != null && type != OWN && !OfficeArt.isWordArt(type))
-        val plain = type == PICTURE || !known
+        // Of a shape without an outline only the text is shown.
+        val plain = type == PICTURE || outline == null
         val line = if (plain || isOff(e.attr("stroked")) || isOff(e.child("stroke")?.attr("on"))) null else LineStyle(
             (e.attr("strokeweight")?.let { DocxParser.cssLength(it) } ?: 0.75f) * EMU, color(e.attr("strokecolor")) ?: Colors.BLACK,
             dashed = e.child("stroke")?.attr("dashstyle").let { it != null && it != "solid" },
             headArrow = e.child("stroke")?.attr("startarrow").let { it != null && it != "none" },
             tailArrow = e.child("stroke")?.attr("endarrow").let { it != null && it != "none" },
         )
-        val fill = if (plain || geometry.preset == "line" || isOff(e.attr("filled")) || isOff(e.child("fill")?.attr("on"))) null else Fill.Solid(color(e.attr("fillcolor")) ?: Colors.WHITE)
+        val fill = if (plain || OfficeArt.isLine(geometry.preset) || isOff(e.attr("filled")) || isOff(e.child("fill")?.attr("on"))) null else Fill.Solid(color(e.attr("fillcolor")) ?: Colors.WHITE)
         val element = if (picture != null) picture(e, t, picture) else ShapeElement(t, geometry, fill, line, null)
         val box = e.child("textbox")
         val text = box?.child(DocxShapes.TEXT)?.let { x -> texts.indexOfFirst { it === x } }
@@ -289,9 +392,7 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
 
     /** The picture [image] of [e] at [t], without what is cut off it. */
     private fun picture(e: XElement, t: Transform, image: ImageData): PictureElement {
-        // In parts of the picture, or in 65536ths of it.
-        fun crop(side: String) = e.child("imagedata")?.attr("crop$side")?.trim().orEmpty()
-            .let { if (it.endsWith("f")) (it.dropLast(1).toFloatOrNull() ?: 0f) / 65536f else it.toFloatOrNull() ?: 0f }
+        fun crop(side: String) = fraction(e.child("imagedata")?.attr("crop$side").orEmpty())
         return PictureElement(t, image, crop("left"), crop("top"), crop("right"), crop("bottom"))
     }
 
@@ -317,6 +418,10 @@ internal class VmlShapes(private val image: (String?) -> ImageData?) {
         private const val PICTURE = 75
         private const val OWN = 0
 
-        val SHAPES = setOf("shape", "rect", "roundrect", "oval", "line", "group")
+        /** Shapes that go through points, which say where they are. */
+        private val OPEN = setOf("polyline", "curve")
+        private const val MAX_POINTS = 10_000
+
+        val SHAPES = setOf("shape", "rect", "roundrect", "oval", "line", "group", "arc") + OPEN
     }
 }
