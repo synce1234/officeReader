@@ -281,16 +281,23 @@ internal object NumberFormatter {
         }
         val intDigits = if (a >= 1) floor(log10(a)).toInt() + 1 else 1
         val scale = (10 - intDigits).coerceAtLeast(0)
-        // Fast and exact when the value has no more decimals than are shown, such as 74998.5.
+        val text = rounded(a, scale)
+        return if (v < 0 && text != "0") "-$text" else text
+    }
+
+    /** [a], which is not negative, rounded to [scale] decimals, without zeros at the end. */
+    private fun rounded(a: Double, scale: Int): String {
         val m = a * POW10[scale]
-        if (m < (1L shl 53) && m == floor(m) && m / POW10[scale] == a) {
-            val digits = m.toLong().toString().padStart(scale + 1, '0')
+        val whole = floor(m)
+        // Up to here the product is off by far less than a ten-thousandth, so only near a half it does not tell which way to round.
+        if (m < 1e11 && abs(m - whole - 0.5) > 1e-4) {
+            val digits = (if (m - whole > 0.5) whole + 1 else whole).toLong().toString().padStart(scale + 1, '0')
             val point = digits.length - scale
-            val frac = digits.substring(point).trimEnd('0')
-            val text = if (frac.isEmpty()) digits.substring(0, point) else digits.substring(0, point) + "." + frac
-            return if (v < 0) "-$text" else text
+            var end = digits.length
+            while (end > point && digits[end - 1] == '0') end--
+            return if (end == point) digits.substring(0, point) else digits.substring(0, point) + "." + digits.substring(point, end)
         }
-        return BigDecimal(v).setScale(scale, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+        return BigDecimal(a).setScale(scale, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
     }
 
     /**
@@ -304,11 +311,10 @@ internal object NumberFormatter {
         val full = general(a)
         tried(full)?.let { return it }
         if ('E' !in full) {
-            val exact = BigDecimal(a)
             for (decimals in full.substringAfter('.', "").length - 1 downTo 0) {
-                val rounded = exact.setScale(decimals, RoundingMode.HALF_UP)
-                if (rounded.signum() == 0) break
-                tried(rounded.stripTrailingZeros().toPlainString())?.let { return it }
+                val rounded = rounded(a, decimals)
+                if (rounded == "0") break
+                tried(rounded)?.let { return it }
             }
         }
         for (decimals in 5 downTo 0) {

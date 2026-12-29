@@ -917,6 +917,9 @@ private class SheetGeometry(val sheet: Sheet) {
     }
 }
 
+/** What numbers in the General format consist of. */
+private const val NUMBER_CHARS = "0123456789.-+E"
+
 /** Reusable Android graphics objects and small LRU caches shared across frames of one [SheetCanvas]. */
 private class SheetDrawCache(private val resolver: FontFamily.Resolver) {
     val textPaint = android.graphics.Paint(
@@ -948,6 +951,18 @@ private class SheetDrawCache(private val resolver: FontFamily.Resolver) {
     val fittedCache = object : LinkedHashMap<Long, String>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?) = size > 4096
     }
+    private val numberWidths = java.util.IdentityHashMap<CellStyle, FloatArray>()
+
+    /** How wide numbers are in cells of [style], for which [textPaint] is set: told by their characters, as many are tried for one cell. */
+    fun numberWidth(style: CellStyle): (String) -> Float {
+        val widths = numberWidths.getOrPut(style) { FloatArray(NUMBER_CHARS.length).also { textPaint.getTextWidths(NUMBER_CHARS, it) } }
+        return { text ->
+            var sum = 0f
+            for (ch in text) sum += widths[NUMBER_CHARS.indexOf(ch)]
+            sum
+        }
+    }
+
     val widthCache = object : LinkedHashMap<Long, Float>(512, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Float>?) = size > 4096
     }
@@ -1974,7 +1989,8 @@ private class SheetPainter(
         if (textW > inner) {
             if (cell.kind == CellKind.NUMBER) {
                 text = dc.fittedCache.getOrPut(cellKey) {
-                    cell.fitted { paint.measureText(it) / U <= inner } ?: run {
+                    val width = dc.numberWidth(st)
+                    cell.fitted { width(it) / U <= inner } ?: run {
                         val one = (paint.measureText("#") / U).coerceAtLeast(1f)
                         "#".repeat(max(1, floor(inner / one).toInt()))
                     }

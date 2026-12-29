@@ -37,6 +37,22 @@ class CsvTest {
         assertEquals("3.14159265", row.cell(0, 0)!!.text)
     }
 
+    @Test
+    fun fittedNumbersAreRoundedExactly() {
+        val random = java.util.Random(7)
+        val halves = listOf("0.5", "1.5", "2.675", "1.005", "0.125", "99999.99995", "9.9999999", "0.045", "1000.0000005", "74998.5")
+        val numbers = halves + List(3000) { java.math.BigDecimal(random.nextInt(1_000_000_000)).movePointLeft(random.nextInt(10)).toPlainString() }
+        val sheet = read("nhieu.csv", numbers.joinToString("\n")).sheets.single()
+        numbers.forEachIndexed { r, s ->
+            val tried = ArrayList<String>()
+            sheet.cell(r, 0)!!.fitted { tried.add(it); false }
+            val exact = java.math.BigDecimal(s.toDouble())
+            val decimals = tried.first().substringAfter('.', "").length
+            val expected = (decimals - 1 downTo 0).map { exact.setScale(it, java.math.RoundingMode.HALF_UP) }.takeWhile { it.signum() != 0 }.map { it.stripTrailingZeros().toPlainString() }
+            if ('E' !in tried.first()) assertEquals(s, expected, tried.drop(1).take(expected.size))
+        }
+    }
+
     private fun read(name: String, text: String): Workbook = OfficeReader.read(file(name, text.toByteArray())) as Workbook
 
     private fun Sheet.text(r: Int, c: Int) = cell(r, c)?.text
