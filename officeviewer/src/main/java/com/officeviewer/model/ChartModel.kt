@@ -29,8 +29,21 @@ class Chart(
      */
     fun xAxisOf(plot: ChartPlot): ChartAxis? {
         val own = axes.firstOrNull { it.id == plot.categoryAxisId }
-        return if (plots.all { it.type.isXY }) own else own?.takeIf { it.isValue && !it.absent }
+        if (plots.all { it.type.isXY }) return own
+        return own?.takeIf { it.isValue && !it.absent } ?: axes.firstOrNull { it.id == horizontalBars?.valueAxisId }
     }
+
+    /**
+     * The axis that the Y values of [plot], a scatter or bubble chart, are along. Null when they count the categories of
+     * horizontal bars from 1. Those have their categories up the side and their values along the bottom, where the X values
+     * of the points are too, unless the points have axes of their own.
+     */
+    fun yAxisOf(plot: ChartPlot): ChartAxis? {
+        val own = axes.firstOrNull { it.id == plot.valueAxisId }
+        return if (horizontalBars == null) own else own?.takeIf { it.isValue && !it.absent && it.id != horizontalBars.valueAxisId }
+    }
+
+    private val horizontalBars = plots.firstOrNull { it.type == ChartType.BAR && it.horizontal }
 
     companion object {
         const val WHITE = 0xFFFFFFFF.toInt()

@@ -407,7 +407,8 @@ nào tệp không ghi thì theo mặc định của Office 2013 trở lên.
 
 Radar có đủ ba kiểu: đường, có điểm và tô kín. Bong bóng tính cỡ theo diện tích hay đường kính, tỉ lệ cỡ và giá trị âm như tệp ghi;
 bong bóng nhỏ luôn vẽ sau bong bóng lớn nên không bị che. Khi trộn với cột hoặc đường, điểm có tọa độ X theo trục X riêng nếu biểu đồ có trục đó,
-không thì theo số thứ tự hạng mục, như Excel; trộn với thanh ngang thì chưa vẽ đúng chỗ. Bong bóng 3-D vẽ phẳng, và thang trục tự động có thể lệch chút ít so với Excel.
+không thì theo số thứ tự hạng mục, như Excel. Trộn với thanh ngang thì X của điểm theo trục giá trị của thanh (hoặc trục X riêng), còn Y theo trục dọc riêng bên phải,
+không có trục đó thì theo số thứ tự hạng mục. Bong bóng 3-D vẽ phẳng, và thang trục tự động có thể lệch chút ít so với Excel.
 
 Trong các loại có từ Office 2016, thư viện vẽ thác nước (cột tổng, đường nối), phễu, histogram, Pareto, treemap, sunburst và box-and-whisker. Histogram tự chia khoảng theo
 quy tắc Scott như Excel, hoặc theo độ rộng, số khoảng và hai khoảng ở đầu, cuối ghi trong tệp. Tệp Excel không lưu sẵn số liệu cho các loại
